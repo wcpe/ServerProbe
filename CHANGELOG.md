@@ -57,6 +57,48 @@
 
 ---
 
+## [未发布]
+
+> 本段为尚未发版的变更。实现与单测、E2E 均已完成并合入 `master`，**待用户在真实环境复验确认后**再定版转入对应版本段。
+
+### 新增
+
+- **业务桥契约下沉 `api` 模块（FR-30）**：`BusinessProvider` / `BusinessHost` / `DomainManifest` / `ActionSpec` / `ProviderHealth` / `ConfigReloadRegistry` 迁入纯 Java 8 的 `api` 模块，第三方插件只依赖 `api` 即可对接，不再需要反射内部容器。新增静态门面 `ServerProbeAPI`：返回**稳定委派代理**（永不 `null`、可提前缓存为字段）、**绝不抛异常**，失效原因用 `InactiveReason` 枚举表达。模型按用途拆入 `api.model.{metrics,player,startup,diagnostics}` 四个子包；只读接口 `ProbeReadApi` 拆成 `MetricsReadApi` / `StartupReadApi` / `NetworkForensicsReadApi` 三个领域子接口。
+- **桥线路治理（FR-31）**：上行链路从「一帧一队列」改为**读线程只解析投池、命令/事件/重载三池有界隔离、发送器优先级轮询**；`ping`/`hello` 走 `CONTROL` 旁路直写；入站帧超限**分级**处置（小幅超限跳过该帧保连接，超大声明长度直接重连）；写侧 watchdog 覆盖阻塞与非阻塞两条写路径。对外暴露 `core.bridge_status` 运行状态。
+- **配置重载通知（FR-32）**：`core.config_reload` 按路径匹配监听器（精确 + 目录前缀），独立 worker 池执行，5s 有界；路径越界拒绝、在途互斥、超时熔断（指数退避）。只回传插件声明，**不推断生效**。编排池与 worker 池分离——共池会池内自锁。
+- **事件主题订阅（FR-33）**：`event` 帧新增 `topic`，`core.subscribe` 支持精确与前缀通配；无订阅时全量上报（兼容），有订阅后只上报匹配主题。**滤镜位于容量判定之前**，避免被过滤的事件自白占据容量。
+- **大数据帧分片（FR-34）**：单帧超阈值自动切 `chunk` 分片（`groupId`/`seq`/`total`，载荷走 base64 精确重组），同组原子入队、绝不发前缀；控制帧旁路保证心跳不被大帧阻塞。
+- **Provider 健康状态（FR-35）**：`BusinessProvider.health()` 默方法（旧实现零改动兼容）+ `BusinessHost.healthOf(domain)` + `core.business_status`。健康值由独立刷新线程采集并缓存，**命令线程只读缓存、绝不调第三方代码**；超时/异常按域隔离，probe 卡死时以 `refresh.stalled` 暴露。
+- **桥连接自愈与状态（FR-36）**：重连前从磁盘重读 token（轮换即自愈）；断开原因分类（认证/不可达/对端关闭/心跳超时）；`core.bridge_status` 暴露重连次数与最近断开原因（脆敏）。
+- **业务对接改为纯第三方自注册（FR-37，取代 FR-10 的交付形态）**：移除 `integration-multicurrencyeconomy` / `integration-allininventorysync` 两个内置集成模块及其 E2E 场景，探针退回“只做业务面板 ↔ 业务插件的路由中介”，不再含任何具体业务实现。门禁从 `verifyBusinessIntegrationJar`（正向）改为 `verifyNoBuiltInBusinessIntegration`（**反向**断言，防止内置集成偷偷回流）。
+- **业务契约强类型化（FR-38 / FR-39）**：`manifest()` 从裸 `Map` 改为强类型 `DomainManifest`（`apiVersion` / `domain` / `actions: List<ActionSpec>` / `attributes`），`ActionSpec` 声明 `risk`（READ/WRITE/DESTRUCTIVE）、`idempotent`、`inputSchema`/`outputSchema`、`errorCodes`，供下游业务台渲染表单与按风险二次确认；`risk` 未声明时按 `WRITE` 生效并告警（安全优先）。`dispatch` 改为 `ActionResult dispatch(ActionRequest request)`，携带 `requestId` + `Principal` 审计上下文，返回含机器可读 `errorCode` 的结果。旧签名保留在 `LegacyBusinessProvider`，经 `BusinessHost.registerLegacy` 接入。
+- **业务域可视化数据面（FR-40）**：`DomainStatus` 新增 `manifestDigest`（注册时算一次并缓存，避免每次全量传输）、`lastDispatchAt`、`dispatchCount`/`failureCount`、`degradedReason`、`available`。查询不触发 Provider 初始化（只读注册表快照）。
+- **可靠事件传输层序号（FR-41）**：`BusinessEventSink.emitReliable` 增加带 `seq` 的重载，同 `domain` 内严格递增；**可丢事件不占用 `seq` 序列**。`EventSeqStore` 持久化到 `<spill-dir>/seq.state`，重启续接。
+- **测试基础设施**：平台与核心测试**去反射化**，生产侧开最小接缝（`WorldMetricsReader`、`isBukkitPlatform` 等）；新增 E2E 场景 `incision-startup`；`build-logic` 引入 Gradle TestKit 替代“读源码文本 + contains()”的脆弱断言。
+
+### 修复
+
+- **可靠事件落盘的降级语义与停机数据丢失**：`EventSpillStore.unacked` 无界（`MAX_PENDING` 只约束 `pending`，落盘后进 `unacked` 就只进不出）——Worker 长期不可达时内存与磁盘双无界增长，最终 OOM 反而丢掉全部；轮转后 `unacked` 偏移未重映射（文件已截断到从 0 开始，`Record.offset` 仍是旧绝对偏移），导致回放永远无法提交、每次重连重复上行；无提交前缀时轮转永久停摆。已补硬上限 + 丢最旧计数、轮转后重映射偏移、按体积硬裁切轮转。**停机顺序**原实现与注释完全相反（先停发送再停落盘），导致在途回执全丢、落盘队列不 flush、序号刷早于业务静默；已重排为“停读 → 业务池 awaitTermination → sender drain → spill flush → 停落盘 → 最后写序号”。**序号状态非原子写**（`writeText` 截断重写 + `load` 损坏判定过宽）会让截断文件被判为完整且 `max` 偏小，造成静默重号；已改为 `ATOMIC_MOVE` + 完整性标记 + `persistNow` 串行化。
+- **WebSocket 客户端两个缺陷**：写超时原用 `soTimeout` 实现，但 JDK 语义下 `SO_TIMEOUT` 只作用于 read、对 write/flush 无效，且临时改它还会缩短读侧超时、在帧中途超时导致协议失步——已删除该伪机制；握手失败时 `socket` 字段尚未赋值，`client?.close()` 拿不到实例，重连循环下 fd 单调增长，已改为整体 try/catch 单点关闭。
+- **`ServerProbeAPI` 代理方法违反“绝不抛”**：8 个方法裸委派，卸载窗口期抛 `RejectedExecutionException`；17 处 `catch(Throwable ignored)` 全静默无日志。已补兜底（`dispatchAsync` 返回已完成的失败 Future），静默 catch 改为按方法去重的降级告警（Error 级升 SEVERE）。
+- **业务域注册被并发清理误删**：`ProviderHealthRegistry.attach` 原本用 `computeIfAbsent(domain) { Entry() }.reset(...)`，新建 `Entry` 先以未初始化形态（`registered=false`、`unregisteredAtMs=0`）发布进 map，而 sweep 的过期判定 `now - unregisteredAtMs() > retainMs` 对 0 恒成立——刚注册的域被当成“早已注销”直接删除，`reset` 改到的只是一个已脱离 map 的孤儿实例。`attach` 末尾又正好 `requestRefresh` 唤醒 sweep 线程，注册越密集越容易命中。已改为 `entries.compute{...}`，创建与初始化在 map 锁内一次完成。
+- **写侧 watchdog 失效（真机 E2E 发现）**：`writeFrameWithTimeout` 走非阻塞路径，`writingSinceMs` 从未置位，`checkWriteDeadline()` 恒返回 `false`，写阻塞时连接永远不会被回收。已把置位/清零下沉到两条写路径共用的 `writeFrameLocked`，且置位包住真正的阻塞点 `flush()`。
+- **`ServerProbeAPI` 代理漏覆写 `historySnapshots`（真机 E2E 发现）**：`read()` 返回的稳定代理未实现该新方法，于是落到接口 `default` 实现——每次查询返回空列表，不抛异常、不打日志。已补齐转发并在 KDoc 写明“必须显式覆写”。
+- **Folia 分区隔离 E2E 验收的三处缺陷**：region 身份判定与生产侧不一致（生产用 `internalId+worldName+centerChunkX+centerChunkZ` 四元组，测试只用 id 取 `firstOrNull`，撞到未被加载的 chunk）；协议 bot 窒息死亡后 `playerCount` 归零，该 region 走 `pause()` 分支不再产生样本；隔离判据用纵向“加压前 vs 加压后”，而目标 region 的 MSPT 在开局几十秒内本身就在陡降（实测 102.84ms → 45.45ms → 20.65ms），下降幅度远大于负载能造成的抬升。已分别改为坐标匹配、先清空玩家身体两格再垫落脚点并给抗性保底、改用横向判据（`targetP95 - controlP95`）。
+
+### 变更（破坏性）
+
+- `api.model.*` 拆分为 `api.model.{metrics,player,startup,diagnostics}` 四个子包，原扁平包下的公开类全部换包。**第三方以 `compileOnly` 依赖 `serverprobe-api` 0.4.x–0.7.2 的插件升级后需改 import**，旧类未保留兼容别名。
+- `BusinessHost.dispatch(String, String, Map)` 重载使 `dispatch(d, a, null)` 在三参数场景产生编译歧义，需显式转型或改用 `dispatch(ActionRequest)`。
+
+### 依赖升级
+
+- **taboolib** `6.3.0-wcpe.1` → `wcpe.3`：修 `isKotlinEnvironment()` 只查未重定位的 `kotlin.Lazy`，导致 Kotlin 写的 TabooLib 模块组件不被实例化。
+- **taboolib gradle 插件** `2.0.37-fix` → `2.0.38-wcpe.3`：修运行期模块被整包重定位，`@Surgeon`/`@Lead`/`@Trail` 被改写到不存在的命名空间。
+- **mc-testkit** `0.8.0` → `0.16.0`：paperclip 前缀匹配修复（1.8.8 矩阵必需），并适配其每后端独立运行目录。
+
+---
+
 ## [0.7.2] - 2026-09-22
 
 ### 修复
