@@ -205,10 +205,15 @@ internal class YamlTextEditor(text: String) {
         var cursor = index + 1
         while (cursor < lines.size) {
             val line = lines[cursor]
-            if (!ignorable(line) && indentOf(line) <= indent && !(indentOf(line) == indent && isListItem(line))) return cursor
+            if (!ignorable(line) && leavesBlock(line, indent)) return cursor
             cursor++
         }
         return lines.size
+    }
+
+    private fun leavesBlock(line: String, indent: Int): Boolean {
+        val lineIndent = indentOf(line)
+        return lineIndent <= indent && !(lineIndent == indent && isListItem(line))
     }
 
     private fun lastLineOfBlock(index: Int): Int {

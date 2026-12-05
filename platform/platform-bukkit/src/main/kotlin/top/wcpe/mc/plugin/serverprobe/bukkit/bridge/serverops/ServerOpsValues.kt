@@ -36,19 +36,21 @@ internal object ServerOpsValues {
         // raw 只表示「不再加引号」，不等于「可以写多行」——换行检查对 raw 同样生效。
         rejectMultiline(text)
         if (raw) return text
+        if (text.isEmpty()) return "\"\""
         val lower = text.lowercase()
-        return when {
-            text.isEmpty() -> "\"\""
-            lower == "true" || lower == "false" || lower == "null" -> text
-            text.toDoubleOrNull() != null -> text
-            text.startsWith("[") -> text
-            text.startsWith("{") -> text
-            text.startsWith("\"") -> text
-            text.startsWith("'") -> text
-            text.first() != '@' && text.all { it.isLetterOrDigit() || it in " ._-/@,+%" } -> text
-            else -> quote(text)
-        }
+        if (isSelfDelimiting(text, lower)) return text
+        return if (isPlainSafe(text)) text else quote(text)
     }
+
+    /** 已经带有 YAML 类型边界或引号的值不需要再包一层。 */
+    private fun isSelfDelimiting(text: String, lower: String): Boolean =
+        lower == "true" || lower == "false" || lower == "null" ||
+            text.toDoubleOrNull() != null || text.startsWith("[") || text.startsWith("{") ||
+            text.startsWith("\"") || text.startsWith("'")
+
+    /** 仅含明确安全字符且不以 YAML 保留指示符开头的值才可裸写。 */
+    private fun isPlainSafe(text: String): Boolean =
+        text.isNotEmpty() && text.first() != '@' && text.all { it.isLetterOrDigit() || it in " ._-/@,+%" }
 
     /**
      * `.properties` 值：转义反斜杠与换行（其余字符在值位置本来就合法）。

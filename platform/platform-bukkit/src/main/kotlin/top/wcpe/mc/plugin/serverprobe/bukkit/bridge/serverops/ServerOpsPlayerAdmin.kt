@@ -117,16 +117,24 @@ internal object ServerOpsPlayerAdmin {
             player.teleport(target)
             return
         }
+        val accepted = teleportAsync(player, target)
+        if (!accepted) throw ServerOpsFailure("COMMAND_FAILED", "服务端拒绝传送：${player.name}")
+    }
+
+    private fun teleportAsync(player: Player, target: Location): Boolean {
         val method = teleportAsyncMethod
             ?: throw ServerOpsFailure.unsupported("当前服务端不支持异步传送")
         val invoked = runCatching { method.invoke(player, target) }.getOrElse {
             throw ServerOpsFailure("COMMAND_FAILED", "异步传送调用失败：" + (it.cause?.message ?: it.message ?: it.javaClass.simpleName))
         }
+        return asyncTeleportResult(invoked)
+    }
+
+    private fun asyncTeleportResult(invoked: Any?): Boolean {
         val future = invoked as? CompletableFuture<*>
             ?: throw ServerOpsFailure.unsupported("异步传送签名变化，返回值不是 CompletableFuture")
-        val accepted = future.get(TIMEOUT_SECONDS, TimeUnit.SECONDS) as? Boolean
+        return future.get(TIMEOUT_SECONDS, TimeUnit.SECONDS) as? Boolean
             ?: throw ServerOpsFailure.unsupported("异步传送签名变化，结果不是 Boolean")
-        if (!accepted) throw ServerOpsFailure("COMMAND_FAILED", "服务端拒绝传送：${player.name}")
     }
 
     /** 解析 `玩家名` 或 `world:x,y,z`；解析失败统一报一个可读原因。 */
