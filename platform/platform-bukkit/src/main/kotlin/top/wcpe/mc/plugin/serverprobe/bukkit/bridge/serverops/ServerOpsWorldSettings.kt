@@ -68,9 +68,9 @@ internal object ServerOpsWorldSettings {
         )
     }
 
-    private fun encodeWorld(name: String): String = name.replace("%", "%25").replace(".", "%2E")
+    internal fun encodeWorld(name: String): String = name.replace("%", "%25").replace(".", "%2E")
 
-    private fun decodeWorld(name: String): String = name.replace("%2E", ".").replace("%25", "%")
+    internal fun decodeWorld(name: String): String = name.replace("%2E", ".").replace("%25", "%")
 
     private fun entry(
         key: String,
