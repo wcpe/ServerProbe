@@ -12,7 +12,7 @@ import java.io.File
  * <p>旧版服务器（1.8–1.20 Spigot）在加载我们的平台类时，会**急切解析**成员的类型描述符。
  * 只要某个字段/方法签名上出现 `io.papermc.paper.threadedregions.*`，
  * 在那里就是 `NoClassDefFoundError`，而且往往在插件启用阶段抛——整个探针起不来。
- * 所以 Folia 维度只能走反射（见 `FoliaInternalRegionIdentityAdapter`），
+ * 所以 Folia 维度只能走反射（见 `FoliaRegionAccess`），
  * 绝不能上主类的签名。</p>
  *
  * <h2>为什么不靠反射</h2>
@@ -50,7 +50,7 @@ class E2eMatrixSmokeContractTest {
         assertTrue(
             offenders.isEmpty(),
             "平台类签名里不得出现 Folia 内部类型，否则旧版服务器解析类时会 NoClassDefFoundError：" +
-                "旧版只认反射（见 FoliaInternalRegionIdentityAdapter），实际=$offenders",
+                "Folia 维度只走反射（见 FoliaRegionAccess），实际=$offenders",
         )
     }
 
