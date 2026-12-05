@@ -67,9 +67,13 @@ internal object ServerOpsExtras {
         val raw = ServerOpsReflect.call("getTickTimes") as? LongArray
             ?: throw ServerOpsFailure.invalid("当前服务端不支持 getTickTimes（非 Paper 内核）")
         val current = ServerOpsReflect.call("getCurrentTick") as? Int
-        val ordered = usesOrderedTickTimes(Bukkit.getBukkitVersion())
-        val chronological = if (ordered) raw else chronologicalTickTimes(raw, current)
-        val millis = chronological.map { it / 1_000_000.0 }
+        val layout = tickTimesLayout(Bukkit.getBukkitVersion(), Bukkit.getVersion())
+        val chronological = when (layout) {
+            TickTimesLayout.RING -> chronologicalTickTimes(raw, current)
+            TickTimesLayout.CHRONOLOGICAL -> raw
+            TickTimesLayout.DURATION_SORTED, TickTimesLayout.UNKNOWN -> null
+        }
+        val millis = raw.map { it / 1_000_000.0 }
         if (millis.isEmpty()) {
             return linkedMapOf("available" to false, "samples" to emptyList<Double>())
         }
@@ -86,7 +90,13 @@ internal object ServerOpsExtras {
             "p95Ms" to percentile(0.95),
             "p99Ms" to percentile(0.99),
             "maxMs" to sorted.last(),
-            "samples" to millis.takeLast(limit),
+            "sampleOrder" to if (chronological != null) "time" else "unavailable",
+            "samples" to (chronological?.map { it / 1_000_000.0 }?.takeLast(limit) ?: emptyList()),
+            "sampleNote" to if (chronological != null) {
+                null
+            } else {
+                "当前 Paper 构建的 getTickTimes 不提供时间顺序样本，统计值仍有效；明细样本置空以避免误报"
+            },
             "currentTick" to current,
         )
     }
@@ -130,13 +140,29 @@ internal object ServerOpsExtras {
         return LongArray(raw.size) { index -> raw[(start + index) % raw.size] }
     }
 
-    /** Paper 1.21.9 起 TickData 直接按时间顺序复制样本；更早实现的 tickTimes5s 是环形数组。 */
-    internal fun usesOrderedTickTimes(bukkitVersion: String): Boolean {
-        val match = Regex("(\\d+)\\.(\\d+)\\.(\\d+)").find(bukkitVersion) ?: return false
+    internal enum class TickTimesLayout {
+        RING,
+        DURATION_SORTED,
+        CHRONOLOGICAL,
+        UNKNOWN,
+    }
+
+    /*
+     * Paper 同一 Bukkit 版本内换过实现：1.21.9 build 47 及之前仍是环形数组；
+     * build 48 起的 TickReportData 已按耗时排序，无法还原时间顺序；
+     * 1.21.10 起 MSPTData 才按时间顺序复制原始样本。无法识别构建号时宁缺毋滥。
+     */
+    internal fun tickTimesLayout(bukkitVersion: String, serverVersion: String): TickTimesLayout {
+        val match = Regex("(\\d+)\\.(\\d+)\\.(\\d+)").find(bukkitVersion) ?: return TickTimesLayout.UNKNOWN
         val major = match.groupValues[1].toInt()
         val minor = match.groupValues[2].toInt()
         val patch = match.groupValues[3].toInt()
-        return major > 1 || (major == 1 && minor > 21) || (major == 1 && minor == 21 && patch >= 9)
+        if (major != 1) return if (major > 1) TickTimesLayout.CHRONOLOGICAL else TickTimesLayout.RING
+        if (minor != 21) return if (minor > 21) TickTimesLayout.CHRONOLOGICAL else TickTimesLayout.RING
+        if (patch != 9) return if (patch > 9) TickTimesLayout.CHRONOLOGICAL else TickTimesLayout.RING
+        val build = Regex("^1\\.21\\.9-(\\d+)-").find(serverVersion)?.groupValues?.get(1)?.toIntOrNull()
+            ?: return TickTimesLayout.UNKNOWN
+        return if (build >= 48) TickTimesLayout.DURATION_SORTED else TickTimesLayout.RING
     }
 
     private fun chunkKey(x: Int, z: Int): Long = (x.toLong() shl 32) xor (z.toLong() and 0xFFFFFFFFL)
