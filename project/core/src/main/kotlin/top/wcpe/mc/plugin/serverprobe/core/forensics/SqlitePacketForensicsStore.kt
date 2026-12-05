@@ -32,18 +32,23 @@ class SqlitePacketForensicsStore(
     private val hooks: Hooks = Hooks(),
 ) : PacketForensicsStore {
 
-    /** 可替换的驱动/告警/启动整理钩子；生产永远使用默认值，测试借此覆盖降级与迁移窗口。 */
+    /** 可替换的驱动/告警/启动整理钩子与启动模式；除默认关闭的只读启动外，生产使用默认整理路径。 */
     data class Hooks(
         val driverLoader: () -> Unit = { Class.forName(SQLITE_DRIVER) },
         val onWarning: (String) -> Unit = ProbeLogger::warn,
         val nowMs: () -> Long = System::currentTimeMillis,
         val startupCompactor: ((Connection) -> Unit)? = null,
+        val startWritable: Boolean = true,
+        val runStartupCompaction: Boolean = true,
     )
 
     private val queue = ArrayBlockingQueue<PacketForensicsObservation>(queueCapacity.coerceAtLeast(1))
-    private val closed = AtomicBoolean(false)
+    private val writesClosed = AtomicBoolean(!hooks.startWritable)
+    private val shutdown = AtomicBoolean(false)
     private val available = AtomicBoolean(false)
     private val preparing = AtomicBoolean(false)
+    private val writerReady = AtomicBoolean(false)
+    private val startupCompactionPending = AtomicBoolean(!hooks.runStartupCompaction)
     private val pending = AtomicInteger(0)
     private val dropped = AtomicLong(0)
 
@@ -56,7 +61,7 @@ class SqlitePacketForensicsStore(
 
     /** 网络线程仅复制好的不可变元数据引用并立即返回，绝不等待数据库。 */
     override fun enqueue(observation: PacketForensicsObservation): Boolean {
-        if (!available.get() || closed.get()) {
+        if (!available.get() || writesClosed.get() || shutdown.get()) {
             return false
         }
         pending.incrementAndGet()
@@ -71,12 +76,9 @@ class SqlitePacketForensicsStore(
     /** 读取方自行承担数据库读取线程语义；查询条件先收敛再使用参数绑定拼接。 */
     override fun query(query: NetworkPacketQuery): NetworkPacketPage {
         validateQuery(query)
-        if (!available.get()) {
-            return NetworkPacketPage.empty()
-        }
         return runCatching { openConnection().use { connection -> query(connection, query) } }
             .getOrElse { error ->
-                markUnavailable("SQLite 查询失败，已关闭取证：${error.javaClass.simpleName}")
+                hooks.onWarning("SQLite 查询失败，本次返回空结果：${error.javaClass.simpleName}")
                 NetworkPacketPage.empty()
             }
     }
@@ -84,22 +86,25 @@ class SqlitePacketForensicsStore(
     override fun status(): NetworkForensicsStatus = NetworkForensicsStatus.builder()
         .available(available.get())
         .droppedRecords(dropped.get())
-        .unavailableReason(if (preparing.get()) PREPARING_REASON else unavailableReason)
+        .unavailableReason(if (preparingForWrites()) PREPARING_REASON else unavailableReason)
         .build()
 
     /** 驱动可用、写线程完成启动整理且未关闭才算活动；整理期不算可写。 */
-    override fun isActive(): Boolean = available.get() && !closed.get()
+    override fun isActive(): Boolean = available.get() && !writesClosed.get() && !shutdown.get()
 
     /** 启动整理未完成时只是准备中，不能把「已开启」回执给运维。 */
-    override fun isPreparing(): Boolean = preparing.get() && !closed.get()
+    override fun isPreparing(): Boolean = preparingForWrites() && !shutdown.get()
+
+    private fun preparingForWrites(): Boolean =
+        preparing.get() || (!writesClosed.get() && startupCompactionPending.get())
 
     /** 等待启动整理完成；长时间迁移期间调用方可据 false 继续暴露准备中状态。 */
     fun awaitReady(timeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS): Boolean {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
-        while (preparing.get() && System.nanoTime() < deadline) {
+        while (preparingForWrites() && System.nanoTime() < deadline) {
             Thread.sleep(IDLE_WAIT_MILLIS)
         }
-        return !preparing.get() && available.get()
+        return !preparingForWrites() && available.get()
     }
 
     /** 供单元测试与有序关闭等待既有队列完全被写线程处理。 */
@@ -114,17 +119,37 @@ class SqlitePacketForensicsStore(
     /** 当前取证文件及 WAL/共享内存辅助文件的物理占用。 */
     fun databaseBytes(): Long = databaseFiles().sumOf { path -> Files.size(path) }
 
-    /** 停止接收新记录并等待写线程排空队列；已入库数据仍允许只读查询。 */
+    /** Schema 与写线程已成功建立时，即使尚未开启采集或采集失败，也仍可能读取既有证据。 */
+    fun canServeReads(): Boolean = writerThread != null
+
+    /** 停止接收新记录并等待既有队列排空；写线程保留为只读库的过期清理与 checkpoint 线程。 */
     fun closeWrites() {
-        if (!closed.compareAndSet(false, true)) {
-            return
-        }
-        writerThread?.join(CLOSE_TIMEOUT_MILLIS)
+        writesClosed.set(true)
+        available.set(false)
+        awaitIdle(CLOSE_TIMEOUT_MILLIS)
     }
 
-    /** 完全关闭存储；运行期 `off` 只走 [closeWrites] 以保留历史查询。 */
+    /** 重新打开同一个写线程的采集入口，避免 off/on 后在同一数据库上并发启动第二个写线程。 */
+    fun reopenWrites(): Boolean {
+        val thread = writerThread ?: return false
+        if (shutdown.get() || !thread.isAlive) {
+            return false
+        }
+        writesClosed.set(false)
+        if (startupCompactionPending.get()) {
+            preparing.set(true)
+        }
+        if (writerReady.get() && !startupCompactionPending.get()) {
+            available.set(true)
+        }
+        return true
+    }
+
+    /** 完全关闭存储；运行期 `off` 只走 [closeWrites] 以保留历史查询与过期清理。 */
     override fun close() {
-        closeWrites()
+        writesClosed.set(true)
+        shutdown.set(true)
+        writerThread?.join(CLOSE_TIMEOUT_MILLIS)
         available.set(false)
     }
 
@@ -155,19 +180,28 @@ class SqlitePacketForensicsStore(
                 // 对数 GB 库存量库耗时数分钟——必须放在写线程异步执行，绝不能在
                 // 插件启用线程上阻塞服务器启动。整理完成前 storage 只处于 preparing：
                 // 不报告可用、不接受写入，避免「已开启」回执后队列在不可消费窗口溢出的假象。
-                var ready = false
+                var compacted = false
                 try {
-                    if (hooks.startupCompactor == null) compactAtStartup(connection) else hooks.startupCompactor.invoke(connection)
-                    ready = true
+                    if (hooks.runStartupCompaction) {
+                        if (hooks.startupCompactor == null) compactAtStartup(connection) else hooks.startupCompactor.invoke(connection)
+                    }
+                    compacted = true
                 } finally {
-                    if (ready && !closed.get()) {
-                        available.set(true)
+                    if (compacted && !shutdown.get()) {
+                        writerReady.set(true)
+                        if (!writesClosed.get() && !startupCompactionPending.get()) {
+                            available.set(true)
+                        }
                     }
                     preparing.set(false)
                 }
-                while (!closed.get() || queue.isNotEmpty()) {
+                while (!shutdown.get() || queue.isNotEmpty()) {
+                    runPendingStartupCompaction(connection)
                     val batch = takeBatch()
                     if (batch == null) {
+                        if (writesClosed.get()) {
+                            pruneExpiredWhenIdle(connection)
+                        }
                         checkpointWhenIdle(connection)
                         continue
                     }
@@ -184,6 +218,24 @@ class SqlitePacketForensicsStore(
         }
     }
 
+    /** 默认关闭启动时跳过的迁移/超限整理，在重新开启采集前仍在唯一写线程内补齐。 */
+    private fun runPendingStartupCompaction(connection: Connection) {
+        if (writesClosed.get() || !startupCompactionPending.get()) {
+            return
+        }
+        preparing.set(true)
+        startupCompactionPending.set(false)
+        available.set(false)
+        try {
+            compactAtStartup(connection)
+        } finally {
+            if (!writesClosed.get() && !shutdown.get()) {
+                available.set(true)
+            }
+            preparing.set(false)
+        }
+    }
+
     /**
      * 写空闲窗口做被动 checkpoint：低峰期把 WAL 帧回放进主库，避免高峰写入
      * 与 checkpoint 挤在同一时段。PASSIVE 模式不阻塞读写、失败即跳过，
@@ -191,7 +243,7 @@ class SqlitePacketForensicsStore(
      */
     private fun checkpointWhenIdle(connection: Connection) {
         val now = hooks.nowMs()
-        if (now - lastIdleCheckpointMs < IDLE_CHECKPOINT_INTERVAL_MILLIS) {
+        if (lastIdleCheckpointMs != Long.MIN_VALUE && now - lastIdleCheckpointMs < IDLE_CHECKPOINT_INTERVAL_MILLIS) {
             return
         }
         lastIdleCheckpointMs = now
@@ -241,12 +293,7 @@ class SqlitePacketForensicsStore(
      * 故从热路径彻底移除，仅保留低频启动压缩（见 [compactAtStartup]）。
      */
     private fun pruneIfDue(connection: Connection) {
-        val now = hooks.nowMs()
-        var deleted = 0
-        if (lastPruneMs == Long.MIN_VALUE || now - lastPruneMs >= PRUNE_INTERVAL_MILLIS) {
-            lastPruneMs = now
-            deleted = deleteExpired(connection, now - retentionDays.coerceAtLeast(0) * DAY_MILLIS)
-        }
+        var deleted = deleteExpiredIfDue(connection)
         while (liveDatabaseBytes(connection) > maxDatabaseBytes.coerceAtLeast(0)) {
             val batchDeleted = deleteOldest(connection)
             if (batchDeleted <= 0) {
@@ -298,6 +345,22 @@ class SqlitePacketForensicsStore(
                 return total
             }
         }
+    }
+
+    /** 停止采集后的空闲窗口仍按保留期清理敏感证据；容量水位无新写入不会增长，无需反复测量。 */
+    private fun pruneExpiredWhenIdle(connection: Connection) {
+        if (deleteExpiredIfDue(connection) > 0) {
+            compact(connection)
+        }
+    }
+
+    private fun deleteExpiredIfDue(connection: Connection): Int {
+        val now = hooks.nowMs()
+        if (lastPruneMs != Long.MIN_VALUE && now - lastPruneMs < PRUNE_INTERVAL_MILLIS) {
+            return 0
+        }
+        lastPruneMs = now
+        return deleteExpired(connection, now - retentionDays.coerceAtLeast(0) * DAY_MILLIS)
     }
 
     /** 删除一个小批次，避免容量回收时生成过大的单次 SQLite 事务。 */
@@ -387,7 +450,19 @@ class SqlitePacketForensicsStore(
     private fun compact(connection: Connection) {
         runCatching {
             connection.createStatement().use { statement ->
-                statement.execute(QUERY_INCREMENTAL_VACUUM)
+                // sqlite-jdbc 会把 incremental_vacuum 的零列行视为无 ResultSet 并在首行后复位，
+                // 单次 execute 实际只推进一页；按实际 freelist 下降量有界重试，兼容未来驱动一次性消费多页。
+                var freelist = pragmaLong(connection, QUERY_FREELIST_COUNT)
+                var reclaimed = 0L
+                while (freelist > 0 && reclaimed < INCREMENTAL_VACUUM_PAGE_BUDGET) {
+                    statement.execute(QUERY_INCREMENTAL_VACUUM)
+                    val current = pragmaLong(connection, QUERY_FREELIST_COUNT)
+                    if (current >= freelist) {
+                        break
+                    }
+                    reclaimed += freelist - current
+                    freelist = current
+                }
                 statement.execute(QUERY_CHECKPOINT)
             }
         }.onFailure { error ->
@@ -668,6 +743,7 @@ class SqlitePacketForensicsStore(
         // 每次至多回收 256 个空闲页（≈1MB @4KiB 页），单步代价有界，
         // 在机械盘上以多次小步代替一次性整库重写。
         private const val QUERY_INCREMENTAL_VACUUM = "PRAGMA incremental_vacuum(256)"
+        private const val INCREMENTAL_VACUUM_PAGE_BUDGET = 256L
         private const val QUERY_VACUUM = "VACUUM"
         private const val QUERY_PAGE_SIZE = "PRAGMA page_size"
         private const val QUERY_PAGE_COUNT = "PRAGMA page_count"
