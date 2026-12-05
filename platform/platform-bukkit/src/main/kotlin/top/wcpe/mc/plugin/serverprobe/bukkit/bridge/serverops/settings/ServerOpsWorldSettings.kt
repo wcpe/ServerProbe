@@ -8,41 +8,57 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsMain
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsReflect
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsRules
 
-/** 世界级运行设置的读写（难度/PVP/保存/生成/天气/时间/游戏规则）。 */
+/**
+ * 世界级运行设置的读写（难度/PVP/保存/生成/天气/时间/游戏规则）。
+ *
+ * 设置项与服务器级共用 [ServerOpsSettingEntry]——面板按同一张七键表渲染，
+ * 键集合编译期固定，必须 data class 化且只定义一次。
+ */
 internal object ServerOpsWorldSettings {
 
+    /** `world.viewdistance` 专用动作的回执：带回读校验的实际视距。 */
+    data class ViewDistanceReceipt(
+        val world: String,
+        val requested: Int,
+        val viewDistance: Int,
+        val applied: Boolean,
+        val note: String,
+    )
+
     /** 一个世界的全部运行设置。 */
-    fun list(world: World): List<Map<String, Any?>> = worldSettings(world) + gamerules(world)
+    fun list(world: World): List<ServerOpsSettingEntry> = worldSettings(world) + gamerules(world)
 
     /** 写入 `world.<编码后的世界>.<项>`；世界名中的点号用 `%2E` 可逆编码。 */
-    fun set(parts: List<String>, rawValue: String): Map<String, Any?> {
+    fun set(parts: List<String>, rawValue: String): SetOutcome {
         val worldName = decodeWorld(parts[1])
         val world = Bukkit.getWorld(worldName) ?: throw ServerOpsFailure.invalid("世界不存在：" + worldName)
         val option = parts[2]
+        // 游戏规则的回执是三键形状（无 requested/note），与普通设置不同——保持线上契约原样。
         if (option == "gamerule") return setGamerule(parts, world, rawValue)
         applyField(world, option, rawValue)
         // 回读校验：与 server 级同一条理由——回执不能撒谎（真机上 setViewDistance 就改不动）。
+        // 强类型化后直接读设置项的 key/value 字段，不再反读 Map 键。
         val key = "world.${encodeWorld(world.name)}.$option"
-        val actual = list(world).firstOrNull { it["key"] == key }?.get("value")
+        val actual = list(world).firstOrNull { it.key == key }?.value
         val effective = actual != null && actual.toString().trim().equals(rawValue.trim(), ignoreCase = true)
-        return linkedMapOf(
-            "key" to key,
-            "value" to (actual ?: rawValue),
-            "requested" to rawValue,
-            "applied" to effective,
-            "note" to if (effective) "" else "已下发但回读仍是 $actual：该内核对已加载世界不热改这一项",
+        return SetReceipt(
+            key = key,
+            value = actual ?: rawValue,
+            requested = rawValue,
+            applied = effective,
+            note = if (effective) "" else "已下发但回读仍是 $actual：该内核对已加载世界不热改这一项",
         )
     }
 
-    private fun worldSettings(world: World): List<Map<String, Any?>> = listOf(
+    private fun worldSettings(world: World): List<ServerOpsSettingEntry> = listOf(
         entry("world.${encodeWorld(world.name)}.difficulty", "难度", runCatching { world.difficulty.name }.getOrDefault(""), "select",
-            listOf("PEACEFUL", "EASY", "NORMAL", "HARD")),
+            options = listOf("PEACEFUL", "EASY", "NORMAL", "HARD")),
         entry("world.${encodeWorld(world.name)}.pvp", "PVP", runCatching { world.pvp }.getOrDefault(false), "boolean"),
         entry("world.${encodeWorld(world.name)}.autoSave", "自动保存", runCatching { world.isAutoSave }.getOrDefault(false), "boolean"),
         entry("world.${encodeWorld(world.name)}.keepSpawnInMemory", "出生点常加载", keepSpawn(world), "boolean"),
         entry("world.${encodeWorld(world.name)}.allowMonsters", "生成怪物", world.allowMonsters, "boolean"),
         entry("world.${encodeWorld(world.name)}.allowAnimals", "生成动物", world.allowAnimals, "boolean"),
-        entry("world.${encodeWorld(world.name)}.weather", "天气", weatherOf(world), "select", listOf("clear", "rain", "thunder")),
+        entry("world.${encodeWorld(world.name)}.weather", "天气", weatherOf(world), "select", options = listOf("clear", "rain", "thunder")),
         entry("world.${encodeWorld(world.name)}.time", "时间", world.time, "number"),
         /*
          * 世界级视距/模拟距离：与 `server.viewDistance`（那个在 Paper 1.20.1 的 Server
@@ -59,16 +75,19 @@ internal object ServerOpsWorldSettings {
             hint = "长期计时的世界总时间；一般用「时间」那项即可"),
     )
 
-    private fun gamerules(world: World): List<Map<String, Any?>> = ServerOpsRules.NAMES.mapNotNull { rule ->
+    /*
+     * 游戏规则清单：规则名来自服务端枚举（运行期可变），但**每一项的键结构固定**
+     * （key/label/value/type/editable/hint/options），所以仍用共享设置项承载——
+     * 「键是数据」指的是 gamerule 名称出现在 key 的**值**里，不是结构本身的键。
+     */
+    private fun gamerules(world: World): List<ServerOpsSettingEntry> = ServerOpsRules.NAMES.mapNotNull { rule ->
         val value = runCatching { world.getGameRuleValue(rule) }.getOrNull()
-        if (value.isNullOrBlank()) null else linkedMapOf(
-            "key" to "world.${encodeWorld(world.name)}.gamerule.$rule",
-            "label" to rule,
-            "value" to value,
-            "type" to "string",
-            "editable" to true,
-            "hint" to "",
-            "options" to emptyList<String>(),
+        if (value.isNullOrBlank()) null else ServerOpsSettingEntry(
+            key = "world.${encodeWorld(world.name)}.gamerule.$rule",
+            label = rule,
+            value = value,
+            type = "string",
+            editable = true,
         )
     }
 
@@ -76,6 +95,7 @@ internal object ServerOpsWorldSettings {
 
     internal fun decodeWorld(name: String): String = name.replace("%2E", ".").replace("%25", "%")
 
+    /** 构造一条世界级设置项；`editable` 默认 true（世界级多数可热改），其余按项覆盖。 */
     private fun entry(
         key: String,
         label: String,
@@ -84,14 +104,14 @@ internal object ServerOpsWorldSettings {
         options: List<String> = emptyList(),
         editable: Boolean = true,
         hint: String = "",
-    ): Map<String, Any?> = linkedMapOf(
-        "key" to key,
-        "label" to label,
-        "value" to value,
-        "type" to type,
-        "editable" to editable,
-        "hint" to hint,
-        "options" to options,
+    ): ServerOpsSettingEntry = ServerOpsSettingEntry(
+        key = key,
+        label = label,
+        value = value,
+        type = type,
+        editable = editable,
+        hint = hint,
+        options = options,
     )
 
     private fun applyField(world: World, option: String, rawValue: String) {
@@ -114,7 +134,7 @@ internal object ServerOpsWorldSettings {
     }
 
     @Suppress("DEPRECATION")
-    private fun setGamerule(parts: List<String>, world: World, rawValue: String): Map<String, Any?> {
+    private fun setGamerule(parts: List<String>, world: World, rawValue: String): GameruleReceipt {
         if (parts.size < 4) throw ServerOpsFailure.invalid("游戏规则键格式：world.<世界>.gamerule.<规则>")
         val rule = parts[3]
         val supported = runCatching { world.getGameRuleValue(rule) }.getOrNull() != null
@@ -126,7 +146,7 @@ internal object ServerOpsWorldSettings {
                 ServerOpsFailure.unsupported("这个世界不支持游戏规则：$rule")
             }
         }
-        return linkedMapOf("key" to parts.joinToString("."), "value" to rawValue, "applied" to true)
+        return GameruleReceipt(key = parts.joinToString("."), value = rawValue, applied = true)
     }
 
     @Suppress("DEPRECATION")
@@ -198,19 +218,19 @@ internal object ServerOpsWorldSettings {
      * 调了 setter 后 getViewDistance() 仍可能返回启动配置里的值（世界级覆盖与 server 级
      * 默认在有玩家时不同步），不回读会让面板看不出「到底改成了没」。
      */
-    fun setViewDistanceAction(worldName: String, distance: Int): Map<String, Any?> {
+    fun setViewDistanceAction(worldName: String, distance: Int): ViewDistanceReceipt {
         if (distance < 2 || distance > 32) throw ServerOpsFailure.invalid("视距必须在 2..32 之间")
         val world = Bukkit.getWorld(worldName) ?: throw ServerOpsFailure.noKey("世界 $worldName 不存在")
         return ServerOpsMainThread.call("修改世界视距") {
             applyViewDistance(world, distance)
             val actual = ServerOpsReflect.callOn(world, "getViewDistance") as? Int
             val effective = actual == distance
-            linkedMapOf<String, Any?>(
-                "world" to world.name,
-                "requested" to distance,
-                "viewDistance" to (actual ?: distance),
-                "applied" to effective,
-                "note" to if (effective) {
+            ViewDistanceReceipt(
+                world = world.name,
+                requested = distance,
+                viewDistance = actual ?: distance,
+                applied = effective,
+                note = if (effective) {
                     "已生效；新建/重连的玩家按新视距下发"
                 } else {
                     "已下发但回读仍是 $actual：该内核对已加载世界不热改视距，请改 paper.yml 的 view-distance 后重启实例"

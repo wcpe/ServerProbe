@@ -29,7 +29,7 @@ internal object ServerOpsIntrospect {
     private const val TOP = 40
 
     /** 计分板全貌：target（含 criteria/displaySlot）+ 队伍成员 + 分数前 N。 */
-    fun scoreboard(): Map<String, Any?> = ServerOpsMainThread.call("读取计分板") {
+    fun scoreboard(): ScoreboardReadResult = ServerOpsMainThread.call("读取计分板") {
         val board = Bukkit.getScoreboardManager()?.mainScoreboard
             ?: throw ServerOpsFailure.unsupported("计分板管理器不可用")
         val objectives = board.objectives.map { objective ->
@@ -38,37 +38,38 @@ internal object ServerOpsIntrospect {
                     .mapNotNull { entry ->
                         val score = runCatching { objective.getScore(entry) }.getOrNull() ?: return@mapNotNull null
                         if (!score.isScoreSet) return@mapNotNull null
-                        linkedMapOf<String, Any?>("entry" to entry, "value" to score.score)
+                        ObjectiveScoreEntry(entry = entry, value = score.score)
                     }
-                    .sortedByDescending { it["value"] as? Int ?: 0 }
+                    // 强类型化后直接读字段排序——原先 `it["value"] as? Int ?: 0` 是典型的进程内反读。
+                    .sortedByDescending { it.value }
                     .take(TOP)
             }.getOrDefault(emptyList())
-            linkedMapOf<String, Any?>(
-                "name" to objective.name,
-                "displayName" to objective.displayName,
-                "criteria" to objective.criteria,
-                "displaySlot" to runCatching { objective.displaySlot?.name }.getOrNull(),
-                "modifiable" to objective.isModifiable,
-                "scores" to scores,
+            ScoreboardObjectiveDetail(
+                name = objective.name,
+                displayName = objective.displayName,
+                criteria = objective.criteria,
+                displaySlot = runCatching { objective.displaySlot?.name }.getOrNull(),
+                modifiable = objective.isModifiable,
+                scores = scores,
             )
         }
         val teams = board.teams.map { team ->
-            linkedMapOf<String, Any?>(
-                "name" to team.name,
-                "displayName" to runCatching { team.displayName }.getOrNull(),
-                "size" to team.size,
-                "entries" to team.entries.take(TOP).toList(),
+            ScoreboardTeamDetail(
+                name = team.name,
+                displayName = runCatching { team.displayName }.getOrNull(),
+                size = team.size,
+                entries = team.entries.take(TOP).toList(),
             )
         }
-        linkedMapOf(
-            "objectives" to objectives,
-            "teams" to teams,
-            "entryCount" to board.entries.size,
+        ScoreboardReadResult(
+            objectives = objectives,
+            teams = teams,
+            entryCount = board.entries.size,
         )
     }
 
     /** 调度器：按插件聚合 + sync/async 拆分 + 最老的任务。 */
-    fun schedulerTasks(): Map<String, Any?> = ServerOpsMainThread.call("读取调度器") {
+    fun schedulerTasks(): SchedulerTasksResult = ServerOpsMainThread.call("读取调度器") {
         val scheduler = Bukkit.getScheduler()
         // 具体实现类才有 getPendingTasks（BukkitScheduler 接口上也有，但实现类才保靠）。
         val pending = runCatching { scheduler.pendingTasks }.getOrDefault(emptyList())
@@ -77,51 +78,59 @@ internal object ServerOpsIntrospect {
         val byPlugin = pending
             .groupBy { runCatching { it.owner?.name ?: "未知" }.getOrDefault("未知") }
             .map { (plugin, tasks) ->
-                linkedMapOf<String, Any?>(
-                    "plugin" to plugin,
-                    "pending" to tasks.size,
-                    "sync" to tasks.count { runCatching { it.isSync }.getOrDefault(false) },
-                    "async" to tasks.count { !runCatching { it.isSync }.getOrDefault(false) },
+                SchedulerPluginTasks(
+                    plugin = plugin,
+                    pending = tasks.size,
+                    sync = tasks.count { runCatching { it.isSync }.getOrDefault(false) },
+                    async = tasks.count { !runCatching { it.isSync }.getOrDefault(false) },
                 )
             }
-            .sortedByDescending { it["pending"] as? Int ?: 0 }
+            // 强类型化后直接读字段排序——原先 `it["pending"] as? Int ?: 0` 是典型的进程内反读。
+            .sortedByDescending { it.pending }
             .take(TOP)
 
         val oldest = pending
             .mapNotNull { task ->
                 runCatching {
-                    linkedMapOf<String, Any?>(
-                        "taskId" to task.taskId,
-                        "plugin" to (task.owner?.name ?: "未知"),
-                        "sync" to task.isSync,
-                        "cancelled" to task.isCancelled,
+                    SchedulerTaskSample(
+                        taskId = task.taskId,
+                        plugin = task.owner?.name ?: "未知",
+                        sync = task.isSync,
+                        cancelled = task.isCancelled,
                     )
                 }.getOrNull()
             }
             .take(TOP)
 
-        linkedMapOf(
-            "pendingTasks" to pending.size,
-            "activeWorkers" to workers.size,
-            "byPlugin" to byPlugin,
-            "sample" to oldest,
+        SchedulerTasksResult(
+            pendingTasks = pending.size,
+            activeWorkers = workers.size,
+            byPlugin = byPlugin,
+            sample = oldest,
         )
     }
 
     /** 插件详情：依赖图 + 声明的权限 + 监听器数 + 注册命令。 */
-    fun pluginDetail(name: String): Map<String, Any?> = ServerOpsMainThread.call("读取插件详情") {
+    fun pluginDetail(name: String): PluginDetailResult = ServerOpsMainThread.call("读取插件详情") {
         val manager = Bukkit.getPluginManager()
         val plugin = manager.getPlugin(name) ?: throw ServerOpsFailure.noKey("插件不存在：$name")
         val description = plugin.description
         val listeners = runCatching {
             org.bukkit.event.HandlerList.getRegisteredListeners(plugin).size
         }.getOrNull() ?: -1
+        /*
+         * 权限 children 的键是子权限名（按惯例大量含 `.`，如 `foo.bar`）。嵌套在 data class 树内的
+         * Map 经 `Configuration.serialize` 序列化时，ObjectConverter 会把键里的 `.` 当层级分隔符分裂
+         * ——这是 core 序列化层（ConfigJsonCodec 的对象路径）的已知独立缺陷，与本域无关：
+         * 手工 Map 组装无法规避（分裂发生在 serialize 递归层而非组装层），故这里直接保留强类型，
+         * 把根治留给 core 的独立修复（serialize 对象路径字面键化，修复后全包受益）。
+         */
         val permissions = runCatching {
             description.permissions?.map { permission ->
-                linkedMapOf<String, Any?>(
-                    "name" to permission.name,
-                    "default" to permission.default?.name,
-                    "children" to permission.children,
+                PluginPermissionEntry(
+                    name = permission.name,
+                    default = permission.default?.name,
+                    children = permission.children,
                 )
             } ?: emptyList()
         }.getOrDefault(emptyList())
@@ -131,58 +140,61 @@ internal object ServerOpsIntrospect {
          */
         val depends = runCatching { description.depend.toList() }.getOrDefault(emptyList())
         val softDepends = runCatching { description.softDepend.toList() }.getOrDefault(emptyList())
-        linkedMapOf<String, Any?>(
-            "name" to plugin.name,
-            "version" to runCatching { description.version }.getOrDefault(""),
-            "enabled" to plugin.isEnabled,
-            "main" to runCatching { description.main }.getOrDefault(""),
-            "apiVersion" to runCatching { description.apiVersion }.getOrDefault(""),
-            "authors" to runCatching { description.authors.joinToString(",") }.getOrDefault(""),
-            "depends" to depends,
-            "softDepends" to softDepends,
-            "loadBefore" to runCatching { description.loadBefore.toList() }.getOrDefault(emptyList()),
-            "missingDepends" to depends.filter { manager.getPlugin(it) == null },
-            "missingSoftDepends" to softDepends.filter { manager.getPlugin(it) == null },
-            "listeners" to listeners,
-            "permissions" to permissions,
-            "commands" to runCatching { description.commands?.keys?.toList() }.getOrDefault(emptyList()),
+        PluginDetailResult(
+            name = plugin.name,
+            version = runCatching { description.version }.getOrDefault(""),
+            enabled = plugin.isEnabled,
+            main = runCatching { description.main }.getOrDefault(""),
+            // apiVersion 本身可空（未声明即 null）：异常降级 ""、未声明保留 null，与原语义一致。
+            apiVersion = runCatching { description.apiVersion }.getOrElse { "" },
+            authors = runCatching { description.authors.joinToString(",") }.getOrDefault(""),
+            depends = depends,
+            softDepends = softDepends,
+            loadBefore = runCatching { description.loadBefore.toList() }.getOrDefault(emptyList()),
+            missingDepends = depends.filter { manager.getPlugin(it) == null },
+            missingSoftDepends = softDepends.filter { manager.getPlugin(it) == null },
+            listeners = listeners,
+            permissions = permissions,
+            // commands 本身可空：原 `getOrDefault` 只在异常时替换，plugin.yml 无 commands 节时
+            // 产出的是 null 而不是空表——这里保留同一语义（异常才降级为空表）。
+            commands = runCatching { description.commands?.keys?.toList() }.getOrElse { emptyList() },
         )
     }
 
     /** 世界详情：生成参数、强制加载区块、高度/结构、视距与模拟距离。 */
-    fun worldDetail(worldName: String): Map<String, Any?> = ServerOpsMainThread.call("读取世界详情") {
+    fun worldDetail(worldName: String): WorldDetailResult = ServerOpsMainThread.call("读取世界详情") {
         val world: World = Bukkit.getWorld(worldName)
             ?: throw ServerOpsFailure.noKey("世界 $worldName 不存在")
-        linkedMapOf<String, Any?>(
-            "name" to world.name,
-            "seed" to world.seed,
-            "generateStructures" to runCatching { world.canGenerateStructures() }.getOrNull(),
-            "keepSpawnInMemory" to runCatching { world.keepSpawnInMemory }.getOrNull(),
-            "seaLevel" to runCatching { world.seaLevel }.getOrNull(),
-            "hardcore" to runCatching { world.isHardcore }.getOrNull(),
-            "minHeight" to numberOr(ServerOpsReflect.optionalOn(world, "getMinHeight")),
-            "maxHeight" to numberOr(ServerOpsReflect.optionalOn(world, "getMaxHeight")),
-            "viewDistance" to (ServerOpsReflect.optionalOn(world, "getViewDistance") as? Number)?.toInt(),
-            "simulationDistance" to (ServerOpsReflect.optionalOn(world, "getSimulationDistance") as? Number)?.toInt(),
-            "forceLoadedChunks" to runCatching { world.forceLoadedChunks.size }.getOrNull(),
-            "pluginChunkTickets" to runCatching { world.pluginChunkTickets.values.sumOf { it.size } }.getOrNull(),
+        WorldDetailResult(
+            name = world.name,
+            seed = world.seed,
+            generateStructures = runCatching { world.canGenerateStructures() }.getOrNull(),
+            keepSpawnInMemory = runCatching { world.keepSpawnInMemory }.getOrNull(),
+            seaLevel = runCatching { world.seaLevel }.getOrNull(),
+            hardcore = runCatching { world.isHardcore }.getOrNull(),
+            minHeight = numberOr(ServerOpsReflect.optionalOn(world, "getMinHeight")),
+            maxHeight = numberOr(ServerOpsReflect.optionalOn(world, "getMaxHeight")),
+            viewDistance = (ServerOpsReflect.optionalOn(world, "getViewDistance") as? Number)?.toInt(),
+            simulationDistance = (ServerOpsReflect.optionalOn(world, "getSimulationDistance") as? Number)?.toInt(),
+            forceLoadedChunks = runCatching { world.forceLoadedChunks.size }.getOrNull(),
+            pluginChunkTickets = runCatching { world.pluginChunkTickets.values.sumOf { it.size } }.getOrNull(),
             /*
-             * 下面三个计数是 **Paper 扩展**（Bukkit 的 World 接口没有），编译期拿不到，
+             * 下面四个计数是 **Paper 扩展**（Bukkit 的 World 接口没有），编译期拿不到，
              * 只能反射；非 Paper 内核返回 null 而不是 0——“不是 0 个区块”与“读不到区块数”
              * 是两件事，混成一个会让诊断结论反。
              */
-            "chunkCount" to numberOr(ServerOpsReflect.optionalOn(world, "getChunkCount")),
-            "entityCount" to numberOr(ServerOpsReflect.optionalOn(world, "getEntityCount")),
-            "tileEntityCount" to numberOr(ServerOpsReflect.optionalOn(world, "getTileEntityCount")),
-            "tickableTileEntityCount" to numberOr(ServerOpsReflect.optionalOn(world, "getTickableTileEntityCount")),
-            "spawn" to runCatching {
-                linkedMapOf(
-                    "x" to world.spawnLocation.x,
-                    "y" to world.spawnLocation.y,
-                    "z" to world.spawnLocation.z,
+            chunkCount = numberOr(ServerOpsReflect.optionalOn(world, "getChunkCount")),
+            entityCount = numberOr(ServerOpsReflect.optionalOn(world, "getEntityCount")),
+            tileEntityCount = numberOr(ServerOpsReflect.optionalOn(world, "getTileEntityCount")),
+            tickableTileEntityCount = numberOr(ServerOpsReflect.optionalOn(world, "getTickableTileEntityCount")),
+            spawn = runCatching {
+                WorldDetailSpawn(
+                    x = world.spawnLocation.x,
+                    y = world.spawnLocation.y,
+                    z = world.spawnLocation.z,
                 )
             }.getOrNull(),
-            "structures" to runCatching { Bukkit.getServer().structureManager.structures.keys.toList() }.getOrNull()?.take(TOP),
+            structures = runCatching { Bukkit.getServer().structureManager.structures.keys.toList() }.getOrNull()?.take(TOP),
         )
     }
 
@@ -202,7 +214,7 @@ internal object ServerOpsIntrospect {
         chunkX: Int?,
         chunkZ: Int?,
         limit: Int,
-    ): Map<String, Any?> = ServerOpsMainThread.call("读取实体详情") {
+    ): EntityDetailResult = ServerOpsMainThread.call("读取实体详情") {
         val worlds = if (worldName == null) Bukkit.getWorlds() else listOf(
             Bukkit.getWorld(worldName) ?: throw ServerOpsFailure.noKey("世界 $worldName 不存在"),
         )
@@ -220,38 +232,39 @@ internal object ServerOpsIntrospect {
 
         val groups = entities
             .groupBy { runCatching { it.type.name }.getOrDefault("UNKNOWN") }
-            .map { (kind, list) -> linkedMapOf<String, Any?>("type" to kind, "count" to list.size) }
-            .sortedByDescending { it["count"] as? Int ?: 0 }
+            .map { (kind, list) -> TypeCount(type = kind, count = list.size) }
+            // 强类型化后直接读字段排序——原先 `it["count"] as? Int ?: 0` 是典型的进程内反读。
+            .sortedByDescending { it.count }
             .take(TOP)
 
         val samples = entities.take(limit.coerceIn(1, 200)).mapNotNull { entity ->
             runCatching {
                 val location = entity.location
                 val mob = entity as? org.bukkit.entity.Mob
-                linkedMapOf<String, Any?>(
-                    "uuid" to entity.uniqueId.toString(),
-                    "type" to entity.type.name,
-                    "world" to (location.world?.name ?: ""),
-                    "x" to location.x,
-                    "y" to location.y,
-                    "z" to location.z,
-                    "ticksLived" to entity.ticksLived,
-                    "customName" to runCatching { entity.customName }.getOrNull(),
-                    "health" to (entity as? org.bukkit.entity.LivingEntity)?.health,
-                    "aware" to runCatching { mob?.isAware }.getOrNull(),
-                    "target" to runCatching { mob?.target?.type?.name }.getOrNull(),
+                EntitySampleEntry(
+                    uuid = entity.uniqueId.toString(),
+                    type = entity.type.name,
+                    world = location.world?.name ?: "",
+                    x = location.x,
+                    y = location.y,
+                    z = location.z,
+                    ticksLived = entity.ticksLived,
+                    customName = runCatching { entity.customName }.getOrNull(),
+                    health = (entity as? org.bukkit.entity.LivingEntity)?.health,
+                    aware = runCatching { mob?.isAware }.getOrNull(),
+                    target = runCatching { mob?.target?.type?.name }.getOrNull(),
                 )
             }.getOrNull()
         }
 
-        linkedMapOf(
-            "worlds" to worlds.map { it.name },
-            "filterType" to wanted,
-            "filterChunk" to if (chunkX != null && chunkZ != null) linkedMapOf("x" to chunkX, "z" to chunkZ) else null,
-            "total" to entities.size,
-            "byType" to groups,
-            "sample" to samples,
-            "goalsUnsupported" to (ServerOpsReflect.call("getMobGoals") == null),
+        EntityDetailResult(
+            worlds = worlds.map { it.name },
+            filterType = wanted,
+            filterChunk = if (chunkX != null && chunkZ != null) ChunkFilter(x = chunkX, z = chunkZ) else null,
+            total = entities.size,
+            byType = groups,
+            sample = samples,
+            goalsUnsupported = ServerOpsReflect.call("getMobGoals") == null,
         )
     }
 
@@ -268,29 +281,14 @@ internal object ServerOpsIntrospect {
      * - **监听器过多（>40）**——单个插件每事件挂几十个处理器是卡顿来源；
      * - **主类加载失败 / 描述缺失**——这类插件往往半死状态，`isEnabled=false` 但没日志。
      */
-    fun pluginHealth(): Map<String, Any?> = ServerOpsMainThread.call("扫描插件体检") {
+    fun pluginHealth(): PluginHealthResult = ServerOpsMainThread.call("扫描插件体检") {
         val manager = Bukkit.getPluginManager()
         val plugins = manager.plugins
         // 内核主版本：用于判断 apiVersion 是否超前（如 apiVersion 1.20 跑在 1.13 内核）。
         val serverVersion = runCatching { Bukkit.getBukkitVersion().substringBefore('-') }.getOrDefault("")
         val serverMajor = serverVersion.split('.').take(2).joinToString(".")
 
-        /** 一条问题。 */
-        fun issue(
-            plugin: String,
-            kind: String,
-            severity: String,
-            detail: String,
-            suggestion: String,
-        ): Map<String, Any?> = linkedMapOf(
-            "plugin" to plugin,
-            "kind" to kind,
-            "severity" to severity,
-            "detail" to detail,
-            "suggestion" to suggestion,
-        )
-
-        val issues = mutableListOf<Map<String, Any?>>()
+        val issues = mutableListOf<PluginHealthIssue>()
         val rows = plugins.map { plugin ->
             val description = runCatching { plugin.description }.getOrNull()
             val depends = runCatching { description?.depend?.toList() }.getOrNull() ?: emptyList()
@@ -304,25 +302,31 @@ internal object ServerOpsIntrospect {
             val enabled = plugin.isEnabled
 
             if (missingDepends.isNotEmpty()) {
-                issues += issue(
-                    plugin.name,
-                    "missing-depend",
-                    "error",
-                    "缺少硬依赖：${missingDepends.joinToString("、")}",
-                    "装回这些插件，否则 ${plugin.name} 无法加载",
+                issues += PluginHealthIssue(
+                    plugin = plugin.name,
+                    kind = "missing-depend",
+                    severity = "error",
+                    detail = "缺少硬依赖：${missingDepends.joinToString("、")}",
+                    suggestion = "装回这些插件，否则 ${plugin.name} 无法加载",
                 )
             }
             if (missingSoftDepends.isNotEmpty()) {
-                issues += issue(
-                    plugin.name,
-                    "missing-soft-depend",
-                    "warning",
-                    "缺少软依赖：${missingSoftDepends.joinToString("、")}",
-                    "相关联动功能会静默不可用",
+                issues += PluginHealthIssue(
+                    plugin = plugin.name,
+                    kind = "missing-soft-depend",
+                    severity = "warning",
+                    detail = "缺少软依赖：${missingSoftDepends.joinToString("、")}",
+                    suggestion = "相关联动功能会静默不可用",
                 )
             }
             if (!enabled) {
-                issues += issue(plugin.name, "disabled", "warning", "插件当前处于禁用状态", "如果是误禁可在「业务插件」页启用")
+                issues += PluginHealthIssue(
+                    plugin = plugin.name,
+                    kind = "disabled",
+                    severity = "warning",
+                    detail = "插件当前处于禁用状态",
+                    suggestion = "如果是误禁可在「业务插件」页启用",
+                )
             }
             // apiVersion 超前：只在两边都能解析出 x.y 时判断，避免把 1.13 误报成超前。
             if (apiVersion.isNotEmpty() && serverMajor.isNotEmpty()) {
@@ -334,47 +338,235 @@ internal object ServerOpsIntrospect {
                         ((pluginParts[0].toIntOrNull() ?: 0) == (serverParts[0].toIntOrNull() ?: 0) &&
                             (pluginParts[1].toIntOrNull() ?: 0) > (serverParts[1].toIntOrNull() ?: 0))
                     if (ahead) {
-                        issues += issue(
-                            plugin.name,
-                            "api-version",
-                            "error",
-                            "apiVersion $apiVersion 高于内核 $serverVersion",
-                            "该插件在本内核上不会被加载",
+                        issues += PluginHealthIssue(
+                            plugin = plugin.name,
+                            kind = "api-version",
+                            severity = "error",
+                            detail = "apiVersion $apiVersion 高于内核 $serverVersion",
+                            suggestion = "该插件在本内核上不会被加载",
                         )
                     }
                 }
             }
             if (listeners > 40) {
-                issues += issue(
-                    plugin.name,
-                    "many-listeners",
-                    "warning",
-                    "挂了 $listeners 个监听器",
-                    "每事件多监听器会拉长主线程事件分发耗时",
+                issues += PluginHealthIssue(
+                    plugin = plugin.name,
+                    kind = "many-listeners",
+                    severity = "warning",
+                    detail = "挂了 $listeners 个监听器",
+                    suggestion = "每事件多监听器会拉长主线程事件分发耗时",
                 )
             }
-            linkedMapOf<String, Any?>(
-                "name" to plugin.name,
-                "version" to runCatching { description?.version }.getOrNull().orEmpty(),
-                "enabled" to enabled,
-                "apiVersion" to apiVersion,
-                "listeners" to listeners,
-                "depends" to depends,
-                "missingDepends" to missingDepends,
-                "missingSoftDepends" to missingSoftDepends,
+            PluginHealthRow(
+                name = plugin.name,
+                version = runCatching { description?.version }.getOrNull().orEmpty(),
+                enabled = enabled,
+                apiVersion = apiVersion,
+                listeners = listeners,
+                depends = depends,
+                missingDepends = missingDepends,
+                missingSoftDepends = missingSoftDepends,
             )
-        }.sortedWith(compareByDescending<Map<String, Any?>> { (it["missingDepends"] as? List<*>)?.isNotEmpty() == true }
-            .thenByDescending { (it["enabled"] as? Boolean) != true }
-            .thenByDescending { (it["listeners"] as? Int) ?: 0 })
+        }.sortedWith(
+            // 强类型化后直接读字段比较——原先 compareByDescending<Map> + `it["missingDepends"] as? List<*>`
+            // 三处键反读全部消除，类型错误现在编译期就会暴露。
+            compareByDescending<PluginHealthRow> { it.missingDepends.isNotEmpty() }
+                .thenByDescending { !it.enabled }
+                .thenByDescending { it.listeners },
+        )
 
-        linkedMapOf(
-            "serverVersion" to serverVersion,
-            "pluginCount" to plugins.size,
-            "issueCount" to issues.size,
-            "issues" to issues,
-            "plugins" to rows,
+        PluginHealthResult(
+            serverVersion = serverVersion,
+            pluginCount = plugins.size,
+            issueCount = issues.size,
+            issues = issues,
+            plugins = rows,
         )
     }
 
     private fun numberOr(value: Any?): Int? = (value as? Number)?.toInt()
 }
+
+/*
+ * 返回结构强类型化（替代原先的 `linkedMapOf` 拼装）：
+ * 字段名与线上 JSON 键逐字一致，序列化字节不变；键集合编译期固定，按强类型规范必须 data class。
+ * 可空字段（filterType/customName/health/aware/target 及 worldDetail 的一众可空位）直接声明可空：
+ * 消费方按「存在才用」读取，键缺失与 `"key":null` 等价，不做任何特殊处理。
+ */
+
+/** `scoreboard.read` 的返回。 */
+internal data class ScoreboardReadResult(
+    val objectives: List<ScoreboardObjectiveDetail>,
+    val teams: List<ScoreboardTeamDetail>,
+    val entryCount: Int,
+)
+
+/** 单个计分板 target 的明细（含分数前 N）。 */
+internal data class ScoreboardObjectiveDetail(
+    val name: String,
+    val displayName: String,
+    val criteria: String,
+    val displaySlot: String?,
+    val modifiable: Boolean,
+    val scores: List<ObjectiveScoreEntry>,
+)
+
+/** 一条计分（entry → 分数）。 */
+internal data class ObjectiveScoreEntry(
+    val entry: String,
+    val value: Int,
+)
+
+/** 单个计分板队伍的明细。 */
+internal data class ScoreboardTeamDetail(
+    val name: String,
+    val displayName: String?,
+    val size: Int,
+    val entries: List<String>,
+)
+
+/** `scheduler.tasks` 的返回。 */
+internal data class SchedulerTasksResult(
+    val pendingTasks: Int,
+    val activeWorkers: Int,
+    val byPlugin: List<SchedulerPluginTasks>,
+    val sample: List<SchedulerTaskSample>,
+)
+
+/** 单个插件的待执行任务聚合。 */
+internal data class SchedulerPluginTasks(
+    val plugin: String,
+    val pending: Int,
+    val sync: Int,
+    val async: Int,
+)
+
+/** 一条待执行任务样本。 */
+internal data class SchedulerTaskSample(
+    val taskId: Int,
+    val plugin: String,
+    val sync: Boolean,
+    val cancelled: Boolean,
+)
+
+/** `plugin.detail` 的返回。 */
+internal data class PluginDetailResult(
+    val name: String,
+    val version: String,
+    val enabled: Boolean,
+    val main: String,
+    /** 插件未声明 apiVersion 时为 null（与原 Map 的 null 键一致）。 */
+    val apiVersion: String?,
+    val authors: String,
+    val depends: List<String>,
+    val softDepends: List<String>,
+    val loadBefore: List<String>,
+    val missingDepends: List<String>,
+    val missingSoftDepends: List<String>,
+    val listeners: Int,
+    val permissions: List<PluginPermissionEntry>,
+    /** plugin.yml 无 commands 节时为 null（与原 Map 的 null 键一致）。 */
+    val commands: List<String>?,
+)
+
+/** 一条声明的权限。
+ *
+ * [children] 的键是子权限名，由插件描述文件自由声明——「键是数据」的合法映射（`Map<String, Boolean>`）。
+ */
+internal data class PluginPermissionEntry(
+    val name: String,
+    val default: String?,
+    val children: Map<String, Boolean>,
+)
+
+/** `world.detail` 的返回；Paper 扩展计数在非 Paper 内核为 null（不是 0，语义见采集处注释）。 */
+internal data class WorldDetailResult(
+    val name: String,
+    val seed: Long,
+    val generateStructures: Boolean?,
+    val keepSpawnInMemory: Boolean?,
+    val seaLevel: Int?,
+    val hardcore: Boolean?,
+    val minHeight: Int?,
+    val maxHeight: Int?,
+    val viewDistance: Int?,
+    val simulationDistance: Int?,
+    val forceLoadedChunks: Int?,
+    val pluginChunkTickets: Int?,
+    val chunkCount: Int?,
+    val entityCount: Int?,
+    val tileEntityCount: Int?,
+    val tickableTileEntityCount: Int?,
+    val spawn: WorldDetailSpawn?,
+    /** 元素是 NamespacedKey（注册表键对象）——与原 Map 装入的运行时对象完全一致，序列化行为不变。 */
+    val structures: List<org.bukkit.NamespacedKey>?,
+)
+
+/** 世界出生点坐标（world.detail 内嵌）。 */
+internal data class WorldDetailSpawn(
+    val x: Double,
+    val y: Double,
+    val z: Double,
+)
+
+/** `entity.detail` 的返回。 */
+internal data class EntityDetailResult(
+    val worlds: List<String>,
+    val filterType: String?,
+    val filterChunk: ChunkFilter?,
+    val total: Int,
+    val byType: List<TypeCount>,
+    val sample: List<EntitySampleEntry>,
+    val goalsUnsupported: Boolean,
+)
+
+/** 区块过滤条件（x/z 成对出现）。 */
+internal data class ChunkFilter(
+    val x: Int,
+    val z: Int,
+)
+
+/** 一个实体样本。 */
+internal data class EntitySampleEntry(
+    val uuid: String,
+    val type: String,
+    val world: String,
+    val x: Double,
+    val y: Double,
+    val z: Double,
+    val ticksLived: Int,
+    val customName: String?,
+    val health: Double?,
+    val aware: Boolean?,
+    val target: String?,
+)
+
+/** `plugin.health` 的返回。 */
+internal data class PluginHealthResult(
+    val serverVersion: String,
+    val pluginCount: Int,
+    val issueCount: Int,
+    val issues: List<PluginHealthIssue>,
+    val plugins: List<PluginHealthRow>,
+)
+
+/** 一条体检问题。 */
+internal data class PluginHealthIssue(
+    val plugin: String,
+    val kind: String,
+    val severity: String,
+    val detail: String,
+    val suggestion: String,
+)
+
+/** 一个插件的体检行。 */
+internal data class PluginHealthRow(
+    val name: String,
+    val version: String,
+    val enabled: Boolean,
+    val apiVersion: String,
+    val listeners: Int,
+    val depends: List<String>,
+    val missingDepends: List<String>,
+    val missingSoftDepends: List<String>,
+)

@@ -44,8 +44,8 @@ class ServerOpsConfigStoreTest {
         } finally {
             pool.shutdownNow()
         }
-        val entries = ServerOpsConfigStore.read("bukkit.yml")["entries"] as List<*>
-        val values = entries.filterIsInstance<Map<*, *>>().associate { it["path"] to it["value"] }
+        val entries = ServerOpsConfigStore.read("bukkit.yml").entries
+        val values = entries.associate { it.path to it.value }
         assertEquals("true", values["first"])
         assertEquals("true", values["second"])
         val backups = directory.listFiles { candidate -> candidate.isFile && candidate.name.startsWith("bukkit.yml.bak-") }
@@ -62,7 +62,7 @@ class ServerOpsConfigStoreTest {
         File(directory, "bukkit.yml").writeText("value: false\n", Charsets.UTF_8)
 
         val names = (1..6).map {
-            ServerOpsConfigStore.set("bukkit.yml", "value", "true", true)["backup"] as String
+            ServerOpsConfigStore.set("bukkit.yml", "value", "true", true).backup
         }
 
         assertEquals(names.sorted(), names, "备份名必须按创建顺序单调递增，清理才不会误删较新备份")

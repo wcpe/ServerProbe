@@ -16,6 +16,7 @@ import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.Service
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config.ConfigSetResult
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config.ServerOpsConfigStore
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFailure
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsMainThread
@@ -25,6 +26,7 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsIntr
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsRuntimeReader
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsStatusReader
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsRuntimeSettings
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.SetOutcome
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsWorldSettings
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.write.ServerOpsControl
 
@@ -183,7 +185,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
                 ?: throw ServerOpsFailure.invalid("未知写动作：$action")
         }
 
-    private fun configSet(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Map<String, Any?> {
+    private fun configSet(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): ConfigSetResult {
         val file = ServerOpsPayload.requireString(payload, "file")
         val key = ServerOpsPayload.requireString(payload, "key")
         if (!payload.contains("value")) throw ServerOpsFailure.invalid("缺少参数 value")
@@ -192,26 +194,26 @@ class ServerOpsBusinessProvider : BusinessProvider {
     }
 
     /** 修改一条运行中设置（立即生效）。 */
-    private fun settingSet(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Map<String, Any?> {
+    private fun settingSet(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): SetOutcome {
         val key = ServerOpsPayload.requireString(payload, "key")
         if (!payload.contains("value")) throw ServerOpsFailure.invalid("缺少参数 value")
         val value = payload.getRaw("value")?.toString().orEmpty()
         return ServerOpsMainThread.call("修改运行设置") { ServerOpsRuntimeSettings.set(key, value) }
     }
 
-    private fun gameruleSet(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Map<String, Any?> {
+    private fun gameruleSet(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): ServerOpsControl.GameruleSetReceipt {
         val rule = ServerOpsPayload.requireString(payload, "rule")
         val value = ServerOpsPayload.requireString(payload, "value")
         val world = ServerOpsPayload.optionalString(payload, "world")
         return ServerOpsMainThread.call("设置游戏规则") { ServerOpsControl.setGamerule(world, rule, value) }
     }
 
-    private fun worldUpdate(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Map<String, Any?> {
+    private fun worldUpdate(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): ServerOpsControl.WorldUpdateReceipt {
         val world = ServerOpsPayload.requireString(payload, "world")
         val difficulty = ServerOpsPayload.optionalString(payload, "difficulty")
         val pvp = ServerOpsPayload.optionalBoolean(payload, "pvp")
         val autoSave = ServerOpsPayload.optionalBoolean(payload, "autoSave")
-        val time = ServerOpsPayload.optionalString(payload, "time")?.toString()
+        val time = ServerOpsPayload.optionalString(payload, "time")
         val weather = ServerOpsPayload.optionalString(payload, "weather")
         val update = ServerOpsControl.WorldUpdate(
             world = world,
@@ -224,13 +226,13 @@ class ServerOpsBusinessProvider : BusinessProvider {
         return ServerOpsMainThread.call("调整世界参数") { ServerOpsControl.updateWorld(update) }
     }
 
-    private fun whitelistUpdate(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Map<String, Any?> {
+    private fun whitelistUpdate(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): ServerOpsControl.WhitelistReceipt {
         val action = ServerOpsPayload.requireString(payload, "action")
         val player = ServerOpsPayload.optionalString(payload, "player")
         return ServerOpsMainThread.call("调整白名单") { ServerOpsControl.updateWhitelist(action, player) }
     }
 
-    private fun playerAction(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Map<String, Any?> {
+    private fun playerAction(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): ServerOpsControl.PlayerActionReceipt {
         val action = ServerOpsPayload.requireString(payload, "action")
         val player = ServerOpsPayload.requireString(payload, "player")
         val reason = ServerOpsPayload.optionalString(payload, "reason").orEmpty()

@@ -80,36 +80,36 @@ internal object ServerOpsConfigStore {
     }
 
     /** 清单总览：每个文件的存在性、大小与修改时间。 */
-    fun catalog(): Map<String, Any?> = linkedMapOf(
-        "root" to root().path,
-        "files" to FILES.map { describe(it) },
+    fun catalog(): ConfigCatalogResult = ConfigCatalogResult(
+        root = root().path,
+        files = FILES.map { describe(it) },
     )
 
     /** 读一个托管文件的全部配置项。 */
-    fun read(fileId: String): Map<String, Any?> {
+    fun read(fileId: String): ConfigReadResult {
         val managed = require(fileId)
         val file = resolve(managed)
         if (!file.isFile) throw ServerOpsFailure.missing(managed.relative + " 不存在")
         val entries = ServerOpsValues.entries(managed.format, loadText(file), MAX_ENTRIES)
-        return linkedMapOf(
-            "file" to managed.id,
-            "label" to managed.label,
-            "relative" to managed.relative,
-            "format" to managed.format.name.lowercase(),
-            "applies" to managed.applies,
-            "note" to managed.note,
-            "exists" to true,
-            "sizeBytes" to file.length(),
-            "modifiedAt" to file.lastModified(),
-            "total" to entries.size,
-            "truncated" to (entries.size >= MAX_ENTRIES),
-            "entries" to entries.map { linkedMapOf("path" to it.path, "value" to it.value, "kind" to it.kind) },
+        return ConfigReadResult(
+            file = managed.id,
+            label = managed.label,
+            relative = managed.relative,
+            format = managed.format.name.lowercase(),
+            applies = managed.applies,
+            note = managed.note,
+            exists = true,
+            sizeBytes = file.length(),
+            modifiedAt = file.lastModified(),
+            total = entries.size,
+            truncated = entries.size >= MAX_ENTRIES,
+            entries = entries,
         )
     }
 
     /** 写入（新建或覆盖）一个配置项。全局串行化读改写，避免并发请求互相覆盖已确认的修改。 */
     @Synchronized
-    fun set(fileId: String, key: String, rawValue: Any?, raw: Boolean): Map<String, Any?> {
+    fun set(fileId: String, key: String, rawValue: Any?, raw: Boolean): ConfigSetResult {
         val managed = require(fileId)
         val file = resolve(managed)
         if (!file.isFile) throw ServerOpsFailure.missing(managed.relative + " 不存在（不支持凭空新建托管文件）")
@@ -133,19 +133,19 @@ internal object ServerOpsConfigStore {
         validateCandidate(managed.format, written)
         val backup = backup(file)
         write(file, written)
-        return linkedMapOf(
-            "file" to managed.id,
-            "key" to key,
-            "value" to stored,
-            "created" to created,
-            "applies" to managed.applies,
-            "backup" to backup.name,
+        return ConfigSetResult(
+            file = managed.id,
+            key = key,
+            value = stored,
+            created = created,
+            applies = managed.applies,
+            backup = backup.name,
         )
     }
 
     /** 删除一个配置项。与写入共用同一把锁，覆盖完整的读改写窗口。 */
     @Synchronized
-    fun unset(fileId: String, key: String): Map<String, Any?> {
+    fun unset(fileId: String, key: String): ConfigUnsetResult {
         val managed = require(fileId)
         val file = resolve(managed)
         if (!file.isFile) throw ServerOpsFailure.missing(managed.relative + " 不存在")
@@ -164,30 +164,30 @@ internal object ServerOpsConfigStore {
         validateCandidate(managed.format, result.second)
         val backup = backup(file)
         write(file, result.second)
-        return linkedMapOf(
-            "file" to managed.id,
-            "key" to key,
-            "removed" to true,
-            "applies" to managed.applies,
-            "backup" to backup.name,
+        return ConfigUnsetResult(
+            file = managed.id,
+            key = key,
+            removed = true,
+            applies = managed.applies,
+            backup = backup.name,
         )
     }
 
     // ---------- 内部 ----------
 
-    private fun describe(managed: ManagedFile): Map<String, Any?> {
+    private fun describe(managed: ManagedFile): ConfigFileInfo {
         val file = resolve(managed)
         val exists = file.isFile
-        return linkedMapOf(
-            "file" to managed.id,
-            "label" to managed.label,
-            "relative" to managed.relative,
-            "format" to managed.format.name.lowercase(),
-            "applies" to managed.applies,
-            "note" to managed.note,
-            "exists" to exists,
-            "sizeBytes" to if (exists) file.length() else 0L,
-            "modifiedAt" to if (exists) file.lastModified() else 0L,
+        return ConfigFileInfo(
+            file = managed.id,
+            label = managed.label,
+            relative = managed.relative,
+            format = managed.format.name.lowercase(),
+            applies = managed.applies,
+            note = managed.note,
+            exists = exists,
+            sizeBytes = if (exists) file.length() else 0L,
+            modifiedAt = if (exists) file.lastModified() else 0L,
         )
     }
 

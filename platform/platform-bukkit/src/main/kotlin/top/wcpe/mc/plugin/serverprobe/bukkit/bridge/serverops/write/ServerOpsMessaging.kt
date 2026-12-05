@@ -16,13 +16,27 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsRefl
  * 全都只影响内存里的即时显示，不写任何文件。
  */
 internal object ServerOpsMessaging {
+
+    /** 标题回执：实际下发的标题/副标题与接收人数。 */
+    data class TitleReceipt(
+        val title: String,
+        val subtitle: String,
+        val recipients: Int,
+    )
+
+    /** 动作栏回执：消息与真实送达人数。 */
+    data class ActionBarReceipt(
+        val message: String,
+        val recipients: Int,
+    )
+
     /**
      * 给全服（或指定玩家）发标题 + 副标题。
      *
      * 参数：title 必填；subtitle / fadeIn / stay / fadeOut 可选（单位 tick，默认 10/70/20，
      * 合计 5 秒——Bukkit 默认值比多数人想象的短，所以显式给出来）。
      */
-    fun title(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Map<String, Any?> {
+    fun title(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): TitleReceipt {
         val title = ServerOpsPayload.requireString(payload, "title")
         val subtitle = ServerOpsPayload.optionalString(payload, "subtitle") ?: ""
         val fadeIn = ServerOpsPayload.optionalInt(payload, "fadeIn", 0, 200) ?: 10
@@ -34,12 +48,12 @@ internal object ServerOpsMessaging {
             for (player in recipients) {
                 player.sendTitle(title, subtitle, fadeIn, stay, fadeOut)
             }
-            linkedMapOf("title" to title, "subtitle" to subtitle, "recipients" to recipients.size)
+            TitleReceipt(title = title, subtitle = subtitle, recipients = recipients.size)
         }
     }
 
     /** 给全服（或指定玩家）发一条动作栏消息（血条上方那行）。 */
-    fun actionBar(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Map<String, Any?> {
+    fun actionBar(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): ActionBarReceipt {
         val message = ServerOpsPayload.requireString(payload, "message")
         val target = ServerOpsPayload.optionalString(payload, "player")
         return ServerOpsMainThread.call("发送动作栏") {
@@ -58,7 +72,7 @@ internal object ServerOpsMessaging {
             if (recipients.isNotEmpty() && delivered == 0) {
                 throw ServerOpsFailure.unsupported("动作栏发送失败：$lastError")
             }
-            linkedMapOf("message" to message, "recipients" to delivered)
+            ActionBarReceipt(message = message, recipients = delivered)
         }
     }
 

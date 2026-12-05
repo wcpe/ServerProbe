@@ -22,7 +22,7 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsRefl
 internal object ServerOpsExtras {
 
     /** 每片区块的实体数（降序 top-N）+ 世界级汇总。 */
-    fun chunkHeat(worldName: String?, limit: Int): Map<String, Any?> {
+    fun chunkHeat(worldName: String?, limit: Int): ChunkHeatResult {
         val worlds: List<World> = if (worldName == null) {
             Bukkit.getWorlds()
         } else {
@@ -44,29 +44,29 @@ internal object ServerOpsExtras {
                 .sortedByDescending { it.value }
                 .take(limit)
                 .map { entry ->
-                    linkedMapOf<String, Any?>(
-                        "x" to chunkX(entry.key),
-                        "z" to chunkZ(entry.key),
-                        "entities" to entry.value,
+                    ChunkHeatEntry(
+                        x = chunkX(entry.key),
+                        z = chunkZ(entry.key),
+                        entities = entry.value,
                     )
                 }
-            linkedMapOf<String, Any?>(
-                "world" to world.name,
-                "chunks" to buckets.size,
-                "entities" to total,
-                "busiest" to top,
-                "averagePerChunk" to if (buckets.isEmpty()) 0.0 else (total.toDouble() / buckets.size),
+            ChunkHeatWorld(
+                world = world.name,
+                chunks = buckets.size,
+                entities = total,
+                busiest = top,
+                averagePerChunk = if (buckets.isEmpty()) 0.0 else total.toDouble() / buckets.size,
             )
         }
-        return linkedMapOf(
-            "collectedAt" to System.currentTimeMillis(),
-            "worlds" to result,
-            "note" to "按区块统计实体密度（不包含方块实体）；仅统计实体所在区块",
+        return ChunkHeatResult(
+            collectedAt = System.currentTimeMillis(),
+            worlds = result,
+            note = "按区块统计实体密度（不包含方块实体）；仅统计实体所在区块",
         )
     }
 
     /** 近期 tick 耗时分布（Paper 的 getTickTimes，单位纳秒 → 毫秒）。 */
-    fun tickSamples(limit: Int): Map<String, Any?> {
+    fun tickSamples(limit: Int): TickSamplesResult {
         val raw = ServerOpsReflect.call("getTickTimes") as? LongArray
             ?: throw ServerOpsFailure.invalid("当前服务端不支持 getTickTimes（非 Paper 内核）")
         val current = ServerOpsReflect.call("getCurrentTick") as? Int
@@ -78,29 +78,46 @@ internal object ServerOpsExtras {
         }
         val millis = (chronological ?: raw).map { it / 1_000_000.0 }
         if (millis.isEmpty()) {
-            return linkedMapOf("available" to false, "samples" to emptyList<Double>())
+            /*
+             * 原契约在这个降级分支只写 available/samples 两个键，其余键不存在。
+             * 这里全部置 null：消费方按「存在才用」读取，键缺失与 null 等价；
+             * 统计字段不能编 0——0 是真实值，会让面板把「没数据」当成「tick 耗时为 0」。
+             */
+            return TickSamplesResult(
+                available = false,
+                sampleCount = null,
+                averageMs = null,
+                p50Ms = null,
+                p95Ms = null,
+                p99Ms = null,
+                maxMs = null,
+                sampleOrder = null,
+                samples = emptyList(),
+                sampleNote = null,
+                currentTick = null,
+            )
         }
         val sorted = millis.sorted()
         fun percentile(p: Double): Double {
             val index = ((sorted.size - 1) * p).toInt().coerceIn(0, sorted.size - 1)
             return sorted[index]
         }
-        return linkedMapOf(
-            "available" to true,
-            "sampleCount" to millis.size,
-            "averageMs" to millis.average(),
-            "p50Ms" to percentile(0.50),
-            "p95Ms" to percentile(0.95),
-            "p99Ms" to percentile(0.99),
-            "maxMs" to sorted.last(),
-            "sampleOrder" to if (chronological != null) "time" else "unavailable",
-            "samples" to (chronological?.map { it / 1_000_000.0 }?.takeLast(limit) ?: emptyList()),
-            "sampleNote" to if (chronological != null) {
+        return TickSamplesResult(
+            available = true,
+            sampleCount = millis.size,
+            averageMs = millis.average(),
+            p50Ms = percentile(0.50),
+            p95Ms = percentile(0.95),
+            p99Ms = percentile(0.99),
+            maxMs = sorted.last(),
+            sampleOrder = if (chronological != null) "time" else "unavailable",
+            samples = chronological?.map { it / 1_000_000.0 }?.takeLast(limit) ?: emptyList(),
+            sampleNote = if (chronological != null) {
                 null
             } else {
                 "当前 Paper 构建的 getTickTimes 不提供时间顺序样本，统计值仍有效；明细样本置空以避免误报"
             },
-            "currentTick" to current,
+            currentTick = current,
         )
     }
 
@@ -148,3 +165,52 @@ internal object ServerOpsExtras {
 
     private fun chunkZ(key: Long): Int = key.toInt()
 }
+
+/*
+ * 返回结构强类型化（替代原先的 `linkedMapOf` 拼装）：
+ * 字段名与线上 JSON 键逐字一致，序列化字节不变；键集合编译期固定，按强类型规范必须 data class。
+ * `sampleNote` 等可空位直接声明可空：消费方按「存在才用」读取，键缺失与 `"key":null` 等价。
+ */
+
+/** `chunk.heat` 的返回。 */
+internal data class ChunkHeatResult(
+    val collectedAt: Long,
+    val worlds: List<ChunkHeatWorld>,
+    val note: String,
+)
+
+/** 单个世界的区块实体密度汇总。 */
+internal data class ChunkHeatWorld(
+    val world: String,
+    val chunks: Int,
+    val entities: Int,
+    val busiest: List<ChunkHeatEntry>,
+    val averagePerChunk: Double,
+)
+
+/** 一片繁忙区块。 */
+internal data class ChunkHeatEntry(
+    val x: Int,
+    val z: Int,
+    val entities: Int,
+)
+
+/**
+ * `tick.samples` 的返回。
+ *
+ * 空样本（`available=false`）时统计字段为 null——原契约本就只写
+ * `available`/`samples` 两个键，消费方按「存在才用」读取，与 null 等价。
+ */
+internal data class TickSamplesResult(
+    val available: Boolean,
+    val sampleCount: Int?,
+    val averageMs: Double?,
+    val p50Ms: Double?,
+    val p95Ms: Double?,
+    val p99Ms: Double?,
+    val maxMs: Double?,
+    val sampleOrder: String?,
+    val samples: List<Double>,
+    val sampleNote: String?,
+    val currentTick: Int?,
+)

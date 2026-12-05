@@ -22,15 +22,23 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFail
  */
 internal object ServerOpsPlayerAdmin {
 
+    /** 玩家管理回执：回显实际作用的玩家与动作。 */
+    data class AdminReceipt(
+        val player: String,
+        val action: String,
+        val value: String,
+        val ok: Boolean,
+    )
+
     /** 执行一条玩家管理动作。 */
-    fun admin(action: String, playerName: String, value: String): Map<String, Any?> {
+    fun admin(action: String, playerName: String, value: String): AdminReceipt {
         val player = Bukkit.getPlayerExact(playerName)
             ?: throw ServerOpsFailure.noKey(playerName + " 不在本服在线")
         val verb = action.trim().lowercase()
         if (!applyState(player, verb, value) && !applyAction(player, verb, value)) {
             throw ServerOpsFailure.invalid("未知玩家管理动作：$action")
         }
-        return linkedMapOf("player" to player.name, "action" to verb, "value" to value, "ok" to true)
+        return AdminReceipt(player = player.name, action = verb, value = value, ok = true)
     }
 
     /** 状态类（生命/饥饿/模式/飞行/无敌/背包）。命中返回 true。 */

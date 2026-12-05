@@ -29,8 +29,16 @@ internal object ServerOpsWorldAdmin {
         val warningDistance: Int?,
     )
 
+    /** 世界概要回执（创建世界的返回）。 */
+    data class WorldEntry(
+        val world: String,
+        val environment: String,
+        val type: String,
+        val seed: Long,
+    )
+
     /** 创建一个新世界。 */
-    fun create(name: String, environment: String, type: String, seed: String): Map<String, Any?> {
+    fun create(name: String, environment: String, type: String, seed: String): WorldEntry {
         requireWorldName(name)
         if (Bukkit.getWorld(name) != null) throw ServerOpsFailure("WORLD_EXISTS", "世界已存在：$name")
         val creator = WorldCreator(name)
@@ -42,12 +50,19 @@ internal object ServerOpsWorldAdmin {
         return worldEntry(world)
     }
 
+    /** 卸载回执。 */
+    data class UnloadReceipt(
+        val world: String,
+        val unloaded: Boolean,
+        val saved: Boolean,
+    )
+
     /** 卸载世界（可先保存）。 */
-    fun unload(name: String, save: Boolean): Map<String, Any?> {
+    fun unload(name: String, save: Boolean): UnloadReceipt {
         val world = requireUnloadable(name)
         if (save) world.save()
         if (!Bukkit.unloadWorld(world, save)) throw ServerOpsFailure("WORLD_UNLOAD_FAILED", "卸载失败：$name")
-        return linkedMapOf("world" to name, "unloaded" to true, "saved" to save)
+        return UnloadReceipt(world = name, unloaded = true, saved = save)
     }
 
     private fun requireUnloadable(name: String): World {
@@ -65,20 +80,53 @@ internal object ServerOpsWorldAdmin {
         return null
     }
 
+    /**
+     * `world.save` 回执（密封类型）。
+     *
+     * 线上契约两种形状：保存全部时是 `{saved:"all",worlds:[...]}`，
+     * 保存单个世界时只有 `{saved:<名字>}`——历史形状，面板按原样消费，字节不可变。
+     */
+    sealed interface SaveOutcome
+
+    /** 保存全部世界的回执。 */
+    data class SaveAllWorldsReceipt(
+        val saved: String,
+        val worlds: List<String>,
+    ) : SaveOutcome
+
+    /** 保存单个世界的回执。 */
+    data class SaveWorldReceipt(
+        val saved: String,
+    ) : SaveOutcome
+
     /** 保存一个世界（不传名字则保存全部）。 */
-    fun save(name: String): Map<String, Any?> {
+    fun save(name: String): SaveOutcome {
         if (name.isBlank()) {
             Bukkit.savePlayers()
             Bukkit.getWorlds().forEach { world -> runCatching { world.save() } }
-            return linkedMapOf("saved" to "all", "worlds" to Bukkit.getWorlds().map { it.name })
+            return SaveAllWorldsReceipt(saved = "all", worlds = Bukkit.getWorlds().map { it.name })
         }
         val world = Bukkit.getWorld(name) ?: throw ServerOpsFailure.invalid("世界不存在：$name")
         world.save()
-        return linkedMapOf("saved" to name)
+        return SaveWorldReceipt(saved = name)
     }
 
+    /** 出生点方块坐标（`world.spawn` 回执的嵌套结构）。 */
+    data class SpawnBlock(
+        val x: Int,
+        val y: Int,
+        val z: Int,
+    )
+
+    /** 设置出生点回执：回读实际生效的方块坐标。 */
+    data class SpawnReceipt(
+        val world: String,
+        val spawn: SpawnBlock,
+        val note: String,
+    )
+
     /** 设置出生点。 */
-    fun setSpawn(point: SpawnPoint): Map<String, Any?> {
+    fun setSpawn(point: SpawnPoint): SpawnReceipt {
         val world = Bukkit.getWorld(point.world) ?: throw ServerOpsFailure.invalid("世界不存在：${point.world}")
         val x = kotlin.math.floor(point.x).toInt()
         val y = kotlin.math.floor(point.y).toInt()
@@ -87,15 +135,25 @@ internal object ServerOpsWorldAdmin {
             throw ServerOpsFailure("COMMAND_FAILED", "服务端拒绝更新出生点：${point.world}")
         }
         val actual = world.spawnLocation
-        return linkedMapOf(
-            "world" to point.world,
-            "spawn" to linkedMapOf("x" to actual.blockX, "y" to actual.blockY, "z" to actual.blockZ),
-            "note" to "当前接口按方块坐标保存；yaw/pitch 未随出生点写入",
+        return SpawnReceipt(
+            world = point.world,
+            spawn = SpawnBlock(x = actual.blockX, y = actual.blockY, z = actual.blockZ),
+            note = "当前接口按方块坐标保存；yaw/pitch 未随出生点写入",
         )
     }
 
+    /** 世界边界回执：回读调整后的实况。 */
+    data class BorderReceipt(
+        val world: String,
+        val size: Double,
+        val centerX: Double,
+        val centerZ: Double,
+        val damageAmount: Double,
+        val warningDistance: Int,
+    )
+
     /** 调整世界边界。 */
-    fun setBorder(update: BorderUpdate): Map<String, Any?> {
+    fun setBorder(update: BorderUpdate): BorderReceipt {
         val world = Bukkit.getWorld(update.world) ?: throw ServerOpsFailure.invalid("世界不存在：${update.world}")
         validateBorder(update)
         val border = world.worldBorder
@@ -105,13 +163,13 @@ internal object ServerOpsWorldAdmin {
         }
         if (update.damageAmount != null) border.damageAmount = update.damageAmount
         if (update.warningDistance != null) border.warningDistance = update.warningDistance
-        return linkedMapOf(
-            "world" to update.world,
-            "size" to border.size,
-            "centerX" to border.center.x,
-            "centerZ" to border.center.z,
-            "damageAmount" to border.damageAmount,
-            "warningDistance" to border.warningDistance,
+        return BorderReceipt(
+            world = update.world,
+            size = border.size,
+            centerX = border.center.x,
+            centerZ = border.center.z,
+            damageAmount = border.damageAmount,
+            warningDistance = border.warningDistance,
         )
     }
 
@@ -143,10 +201,10 @@ internal object ServerOpsWorldAdmin {
             ?: throw ServerOpsFailure.invalid("非法的世界类型：$value")
 
     @Suppress("DEPRECATION")
-    private fun worldEntry(world: World): Map<String, Any?> = linkedMapOf(
-        "world" to world.name,
-        "environment" to world.environment.name,
-        "type" to runCatching { world.worldType?.name ?: "" }.getOrDefault(""),
-        "seed" to runCatching { world.seed }.getOrDefault(0L),
+    private fun worldEntry(world: World): WorldEntry = WorldEntry(
+        world = world.name,
+        environment = world.environment.name,
+        type = runCatching { world.worldType?.name ?: "" }.getOrDefault(""),
+        seed = runCatching { world.seed }.getOrDefault(0L),
     )
 }

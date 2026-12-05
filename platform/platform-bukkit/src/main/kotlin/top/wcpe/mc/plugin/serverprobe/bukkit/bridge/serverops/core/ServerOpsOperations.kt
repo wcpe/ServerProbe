@@ -50,16 +50,33 @@ internal object ServerOpsOperations {
         }
     }
 
+    /**
+     * `operation.status` 动作的返回结构。
+     *
+     * 固定六键，强类型承载（见 .claude/rules/strong-typing.md）；
+     * 与 [Record] 分开定义是因为 Record 是可变登记项（@Volatile 字段随时被主线程改写），
+     * 而返回值是查询一刻的不可变快照——快照拿去序列化时不会再变。
+     */
+    data class StatusSnapshot(
+        val id: String,
+        val description: String,
+        val status: String,
+        val detail: String,
+        val createdAt: Long,
+        val finishedAt: Long,
+    )
+
     /** 查询一个操作；不存在时抛 `KEY_NOT_FOUND`。 */
-    fun status(id: String): Map<String, Any?> {
+    fun status(id: String): StatusSnapshot {
+        prune()
         val record = records[id] ?: throw ServerOpsFailure.noKey("操作不存在或已过期：$id")
-        return linkedMapOf(
-            "id" to id,
-            "description" to record.description,
-            "status" to record.status,
-            "detail" to record.detail,
-            "createdAt" to record.createdAt,
-            "finishedAt" to record.finishedAt,
+        return StatusSnapshot(
+            id = id,
+            description = record.description,
+            status = record.status,
+            detail = record.detail,
+            createdAt = record.createdAt,
+            finishedAt = record.finishedAt,
         )
     }
 

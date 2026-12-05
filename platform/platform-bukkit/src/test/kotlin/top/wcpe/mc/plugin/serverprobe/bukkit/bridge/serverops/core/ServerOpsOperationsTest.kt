@@ -12,11 +12,11 @@ class ServerOpsOperationsTest {
     @DisplayName("操作号可查询从排队到成功的最终状态")
     fun tracksOperationUntilSuccess() {
         val id = ServerOpsOperations.begin("测试操作")
-        assertEquals("QUEUED", ServerOpsOperations.status(id)["status"])
+        assertEquals("QUEUED", ServerOpsOperations.status(id).status)
         ServerOpsOperations.running(id)
-        assertEquals("RUNNING", ServerOpsOperations.status(id)["status"])
+        assertEquals("RUNNING", ServerOpsOperations.status(id).status)
         ServerOpsOperations.success(id)
-        assertEquals("SUCCEEDED", ServerOpsOperations.status(id)["status"])
+        assertEquals("SUCCEEDED", ServerOpsOperations.status(id).status)
     }
 
     @Test
@@ -24,12 +24,12 @@ class ServerOpsOperationsTest {
     fun tracksFailureAndCancellation() {
         val failed = ServerOpsOperations.begin("失败操作")
         ServerOpsOperations.failure(failed, "测试失败")
-        assertEquals("FAILED", ServerOpsOperations.status(failed)["status"])
-        assertEquals("测试失败", ServerOpsOperations.status(failed)["detail"])
+        assertEquals("FAILED", ServerOpsOperations.status(failed).status)
+        assertEquals("测试失败", ServerOpsOperations.status(failed).detail)
 
         val cancelled = ServerOpsOperations.begin("取消操作")
         ServerOpsOperations.cancelled(cancelled)
-        assertEquals("CANCELLED", ServerOpsOperations.status(cancelled)["status"])
+        assertEquals("CANCELLED", ServerOpsOperations.status(cancelled).status)
     }
 
     @Test

@@ -25,7 +25,15 @@ internal object ServerOpsMainThread {
     private const val DONE = 2
     private const val CANCELLED = 3
 
-    /** 切主线程执行并回传结果；超时/异常以 [ServerOpsFailure] 抛出。 */
+    /**
+     * 切主线程执行并回传结果；超时/异常以 [ServerOpsFailure] 抛出。
+     *
+     * 线程模型说明：传统 Bukkit/Paper 上 `Bukkit.isPrimaryThread()` 为真时直接执行，
+     * 避免「主线程等主线程」死锁。Folia 没有全局主线程（`isPrimaryThread` 恒 false），
+     * 此时 `submit(async=false)` 经 TabooLib 适配为 region 调度——语义仍然正确
+     * （任务落到正确的 region 线程），只是「已在主线程」这个分支永远不会命中，
+     * 不要据此误判 Folia 路径失效。
+     */
     fun <T> call(description: String, block: () -> T): T {
         if (Bukkit.isPrimaryThread()) return block()
 
@@ -74,5 +82,5 @@ internal object ServerOpsMainThread {
     }
 
     /** 查询跨超时边界的操作状态。 */
-    fun operationStatus(id: String): Map<String, Any?> = ServerOpsOperations.status(id)
+    fun operationStatus(id: String): ServerOpsOperations.StatusSnapshot = ServerOpsOperations.status(id)
 }

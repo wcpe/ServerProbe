@@ -35,9 +35,16 @@ internal object ServerOpsControl {
     /** 玩家治理动作白名单。 */
     private val PLAYER_ACTIONS = setOf("kick", "op", "deop", "ban", "pardon")
 
+    /** `gamerule.set` 回执：实际接受了该规则的世界名单。 */
+    data class GameruleSetReceipt(
+        val rule: String,
+        val value: String,
+        val worlds: List<String>,
+    )
+
     /** 设置游戏规则：[worldName] 为空时对所有世界生效。 */
     @Suppress("DEPRECATION") // getGameRuleValue/setGameRuleValue 是跨版本可用的那对 API
-    fun setGamerule(worldName: String?, rule: String, value: String): Map<String, Any?> {
+    fun setGamerule(worldName: String?, rule: String, value: String): GameruleSetReceipt {
         if (rule.isBlank()) throw ServerOpsFailure.invalid("缺少参数 rule")
         val worlds = targetWorlds(worldName)
         val changed = ArrayList<String>()
@@ -48,7 +55,7 @@ internal object ServerOpsControl {
             if (ok) changed.add(world.name)
         }
         if (changed.isEmpty()) throw ServerOpsFailure.unsupported("没有世界接受游戏规则 $rule（名称拼错或本版本不支持）")
-        return linkedMapOf("rule" to rule, "value" to value, "worlds" to changed)
+        return GameruleSetReceipt(rule = rule, value = value, worlds = changed)
     }
 
     /** 一次世界参数调整（入参打包，避免函数签名过长）。 */
@@ -61,8 +68,17 @@ internal object ServerOpsControl {
         val weather: String?,
     )
 
+    /** `world.update` 回执：应用项清单 + 回读的世界实况。 */
+    data class WorldUpdateReceipt(
+        val world: String,
+        val applied: List<String>,
+        val difficulty: String,
+        val pvp: Boolean,
+        val time: Long,
+    )
+
     /** 调整世界参数（难度/PVP/自动保存/时间/天气）；未给出的项不动。 */
-    fun updateWorld(update: WorldUpdate): Map<String, Any?> {
+    fun updateWorld(update: WorldUpdate): WorldUpdateReceipt {
         val world = Bukkit.getWorld(update.world) ?: throw ServerOpsFailure.invalid("世界不存在：" + update.world)
         val difficulty = update.difficulty?.let { value ->
             runCatching { Difficulty.valueOf(value.uppercase()) }.getOrNull()
@@ -91,14 +107,21 @@ internal object ServerOpsControl {
             applyWeather(world, update.weather)
             applied.add("weather")
         }
-        return linkedMapOf(
-            "world" to world.name,
-            "applied" to applied,
-            "difficulty" to runCatching { world.difficulty.name }.getOrDefault(""),
-            "pvp" to runCatching { world.pvp }.getOrDefault(false),
-            "time" to runCatching { world.time }.getOrDefault(0L),
+        return WorldUpdateReceipt(
+            world = world.name,
+            applied = applied,
+            difficulty = runCatching { world.difficulty.name }.getOrDefault(""),
+            pvp = runCatching { world.pvp }.getOrDefault(false),
+            time = runCatching { world.time }.getOrDefault(0L),
         )
     }
+
+    /** 白名单回执：动作 + 当前开关状态与名单快照。 */
+    data class WhitelistReceipt(
+        val action: String,
+        val enabled: Boolean,
+        val players: List<String>,
+    )
 
     /**
      * 白名单开关与增删；[player] 在 enable/disable 时可省略。
@@ -107,7 +130,7 @@ internal object ServerOpsControl {
      * **不拼控制台命令**——玩家名虽经字符集校验，但命令拼接把安全性寄托在
      * 「服务端命令解析永远按预期分词」上，而 API 调用根本不经过字符串解析层。
      */
-    fun updateWhitelist(action: String, player: String?): Map<String, Any?> {
+    fun updateWhitelist(action: String, player: String?): WhitelistReceipt {
         when (action.lowercase()) {
             "enable" -> Bukkit.setWhitelist(true)
             "disable" -> Bukkit.setWhitelist(false)
@@ -118,13 +141,20 @@ internal object ServerOpsControl {
             }
             else -> throw ServerOpsFailure.invalid("未知白名单动作：" + action)
         }
-        return linkedMapOf(
-            "action" to action,
-            "enabled" to runCatching { Bukkit.hasWhitelist() }.getOrDefault(false),
-            "players" to runCatching { Bukkit.getWhitelistedPlayers().map { it.name.orEmpty() }.filter { it.isNotEmpty() } }
+        return WhitelistReceipt(
+            action = action,
+            enabled = runCatching { Bukkit.hasWhitelist() }.getOrDefault(false),
+            players = runCatching { Bukkit.getWhitelistedPlayers().map { it.name.orEmpty() }.filter { it.isNotEmpty() } }
                 .getOrDefault(emptyList()),
         )
     }
+
+    /** 玩家治理回执。 */
+    data class PlayerActionReceipt(
+        val player: String,
+        val action: String,
+        val ok: Boolean,
+    )
 
     /**
      * 玩家治理：kick / op / deop / ban / pardon。
@@ -138,7 +168,7 @@ internal object ServerOpsControl {
      * 字符串解析层，从根上消除注入面；玩家名仍按官方字符集白名单校验，
      * 因为名字本身也可能携带面板显示层的注入字符。
      */
-    fun playerAction(action: String, player: String, reason: String): Map<String, Any?> {
+    fun playerAction(action: String, player: String, reason: String): PlayerActionReceipt {
         val verb = action.lowercase()
         if (verb !in PLAYER_ACTIONS) throw ServerOpsFailure.invalid("未知玩家动作：" + action)
         val name = requirePlayer(player)
@@ -165,7 +195,7 @@ internal object ServerOpsControl {
                 banList.pardon(name)
             }
         }
-        return linkedMapOf("player" to name, "action" to verb, "ok" to true)
+        return PlayerActionReceipt(player = name, action = verb, ok = true)
     }
 
     private fun targetWorlds(worldName: String?): List<World> {
