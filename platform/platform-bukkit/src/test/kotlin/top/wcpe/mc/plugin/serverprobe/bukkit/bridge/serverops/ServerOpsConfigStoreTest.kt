@@ -1,0 +1,65 @@
+package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops
+
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** [ServerOpsConfigStore] 的文件写回语义。 */
+class ServerOpsConfigStoreTest {
+
+    private val originalUserDir = System.getProperty("user.dir")
+
+    @AfterEach
+    fun tearDown() {
+        System.setProperty("user.dir", originalUserDir)
+    }
+
+    @Test
+    @DisplayName("并发写入同一配置文件不会丢失已确认的修改")
+    fun concurrentWritesDoNotLoseConfirmedChanges() {
+        val directory = Files.createTempDirectory("serverops-store").toFile()
+        System.setProperty("user.dir", directory.absolutePath)
+        File(directory, "bukkit.yml").writeText("first: false\nsecond: false\n", Charsets.UTF_8)
+        val pool = Executors.newFixedThreadPool(2)
+        val ready = CountDownLatch(1)
+        try {
+            val one = pool.submit<Any> {
+                ready.await()
+                ServerOpsConfigStore.set("bukkit.yml", "first", "true", true)
+            }
+            val two = pool.submit<Any> {
+                ready.await()
+                ServerOpsConfigStore.set("bukkit.yml", "second", "true", true)
+            }
+            ready.countDown()
+            one.get(5, TimeUnit.SECONDS)
+            two.get(5, TimeUnit.SECONDS)
+        } finally {
+            pool.shutdownNow()
+        }
+        val entries = ServerOpsConfigStore.read("bukkit.yml")["entries"] as List<*>
+        val values = entries.filterIsInstance<Map<*, *>>().associate { it["path"] to it["value"] }
+        assertEquals("true", values["first"])
+        assertEquals("true", values["second"])
+    }
+
+    @Test
+    @DisplayName("POSIX 文件权限在替换写盘后保留")
+    fun posixPermissionsSurviveReplacement() {
+        val directory = Files.createTempDirectory("serverops-store").toFile()
+        System.setProperty("user.dir", directory.absolutePath)
+        val file = File(directory, "bukkit.yml")
+        file.writeText("first: false\n", Charsets.UTF_8)
+        val permissions = runCatching { Files.getPosixFilePermissions(file.toPath()) }.getOrNull() ?: return
+        ServerOpsConfigStore.set("bukkit.yml", "first", "true", true)
+        assertEquals(permissions, Files.getPosixFilePermissions(file.toPath()))
+        assertTrue(file.readText().contains("first: true"))
+    }
+}

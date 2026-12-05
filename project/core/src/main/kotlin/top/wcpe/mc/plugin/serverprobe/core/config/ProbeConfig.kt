@@ -397,6 +397,14 @@ object ProbeConfig {
      */
     fun bridgeEnabled(): Boolean = ManagedConfigResolver.bridgeEnabled(KEY_BRIDGE_ENABLED, DEFAULT_BRIDGE_ENABLED)
 
+    /** serverops 写动作总开关：默认关闭，必须由实例本机配置显式开启。 */
+    fun serverOpsWriteEnabled(): Boolean =
+        ManagedConfigResolver.getBoolean(KEY_SERVEROPS_WRITE_ENABLED, DEFAULT_SERVEROPS_WRITE_ENABLED)
+
+    /** serverops 控制台执行开关：默认关闭；即使写动作开启也仍需单独开启。 */
+    fun serverOpsCommandExecuteEnabled(): Boolean =
+        ManagedConfigResolver.getBoolean(KEY_SERVEROPS_COMMAND_EXECUTE_ENABLED, DEFAULT_SERVEROPS_COMMAND_EXECUTE_ENABLED)
+
     /**
      * 插件桥目标 Worker 的 WS 地址(如 `ws://127.0.0.1:9102/ws/plugin-bridge`),默认空串(未配置)。
      *
@@ -1012,6 +1020,12 @@ object ProbeConfig {
     /** 配置键名:MCP 工件容量上限 GiB。 */
     private const val KEY_MCP_ARTIFACT_MAX_GIB = "mcp.artifact-max-gib"
 
+    /** 配置键名:serverops 写动作总开关。 */
+    private const val KEY_SERVEROPS_WRITE_ENABLED = "serverops.write-enabled"
+
+    /** 配置键名:serverops 控制台执行开关。 */
+    private const val KEY_SERVEROPS_COMMAND_EXECUTE_ENABLED = "serverops.command-execute-enabled"
+
     /** 配置键名:插件桥总开关。 */
     private const val KEY_BRIDGE_ENABLED = "bridge.enabled"
 
@@ -1391,6 +1405,12 @@ object ProbeConfig {
     private const val DEFAULT_MCP_ARTIFACT_RETENTION_HOURS = 24L
 
     private const val DEFAULT_MCP_ARTIFACT_MAX_GIB = 10L
+
+    /** 默认 serverops 写动作:关闭。 */
+    private const val DEFAULT_SERVEROPS_WRITE_ENABLED = false
+
+    /** 默认 serverops 控制台执行:关闭。 */
+    private const val DEFAULT_SERVEROPS_COMMAND_EXECUTE_ENABLED = false
 
     /** 默认插件桥总开关:关闭(独立使用探针时不连任何 Worker;由外部控制面下发开启)。 */
     private const val DEFAULT_BRIDGE_ENABLED = false

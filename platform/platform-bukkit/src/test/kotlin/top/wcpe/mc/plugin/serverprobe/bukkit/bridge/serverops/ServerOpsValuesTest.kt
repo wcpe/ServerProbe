@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 
 /**
@@ -17,14 +18,16 @@ class ServerOpsValuesTest {
 
     /** 换行值必须被拒绝，而不是被悄悄写进配置（编辑器按行改写，转义改不回原文）。 */
     @Test
-    fun `YAML 值含换行时拒绝`() {
+    @DisplayName("YAML 值含换行时拒绝")
+    fun rejectsYamlValueWithNewline() {
         val attack = "0\nallow-flight=true"
         assertThrows(ServerOpsFailure::class.java) { ServerOpsValues.yamlScalar(attack, raw = false) }
     }
 
     /** `raw=true` 只表示「不加引号」，不表示「可以写多行」——同样必须拒绝。 */
     @Test
-    fun `YAML raw 模式同样拒绝换行`() {
+    @DisplayName("YAML raw 模式同样拒绝换行")
+    fun rejectsYamlRawValueWithNewline() {
         val attack = "0\nmax-players=999"
         val failure = assertThrows(ServerOpsFailure::class.java) {
             ServerOpsValues.yamlScalar(attack, raw = true)
@@ -34,7 +37,8 @@ class ServerOpsValuesTest {
 
     /** 回车同样会断行（Windows 换行的一半），必须一并拒绝。 */
     @Test
-    fun `YAML 值含回车时拒绝`() {
+    @DisplayName("YAML 值含回车时拒绝")
+    fun rejectsYamlValueWithCarriageReturn() {
         assertThrows(ServerOpsFailure::class.java) {
             ServerOpsValues.yamlScalar("value\rx: 1", raw = false)
         }
@@ -42,7 +46,8 @@ class ServerOpsValuesTest {
 
     /** `properties` 非 raw 模式走转义（`.properties` 规范里 `\n` 是合法值内换行）。 */
     @Test
-    fun `properties 非 raw 模式转义换行而不拒绝`() {
+    @DisplayName("properties 非 raw 模式转义换行而不拒绝")
+    fun escapesPropertiesValueWithNewline() {
         val encoded = ServerOpsValues.propertiesValue("a\nb", raw = false)
         assertEquals("a\\nb", encoded)
         assertFalse(encoded.contains("\n"), "编码结果不得含真实换行")
@@ -50,7 +55,8 @@ class ServerOpsValuesTest {
 
     /** `properties` raw 模式原样写字节，换行会真的断行——必须拒绝。 */
     @Test
-    fun `properties raw 模式拒绝换行`() {
+    @DisplayName("properties raw 模式拒绝换行")
+    fun rejectsPropertiesRawValueWithNewline() {
         assertThrows(ServerOpsFailure::class.java) {
             ServerOpsValues.propertiesValue("a\nb", raw = true)
         }
@@ -58,7 +64,8 @@ class ServerOpsValuesTest {
 
     /** 常规单行值不受影响：数字、布尔、普通字符串仍按原规则编码。 */
     @Test
-    fun `普通单行值编码不变`() {
+    @DisplayName("普通单行值编码不变")
+    fun keepsNormalSingleLineEncoding() {
         assertEquals("42", ServerOpsValues.yamlScalar("42", raw = false))
         assertEquals("true", ServerOpsValues.yamlScalar("true", raw = false))
         assertEquals("\"\"", ServerOpsValues.yamlScalar("", raw = false))
@@ -67,5 +74,11 @@ class ServerOpsValuesTest {
         assertEquals("\"a: b\"", ServerOpsValues.yamlScalar("a: b", raw = false))
         assertEquals("1.5", ServerOpsValues.propertiesValue(1.5, raw = false))
         assertTrue(ServerOpsValues.yamlScalar("[1, 2]", raw = false).startsWith("["))
+    }
+
+    @Test
+    @DisplayName("以 at 开头的 YAML 标量必须加引号")
+    fun quotesYamlScalarStartingWithAt() {
+        assertEquals("\"@home\"", ServerOpsValues.yamlScalar("@home", raw = false))
     }
 }

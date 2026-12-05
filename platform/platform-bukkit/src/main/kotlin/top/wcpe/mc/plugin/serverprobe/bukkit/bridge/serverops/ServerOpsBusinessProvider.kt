@@ -10,6 +10,7 @@ import top.wcpe.mc.plugin.serverprobe.api.bridge.BusinessProvider
 import top.wcpe.mc.plugin.serverprobe.api.bridge.DomainManifest
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ProviderHealth
 import top.wcpe.mc.plugin.serverprobe.api.bridge.RiskLevel
+import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.json.Json
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
@@ -134,11 +135,22 @@ class ServerOpsBusinessProvider : BusinessProvider {
                 ServerOpsPayload.optionalInt(payload, "limit", 1, 200) ?: 40,
             )
             ACTION_PLUGIN_HEALTH -> ServerOpsIntrospect.pluginHealth()
+            ACTION_OPERATION_STATUS -> ServerOpsMainThread.operationStatus(ServerOpsPayload.requireString(payload, "id"))
             else -> ServerOpsAdminDispatch.read(action)
                 ?: throw ServerOpsFailure.invalid("未知读动作：$action")
         }
 
-    private fun writeAction(action: String, payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Any? =
+    private fun writeAction(action: String, payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Any? {
+        if (!ProbeConfig.serverOpsWriteEnabled()) {
+            throw ServerOpsFailure.unsupported("serverops 写动作未启用：请在实例 config.yml 显式设置 serverops.write-enabled=true")
+        }
+        if (action == ACTION_COMMAND_EXECUTE && !ProbeConfig.serverOpsCommandExecuteEnabled()) {
+            throw ServerOpsFailure.unsupported("控制台执行未启用：请显式设置 serverops.command-execute-enabled=true")
+        }
+        return writeActionEnabled(action, payload)
+    }
+
+    private fun writeActionEnabled(action: String, payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Any? =
         when (action) {
             ACTION_SETTING_SET -> settingSet(payload)
             ACTION_CONFIG_SET -> configSet(payload)
@@ -213,8 +225,17 @@ class ServerOpsBusinessProvider : BusinessProvider {
         return ServerOpsMainThread.call("玩家治理") { ServerOpsControl.playerAction(action, player, reason) }
     }
 
-    /** 能力清单：读十个、写八个，风险等级逐个显式声明。 */
-    private fun actions(): List<ActionSpec> = listOf(
+    /** 能力清单：只读动作始终暴露；写动作与控制台执行按本机显式开关逐项暴露。 */
+    private fun actions(): List<ActionSpec> = allActions().filter { action ->
+        when {
+            action.name !in WRITE_ACTIONS -> true
+            !ProbeConfig.serverOpsWriteEnabled() -> false
+            action.name == ACTION_COMMAND_EXECUTE -> ProbeConfig.serverOpsCommandExecuteEnabled()
+            else -> true
+        }
+    }
+
+    private fun allActions(): List<ActionSpec> = listOf(
         ActionSpec.read(ACTION_STATUS, "服务器总览：版本、在线、TPS/MSPT、内存、世界、插件"),
         ActionSpec.read(ACTION_STATE, "全量运行态：服务器/世界/玩家/插件/调度器/监听器/JVM"),
         ActionSpec.read(ACTION_SETTINGS, "运行中设置（内存里生效的值，含可编辑标记）"),
@@ -256,6 +277,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
         ActionSpec.read(ACTION_WORLD_DETAIL, "世界详情：生成参数/强制加载区块/高度/视距/结构注册表"),
         ActionSpec.read(ACTION_ENTITY_DETAIL, "实体详情：按世界/类型/区块统计 + 坐标/血量/AI 目标（MobGoals 需 Paper）"),
         ActionSpec.read(ACTION_PLUGIN_HEALTH, "插件体检：一次扫描全部插件的缺失依赖/禁用/API 超前/监听器过多"),
+        ActionSpec.read(ACTION_OPERATION_STATUS, "查询超时后仍在执行的运维操作最终状态"),
     )
 
     private fun write(name: String, description: String): ActionSpec = ActionSpec.of(
@@ -325,6 +347,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
         const val ACTION_WORLD_DETAIL = "world.detail"
         const val ACTION_ENTITY_DETAIL = "entity.detail"
         const val ACTION_PLUGIN_HEALTH = "plugin.health"
+        const val ACTION_OPERATION_STATUS = "operation.status"
 
         /** 读/写动作分表（分派用，顺序无关）。 */
         private val READ_ACTIONS: Set<String> = linkedSetOf(
@@ -333,7 +356,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
             ACTION_COMMANDS, ACTION_HELP, ACTION_BANS, ACTION_OPS,
             ACTION_CHUNK_HEAT, ACTION_TICK_SAMPLES,
             ACTION_SCOREBOARD, ACTION_SCHEDULER_TASKS, ACTION_PLUGIN_DETAIL, ACTION_WORLD_DETAIL, ACTION_ENTITY_DETAIL,
-            ACTION_PLUGIN_HEALTH,
+            ACTION_PLUGIN_HEALTH, ACTION_OPERATION_STATUS,
         )
 
         private val WRITE_ACTIONS: Set<String> = linkedSetOf(
@@ -359,6 +382,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
             "WORLD_CREATE_FAILED",
             "WORLD_UNLOAD_FAILED",
             "SERVER_BUSY",
+            "OPERATION_IN_PROGRESS",
             "COMMAND_FAILED",
             "INTERNAL_ERROR",
         )

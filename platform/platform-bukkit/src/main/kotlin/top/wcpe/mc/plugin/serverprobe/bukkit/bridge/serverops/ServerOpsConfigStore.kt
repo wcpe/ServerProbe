@@ -6,6 +6,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 
 /**
  * `serverops` 域的配置文件托管：目录登记、读取、写入与备份。
@@ -98,7 +99,8 @@ internal object ServerOpsConfigStore {
         )
     }
 
-    /** 写入（新建或覆盖）一个配置项。 */
+    /** 写入（新建或覆盖）一个配置项。全局串行化读改写，避免并发请求互相覆盖已确认的修改。 */
+    @Synchronized
     fun set(fileId: String, key: String, rawValue: Any?, raw: Boolean): Map<String, Any?> {
         val managed = require(fileId)
         val file = resolve(managed)
@@ -120,6 +122,7 @@ internal object ServerOpsConfigStore {
                 editor.render()
             }
         }
+        validateCandidate(managed.format, written)
         val backup = backup(file)
         write(file, written)
         return linkedMapOf(
@@ -132,7 +135,8 @@ internal object ServerOpsConfigStore {
         )
     }
 
-    /** 删除一个配置项。 */
+    /** 删除一个配置项。与写入共用同一把锁，覆盖完整的读改写窗口。 */
+    @Synchronized
     fun unset(fileId: String, key: String): Map<String, Any?> {
         val managed = require(fileId)
         val file = resolve(managed)
@@ -149,6 +153,7 @@ internal object ServerOpsConfigStore {
             }
         }
         if (!result.first) throw ServerOpsFailure.noKey(managed.relative + " 里没有 " + key)
+        validateCandidate(managed.format, result.second)
         val backup = backup(file)
         write(file, result.second)
         return linkedMapOf(
@@ -202,13 +207,37 @@ internal object ServerOpsConfigStore {
     private fun write(file: File, text: String) {
         val directory = file.parentFile ?: throw ServerOpsFailure.invalid("目标文件没有父目录")
         if (!directory.isDirectory) directory.mkdirs()
-        val temp = File(directory, file.name + ".tmp-serverops")
-        Files.write(temp.toPath(), text.toByteArray(StandardCharsets.UTF_8))
-        val atomic = runCatching {
-            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        val temp = File(directory, file.name + ".tmp-serverops-" + UUID.randomUUID())
+        try {
+            Files.write(temp.toPath(), text.toByteArray(StandardCharsets.UTF_8))
+            copyPermissions(file, temp)
+            val atomic = runCatching {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            }
+            if (atomic.isFailure) {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            if (temp.isFile) temp.delete()
         }
-        if (atomic.isFailure) {
-            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    /** POSIX 系统上保留原文件权限，避免 0600 的凭据文件被替换成umask 默认值。 */
+    private fun copyPermissions(source: File, target: File) {
+        runCatching {
+            val permissions = Files.getPosixFilePermissions(source.toPath())
+            Files.setPosixFilePermissions(target.toPath(), permissions)
+        }
+    }
+
+    /** 写盘前用服务端同族解析器校验候选文本；坏 YAML 不备份、不替换原文件。 */
+    private fun validateCandidate(format: Format, text: String) {
+        if (format != Format.YAML) return
+        runCatching {
+            val configuration = org.bukkit.configuration.file.YamlConfiguration()
+            configuration.loadFromString(text)
+        }.onFailure {
+            throw ServerOpsFailure.invalid("编辑结果不是合法 YAML，已拒绝写盘：" + (it.message ?: it.javaClass.simpleName))
         }
     }
 

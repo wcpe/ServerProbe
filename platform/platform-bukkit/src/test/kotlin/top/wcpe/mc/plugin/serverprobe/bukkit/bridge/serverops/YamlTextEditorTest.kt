@@ -2,7 +2,9 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 
 /** [YamlTextEditor] 的纯文本行为：改一行不碰其余字节。 */
@@ -23,7 +25,8 @@ class YamlTextEditorTest {
     ).joinToString("\n")
 
     @Test
-    fun `展开得到嵌套叶子路径`() {
+    @DisplayName("展开得到嵌套叶子路径")
+    fun expandsNestedLeafPaths() {
         val entries = YamlTextEditor(sample).entries(100).associate { it.path to it.value }
         assertEquals("false", entries["settings.bungeecord"])
         assertEquals("true", entries["settings.save-user-cache-on-stop-only"])
@@ -33,7 +36,8 @@ class YamlTextEditorTest {
     }
 
     @Test
-    fun `修改已有键只改那一行并保留注释`() {
+    @DisplayName("修改已有键只改那一行并保留注释")
+    fun updatesExistingLineAndKeepsComment() {
         val editor = YamlTextEditor(sample)
         val created = editor.set(listOf("settings", "bungeecord"), "true")
         assertFalse(created)
@@ -44,7 +48,8 @@ class YamlTextEditorTest {
     }
 
     @Test
-    fun `新建嵌套键会补齐父级`() {
+    @DisplayName("新建嵌套键会补齐父级")
+    fun createsNestedKeyWithParents() {
         val editor = YamlTextEditor(sample)
         val created = editor.set(listOf("settings", "attribute", "max-health"), "2048")
         assertTrue(created)
@@ -54,7 +59,8 @@ class YamlTextEditorTest {
     }
 
     @Test
-    fun `删除键连同子块一起移除`() {
+    @DisplayName("删除键连同子块一起移除")
+    fun removesKeyWithChildren() {
         val editor = YamlTextEditor(sample)
         assertTrue(editor.remove(listOf("world-settings", "default", "entity-tracking-range")))
         val entries = YamlTextEditor(editor.render()).entries(100).map { it.path }
@@ -63,8 +69,56 @@ class YamlTextEditorTest {
     }
 
     @Test
-    fun `不存在的键返回 false 而不是静默新增`() {
+    @DisplayName("不存在的键返回 false 而不是静默新增")
+    fun missingKeyReturnsFalse() {
         val editor = YamlTextEditor(sample)
         assertFalse(editor.remove(listOf("settings", "missing")))
+    }
+
+    @Test
+    @DisplayName("同缩进 YAML 列表能作为完整列表读取")
+    fun readsSameIndentBlockList() {
+        val editor = YamlTextEditor("aliases:\n- /say hello\n- /broadcast hello\nother: true")
+        val entries = editor.entries(100).associate { it.path to it.value }
+        assertEquals("[/say hello, /broadcast hello]", entries["aliases"])
+        assertEquals("true", entries["other"])
+    }
+
+    @Test
+    @DisplayName("删除同缩进列表时连同列表项移除")
+    fun removesSameIndentBlockListItems() {
+        val editor = YamlTextEditor("aliases:\n- /say hello\n- /broadcast hello\nother: true")
+        assertTrue(editor.remove(listOf("aliases")))
+        val entries = YamlTextEditor(editor.render()).entries(100).associate { it.path to it.value }
+        assertFalse(entries.containsKey("aliases"))
+        assertEquals("true", entries["other"])
+    }
+
+    @Test
+    @DisplayName("拒绝用标量覆盖块列表且不产生半行 YAML")
+    fun rejectsScalarOverwriteOfBlockList() {
+        val original = "aliases:\n- /say hello\nother: true"
+        val editor = YamlTextEditor(original)
+        assertThrows(ServerOpsFailure::class.java) { editor.set(listOf("aliases"), "[/say changed]") }
+        assertEquals(original, editor.render())
+    }
+
+    @Test
+    @DisplayName("空内联映射能展开后追加子键")
+    fun expandsEmptyInlineMapForChildKey() {
+        val editor = YamlTextEditor("settings: {}\nother: true")
+        assertTrue(editor.set(listOf("settings", "attribute", "max-health"), "2048"))
+        val entries = YamlTextEditor(editor.render()).entries(100).associate { it.path to it.value }
+        assertEquals("2048", entries["settings.attribute.max-health"])
+        assertEquals("true", entries["other"])
+    }
+
+    @Test
+    @DisplayName("非空标量父级拒绝追加子键")
+    fun rejectsChildUnderScalarParent() {
+        val original = "settings: false\nother: true"
+        val editor = YamlTextEditor(original)
+        assertThrows(ServerOpsFailure::class.java) { editor.set(listOf("settings", "attribute"), "1") }
+        assertEquals(original, editor.render())
     }
 }

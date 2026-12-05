@@ -45,7 +45,7 @@ internal object ServerOpsValues {
             text.startsWith("{") -> text
             text.startsWith("\"") -> text
             text.startsWith("'") -> text
-            text.all { it.isLetterOrDigit() || it in " ._-/@,+%" } -> text
+            text.first() != '@' && text.all { it.isLetterOrDigit() || it in " ._-/@,+%" } -> text
             else -> quote(text)
         }
     }

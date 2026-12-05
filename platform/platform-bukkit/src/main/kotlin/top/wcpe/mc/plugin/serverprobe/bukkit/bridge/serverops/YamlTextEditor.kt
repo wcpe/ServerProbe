@@ -45,12 +45,14 @@ internal class YamlTextEditor(text: String) {
         while (stack.isNotEmpty() && stack[stack.size - 1].first >= indent) stack.removeAt(stack.size - 1)
         val path = (stack.map { it.second } + split.first).joinToString(".")
         val next = nextMeaningful(index + 1)
-        if (next != null && indentOf(lines[next]) > indent && !isListItem(lines[next])) {
+        val nestedMap = next != null && indentOf(lines[next]) > indent && !isListItem(lines[next])
+        if (nestedMap) {
             stack.add(indent to split.first)
             return null
         }
-        val raw = if (next != null && indentOf(lines[next]) > indent) collectList(next) else split.second
-        return Entry(path, raw, kindOf(raw, next != null && indentOf(lines[next]) > indent))
+        val blockList = next != null && isListItem(lines[next]) && indentOf(lines[next]) >= indent
+        val raw = if (blockList && next != null) collectList(next) else split.second
+        return Entry(path, raw, kindOf(raw, blockList))
     }
 
     /** 写入一个叶子；返回 true 表示新建（原本不存在）。 */
@@ -83,7 +85,8 @@ internal class YamlTextEditor(text: String) {
                 lines.removeAt(index)
                 continue
             }
-            if (indentOf(line) > indent) lines.removeAt(index) else break
+            val lineIndent = indentOf(line)
+            if (lineIndent > indent || (lineIndent == indent && isListItem(line))) lines.removeAt(index) else break
         }
         return true
     }
@@ -104,6 +107,7 @@ internal class YamlTextEditor(text: String) {
         } else {
             val found = find(parentPath)
             val parent = if (found >= 0) found else createParents(parentPath)
+            ensureExpandableParent(parent, parentPath)
             anchor = lastLineOfBlock(parent)
             indent = childIndentOf(parent) ?: (indentOf(lines[parent]) + 2)
         }
@@ -119,6 +123,7 @@ internal class YamlTextEditor(text: String) {
             parentIndex = find(path.subList(0, prefixSize))
             if (parentIndex < 0) prefixSize--
         }
+        if (parentIndex >= 0) ensureExpandableParent(parentIndex, path.subList(0, prefixSize))
         var indent = if (parentIndex >= 0) childIndentOf(parentIndex) ?: (indentOf(lines[parentIndex]) + 2) else 0
         var anchor = if (parentIndex >= 0) lastLineOfBlock(parentIndex) else lastMeaningful()
         for (index in prefixSize until path.size) {
@@ -133,8 +138,20 @@ internal class YamlTextEditor(text: String) {
 
     private fun ensureLeaf(index: Int, path: List<String>) {
         val next = nextMeaningful(index + 1)
-        if (next != null && indentOf(lines[next]) > indentOf(lines[index])) {
-            throw ServerOpsFailure.invalid("${path.joinToString(".")} 是一个分组（含子项），不能用标量覆盖")
+        if (next != null && (indentOf(lines[next]) > indentOf(lines[index]) || isListItem(lines[next]))) {
+            throw ServerOpsFailure.invalid("${path.joinToString(".")} 是一个分组或列表，不能用标量覆盖")
+        }
+    }
+
+    /** 允许在显式空映射下补子项；标量或非空内联集合不能安全改写为块映射。 */
+    private fun ensureExpandableParent(index: Int, path: List<String>) {
+        val line = lines[index]
+        val colon = line.indexOf(':')
+        if (colon < 0) return
+        val value = stripInlineComment(line.substring(colon + 1))
+        when {
+            value == "{}" -> lines[index] = line.substring(0, colon + 1) + inlineComment(line.substring(colon + 1))
+            value.isNotEmpty() -> throw ServerOpsFailure.invalid("${path.joinToString(".")} 不是块映射，不能追加子键")
         }
     }
 
@@ -188,7 +205,7 @@ internal class YamlTextEditor(text: String) {
         var cursor = index + 1
         while (cursor < lines.size) {
             val line = lines[cursor]
-            if (!ignorable(line) && indentOf(line) <= indent) return cursor
+            if (!ignorable(line) && indentOf(line) <= indent && !(indentOf(line) == indent && isListItem(line))) return cursor
             cursor++
         }
         return lines.size
@@ -204,7 +221,7 @@ internal class YamlTextEditor(text: String) {
                 cursor++
                 continue
             }
-            if (indentOf(line) <= indent) break
+            if (indentOf(line) <= indent && !(indentOf(line) == indent && isListItem(line))) break
             last = cursor
             cursor++
         }
@@ -231,8 +248,9 @@ internal class YamlTextEditor(text: String) {
                 cursor++
                 continue
             }
-            if (indentOf(line) < indent) break
-            if (indentOf(line) == indent && isListItem(line)) items.add(line.trim().removePrefix("-").trim())
+            val lineIndent = indentOf(line)
+            if (lineIndent < indent || (lineIndent == indent && !isListItem(line))) break
+            if (lineIndent == indent) items.add(line.trim().removePrefix("-").trim())
             cursor++
         }
         return items.joinToString(", ", "[", "]")

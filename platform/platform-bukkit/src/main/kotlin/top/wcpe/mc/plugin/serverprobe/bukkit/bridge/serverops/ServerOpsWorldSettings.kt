@@ -10,14 +10,15 @@ internal object ServerOpsWorldSettings {
     /** 一个世界的全部运行设置。 */
     fun list(world: World): List<Map<String, Any?>> = worldSettings(world) + gamerules(world)
 
-    /** 写入 `world.<世界>.<项>`；已由调用方保证至少三段。 */
+    /** 写入 `world.<编码后的世界>.<项>`；世界名中的点号用 `%2E` 可逆编码。 */
     fun set(parts: List<String>, rawValue: String): Map<String, Any?> {
-        val world = Bukkit.getWorld(parts[1]) ?: throw ServerOpsFailure.invalid("世界不存在：" + parts[1])
+        val worldName = decodeWorld(parts[1])
+        val world = Bukkit.getWorld(worldName) ?: throw ServerOpsFailure.invalid("世界不存在：" + worldName)
         val option = parts[2]
         if (option == "gamerule") return setGamerule(parts, world, rawValue)
         applyField(world, option, rawValue)
         // 回读校验：与 server 级同一条理由——回执不能撒谎（真机上 setViewDistance 就改不动）。
-        val key = "world.${world.name}.$option"
+        val key = "world.${encodeWorld(world.name)}.$option"
         val actual = list(world).firstOrNull { it["key"] == key }?.get("value")
         val effective = actual != null && actual.toString().trim().equals(rawValue.trim(), ignoreCase = true)
         return linkedMapOf(
@@ -30,34 +31,34 @@ internal object ServerOpsWorldSettings {
     }
 
     private fun worldSettings(world: World): List<Map<String, Any?>> = listOf(
-        entry("world.${world.name}.difficulty", "难度", runCatching { world.difficulty.name }.getOrDefault(""), "select",
+        entry("world.${encodeWorld(world.name)}.difficulty", "难度", runCatching { world.difficulty.name }.getOrDefault(""), "select",
             listOf("PEACEFUL", "EASY", "NORMAL", "HARD")),
-        entry("world.${world.name}.pvp", "PVP", runCatching { world.pvp }.getOrDefault(false), "boolean"),
-        entry("world.${world.name}.autoSave", "自动保存", runCatching { world.isAutoSave }.getOrDefault(false), "boolean"),
-        entry("world.${world.name}.keepSpawnInMemory", "出生点常加载", keepSpawn(world), "boolean"),
-        entry("world.${world.name}.allowMonsters", "生成怪物", world.allowMonsters, "boolean"),
-        entry("world.${world.name}.allowAnimals", "生成动物", world.allowAnimals, "boolean"),
-        entry("world.${world.name}.weather", "天气", weatherOf(world), "select", listOf("clear", "rain", "thunder")),
-        entry("world.${world.name}.time", "时间", world.time, "number"),
+        entry("world.${encodeWorld(world.name)}.pvp", "PVP", runCatching { world.pvp }.getOrDefault(false), "boolean"),
+        entry("world.${encodeWorld(world.name)}.autoSave", "自动保存", runCatching { world.isAutoSave }.getOrDefault(false), "boolean"),
+        entry("world.${encodeWorld(world.name)}.keepSpawnInMemory", "出生点常加载", keepSpawn(world), "boolean"),
+        entry("world.${encodeWorld(world.name)}.allowMonsters", "生成怪物", world.allowMonsters, "boolean"),
+        entry("world.${encodeWorld(world.name)}.allowAnimals", "生成动物", world.allowAnimals, "boolean"),
+        entry("world.${encodeWorld(world.name)}.weather", "天气", weatherOf(world), "select", listOf("clear", "rain", "thunder")),
+        entry("world.${encodeWorld(world.name)}.time", "时间", world.time, "number"),
         /*
          * 世界级视距/模拟距离：与 `server.viewDistance`（那个在 Paper 1.20.1 的 Server
          * 接口上根本没 setter）不同，World 有——所以真正能热改的是这里。
          * `editable` 看反射结果：非 Paper 内核会是 false，而不是一个点了报错的按钮。
          */
-        entry("world.${world.name}.viewDistance", "世界视距", numberOr(ServerOpsReflect.callOn(world, "getViewDistance")), "number",
+        entry("world.${encodeWorld(world.name)}.viewDistance", "世界视距", numberOr(ServerOpsReflect.callOn(world, "getViewDistance")), "number",
             editable = ServerOpsReflect.supportsOn(world, "setViewDistance", 1), hint = "单位：区块；Paper 扩展，立即生效"),
-        entry("world.${world.name}.simulationDistance", "世界模拟距离", numberOr(ServerOpsReflect.callOn(world, "getSimulationDistance")), "number",
+        entry("world.${encodeWorld(world.name)}.simulationDistance", "世界模拟距离", numberOr(ServerOpsReflect.callOn(world, "getSimulationDistance")), "number",
             editable = ServerOpsReflect.supportsOn(world, "setSimulationDistance", 1), hint = "单位：区块；Paper 扩展"),
-        entry("world.${world.name}.hardcore", "极限模式", runCatching { world.isHardcore }.getOrDefault(false), "boolean",
+        entry("world.${encodeWorld(world.name)}.hardcore", "极限模式", runCatching { world.isHardcore }.getOrDefault(false), "boolean",
             hint = "开启后玩家死亡不能重生"),
-        entry("world.${world.name}.fullTime", "完整时间（不回绕）", world.fullTime, "number",
+        entry("world.${encodeWorld(world.name)}.fullTime", "完整时间（不回绕）", world.fullTime, "number",
             hint = "长期计时的世界总时间；一般用「时间」那项即可"),
     )
 
     private fun gamerules(world: World): List<Map<String, Any?>> = ServerOpsRules.NAMES.mapNotNull { rule ->
         val value = runCatching { world.getGameRuleValue(rule) }.getOrNull()
         if (value.isNullOrBlank()) null else linkedMapOf(
-            "key" to "world.${world.name}.gamerule.$rule",
+            "key" to "world.${encodeWorld(world.name)}.gamerule.$rule",
             "label" to rule,
             "value" to value,
             "type" to "string",
@@ -66,6 +67,10 @@ internal object ServerOpsWorldSettings {
             "options" to emptyList<String>(),
         )
     }
+
+    private fun encodeWorld(name: String): String = name.replace("%", "%25").replace(".", "%2E")
+
+    private fun decodeWorld(name: String): String = name.replace("%2E", ".").replace("%25", "%")
 
     private fun entry(
         key: String,

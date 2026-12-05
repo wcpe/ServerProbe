@@ -7,6 +7,10 @@ import org.bukkit.Material
 import org.bukkit.World
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
+import taboolib.platform.Folia
+import java.lang.reflect.Method
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * 在线玩家管理：治疗/喂食/清背包/改模式/飞行/无敌/传送/私聊/发物品/经验/血量/速度。
@@ -50,7 +54,7 @@ internal object ServerOpsPlayerAdmin {
     /** 动作类（传送/私聊/发物品/经验/速度）。命中返回 true。 */
     private fun applyAction(player: Player, verb: String, value: String): Boolean {
         when (verb) {
-            "teleport" -> player.teleport(parseLocation(value))
+            "teleport" -> teleport(player, value)
             "message" -> player.sendMessage(value.ifBlank { "（空消息）" })
             "give" -> give(player, value)
             "exp" -> player.giveExpLevels(intOf(value, "exp"))
@@ -106,6 +110,25 @@ internal object ServerOpsPlayerAdmin {
         if (!enabled) player.isFlying = false
     }
 
+    /** Folia 必须走异步传送并等待真实结果；普通 Bukkit 仍用主线程同步语义。 */
+    private fun teleport(player: Player, value: String) {
+        val target = parseLocation(value)
+        if (!Folia.isFolia) {
+            player.teleport(target)
+            return
+        }
+        val method = teleportAsyncMethod
+            ?: throw ServerOpsFailure.unsupported("当前服务端不支持异步传送")
+        val invoked = runCatching { method.invoke(player, target) }.getOrElse {
+            throw ServerOpsFailure("COMMAND_FAILED", "异步传送调用失败：" + (it.cause?.message ?: it.message ?: it.javaClass.simpleName))
+        }
+        val future = invoked as? CompletableFuture<*>
+            ?: throw ServerOpsFailure.unsupported("异步传送签名变化，返回值不是 CompletableFuture")
+        val accepted = future.get(TIMEOUT_SECONDS, TimeUnit.SECONDS) as? Boolean
+            ?: throw ServerOpsFailure.unsupported("异步传送签名变化，结果不是 Boolean")
+        if (!accepted) throw ServerOpsFailure("COMMAND_FAILED", "服务端拒绝传送：${player.name}")
+    }
+
     /** 解析 `玩家名` 或 `world:x,y,z`；解析失败统一报一个可读原因。 */
     private fun parseLocation(value: String): Location {
         Bukkit.getPlayerExact(value)?.let { target -> return target.location }
@@ -146,4 +169,16 @@ internal object ServerOpsPlayerAdmin {
 
     private fun floatOf(value: String, name: String): Float =
         value.toFloatOrNull() ?: throw ServerOpsFailure.invalid("$name 需要数字")
+
+    private const val TIMEOUT_SECONDS = 3L
+
+    /*
+     * teleportAsync 只存在于 Paper/Folia 运行期 API；当前编译 classpath 是跨版本 Bukkit 适配层，
+     * 静态调用编译不过。查找一次并缓存，缺失与签名变化分别显式上报。
+     */
+    private val teleportAsyncMethod: Method? by lazy {
+        runCatching {
+            Class.forName("org.bukkit.entity.Entity").getMethod("teleportAsync", Location::class.java)
+        }.getOrNull()
+    }
 }

@@ -76,10 +76,17 @@ internal object ServerOpsWorldAdmin {
     /** 设置出生点。 */
     fun setSpawn(point: SpawnPoint): Map<String, Any?> {
         val world = Bukkit.getWorld(point.world) ?: throw ServerOpsFailure.invalid("世界不存在：${point.world}")
-        world.setSpawnLocation(point.x.toInt(), point.y.toInt(), point.z.toInt())
+        val x = kotlin.math.floor(point.x).toInt()
+        val y = kotlin.math.floor(point.y).toInt()
+        val z = kotlin.math.floor(point.z).toInt()
+        if (!world.setSpawnLocation(x, y, z)) {
+            throw ServerOpsFailure("COMMAND_FAILED", "服务端拒绝更新出生点：${point.world}")
+        }
+        val actual = world.spawnLocation
         return linkedMapOf(
             "world" to point.world,
-            "spawn" to linkedMapOf("x" to point.x, "y" to point.y, "z" to point.z, "yaw" to point.yaw, "pitch" to point.pitch),
+            "spawn" to linkedMapOf("x" to actual.blockX, "y" to actual.blockY, "z" to actual.blockZ),
+            "note" to "当前接口按方块坐标保存；yaw/pitch 未随出生点写入",
         )
     }
 
