@@ -39,9 +39,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 class FoliaObservedRegionService {
 
     private lateinit var buffer: FoliaRegionTickBuffer
-    private var access: FoliaRegionAccess? = null
     private var samplerThread: Thread? = null
     private val stopped = AtomicBoolean(false)
+
+    /** region 读取器；由独立子模块提供实现，非 Folia 或装配失败时为 null。 */
+    private var reader: FoliaRegionReader? = null
 
     /** 世界实体/区块/玩家汇总（按世界名）；供世界采集器替代 Folia 下硬编码的 -1。 */
     @Volatile
@@ -56,15 +58,18 @@ class FoliaObservedRegionService {
         buffer = FoliaRegionTickBuffer(
             expireAfterMs = ProbeConfig.foliaObservedRegionExpireSeconds() * MILLIS_PER_SECOND
         )
-        val resolved = FoliaRegionAccess.create()
-        if (resolved == null) {
-            // 不静默吞：明确输出反射解析失败的具体原因
-            ProbeLogger.warn("Folia region 指标不可用：反射解析失败（${FoliaRegionAccess.lastCreateError ?: "未知原因"}），已跳过已观测 region 指标")
+        // 装配读取器：实现类在独立子模块（Java 21 编译，只在 Folia 上加载）。
+        // 装配失败不阻断——region 指标是增强信息，取不到不影响探针本体。
+        val loaded = FoliaRegionReaderLoader.load()
+        if (loaded == null) {
+            ProbeLogger.warn(
+                "Folia region 读取器不可用（已跳过 region 指标）：${FoliaRegionReaderLoader.lastLoadError ?: "未知原因"}"
+            )
             return
         }
-        access = resolved
+        reader = loaded
         stopped.set(false)
-        val thread = Thread({ sampleLoop(resolved) }, "ServerProbe-FoliaRegionSampler")
+        val thread = Thread({ sampleLoop() }, "ServerProbe-FoliaRegionSampler")
         thread.isDaemon = true
         samplerThread = thread
         thread.start()
@@ -95,9 +100,9 @@ class FoliaObservedRegionService {
     fun worldRegionStats(worldName: String): WorldRegionStats? = worldStats[worldName]
 
     /** 周期采样循环：枚举所有世界 region → 喂入 buffer + 汇总世界统计。 */
-    private fun sampleLoop(access: FoliaRegionAccess) {
+    private fun sampleLoop() {
         while (!stopped.get()) {
-            runCatching { sampleOnce(access) }.onFailure { error ->
+            runCatching { sampleOnce() }.onFailure { error ->
                 ProbeLogger.warn("Folia region 采样失败（已降级继续）：${error.javaClass.simpleName}: ${error.message}")
             }
             try {
@@ -110,7 +115,8 @@ class FoliaObservedRegionService {
     }
 
     /** 执行一次全量枚举采样。 */
-    private fun sampleOnce(access: FoliaRegionAccess) {
+    private fun sampleOnce() {
+        val access = reader ?: return
         val nowMs = System.currentTimeMillis()
         val nowNanos = System.nanoTime()
         val aliveIds = HashSet<Long>()
@@ -120,7 +126,7 @@ class FoliaObservedRegionService {
             access.forEachRegion(world) { region ->
                 aliveIds.add(region.internalId)
                 // 中心区块缓存：region id 不变则 center 不变，避免每次排序 owned chunks（非 O(1)）
-                val report = runCatching { access.tickReport1m(region.handle, nowNanos) }.getOrNull()
+                val report = access.tickReport1m(region.handle, nowNanos)
                 buffer.offer(
                     FoliaRegionTickBuffer.RegionTickInput(
                         internalId = region.internalId,

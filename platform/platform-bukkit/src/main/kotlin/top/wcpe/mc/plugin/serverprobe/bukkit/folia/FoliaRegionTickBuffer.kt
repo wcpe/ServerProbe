@@ -7,11 +7,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Folia region tick 观测的聚合缓冲（与反射/平台解耦的纯逻辑，便于单元测试）。
+ * Folia region tick 观测的聚合缓冲（与平台解耦的纯逻辑，便于单元测试）。
  *
  * ## 数据源
- * 输入是来自 Folia 原生 `TickData` 的 per-region tick 报告（[RegionTickInput]，由
- * `FoliaRegionAccess` 反射提取）。与旧的手工计时方案不同，TPS/MSPT 直接取 Folia 官方
+ * 输入是来自 Folia 原生 `TickData` 的 per-region tick 报告（[RegionTickInput]，由独立子模块
+ * `platform:platform-bukkit-folia` 的 [FoliaRegionReader] 实现**编译期直调**提取）。与旧的手工计时方案不同，TPS/MSPT 直接取 Folia 官方
  * 分位段均值，不再维护自建样本窗口——但保留 FR-12 的对外语义：
  * 只发布含在线玩家的「已观测 region」、region 消失后按保留期过期、合并/拆分产生新 `regionSequence`。
  *

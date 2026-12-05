@@ -34,6 +34,10 @@ dependencies {
     compileOnly("io.netty:netty-transport:4.1.82.Final")
     compileOnly("io.netty:netty-buffer:4.1.82.Final")
     compileOnly("io.netty:netty-common:4.1.82.Final")
+    // Folia region 采集:本模块**不**依赖 Folia 服务端产物,只持有 FoliaRegionReader 接口
+    // (Java 8 可见)。真正的实现与 folia-server 依赖都在独立子模块
+    // platform:platform-bukkit-folia(Java 17 编译,只在 Folia 上经运行时装配加载)。
+    // 这样本模块的字节码保持 Java 8,旧版服务器解析类时不会遇到 Folia 类型。
     // MsptHistogram 等纯逻辑单测(不依赖 Bukkit/NMS)
     testImplementation(project(":api"))
     // 平台事件监听的测试要构造真实 Bukkit 事件对象交给监听器（不用反射碰私有字段）。
