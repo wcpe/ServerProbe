@@ -41,7 +41,7 @@
 | `metrics.enabled` | `false` | Prometheus `/metrics` 端点开关(默认关闭、仅本机) |
 | `network-forensics.enabled` | `false` | 逐包取证开关。默认关闭，用 `/probe forensics on` 临时开启排查 |
 | `network-forensics.retention-days` | `7` | 取证记录保留天数 |
-| `network-forensics.max-total-gib` | `1` | 取证库有效数据体积上限(GiB)；WAL 与删除产生的空闲页由 checkpoint/增量回收另行收敛 |
+| `network-forensics.max-total-gib` | `1` | 取证库有效数据体积上限(GiB)；WAL 与删除产生的空闲页由 checkpoint/增量回收逐轮收敛 |
 
 ### 1.0.1 排查时才开的数据包取证
 

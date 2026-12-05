@@ -101,7 +101,7 @@ public final class NetworkForensicsE2eSupport {
                 Thread.sleep(1_000L);
             }
         }
-        throw new IllegalStateException("等待默认关闭状态下的实时流量指标超时：" + lastFailure.getMessage(), lastFailure);
+        throw retryTimeout("等待默认关闭状态下的实时流量指标超时", lastFailure);
     }
 
     private static void verifyEventually(String platformPrefix, int metricsPort, int webPort, int retries) throws Exception {
@@ -126,7 +126,7 @@ public final class NetworkForensicsE2eSupport {
                 Thread.sleep(1_000L);
             }
         }
-        throw new IllegalStateException("等待 取证数据超时：" + lastFailure.getMessage(), lastFailure);
+        throw retryTimeout("等待取证数据超时", lastFailure);
     }
 
     private static void verify(
@@ -185,6 +185,11 @@ public final class NetworkForensicsE2eSupport {
         } finally {
             connection.disconnect();
         }
+    }
+
+    private static IllegalStateException retryTimeout(String action, Exception lastFailure) {
+        String detail = lastFailure == null ? "重试次数必须大于 0" : lastFailure.getMessage();
+        return new IllegalStateException(action + "：" + detail, lastFailure);
     }
 
     private static void writeResult(File result, boolean passed, String message) {

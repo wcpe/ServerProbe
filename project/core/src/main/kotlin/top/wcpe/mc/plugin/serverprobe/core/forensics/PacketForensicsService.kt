@@ -110,6 +110,8 @@ class PacketForensicsService(
         retentionDays = retentionDaysOverride ?: ProbeConfig.networkForensicsRetentionDays(),
         maxDatabaseBytes = maxDatabaseBytesOverride ?: ProbeConfig.networkForensicsMaxTotalBytes(),
         hooks = SqlitePacketForensicsStore.Hooks(
+            retentionDaysProvider = if (retentionDaysOverride == null) ProbeConfig::networkForensicsRetentionDays else null,
+            maxDatabaseBytesProvider = if (maxDatabaseBytesOverride == null) ProbeConfig::networkForensicsMaxTotalBytes else null,
             startWritable = !readOnlyStartup,
             runStartupCompaction = !readOnlyStartup,
         ),

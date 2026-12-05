@@ -9,8 +9,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import top.wcpe.mc.plugin.serverprobe.api.forensics.NetworkPacketQuery
 import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 
 /** SQLite 取证队列、分页、保留、容量淘汰与启动准备状态测试。 */
@@ -179,6 +182,24 @@ class SqlitePacketForensicsStoreTest {
     }
 
     @Test
+    @DisplayName("驱动与库初始化在写线程内执行")
+    fun databaseInitializationRunsInsideWriterThread(@TempDir directory: Path) {
+        val driverThreadName = AtomicReference<String>()
+        SqlitePacketForensicsStore(
+            directory.resolve("packets.db"),
+            hooks = SqlitePacketForensicsStore.Hooks(
+                driverLoader = {
+                    driverThreadName.set(Thread.currentThread().name)
+                    Class.forName("org.sqlite.JDBC")
+                },
+            ),
+        ).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
+            assertEquals("ServerProbe-Forensics-SQLite", driverThreadName.get(), "SQLite 冷启动磁盘初始化不得占用调用方线程")
+        }
+    }
+
+    @Test
     @DisplayName("驱动缺失时明确降级")
     fun missingDriverDegradesClearly(@TempDir directory: Path) {
         val warnings = mutableListOf<String>()
@@ -189,9 +210,13 @@ class SqlitePacketForensicsStoreTest {
                 onWarning = warnings::add,
             ),
         ).use { store ->
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (warnings.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+            }
             assertFalse(store.status().available)
             assertFalse(store.enqueue(observation(1_000)))
-            assertTrue(warnings.single().contains("SQLite JDBC 驱动"))
+            assertTrue(warnings.single().contains("SQLite JDBC 驱动"), "应明确报告驱动缺失，实际告警=$warnings")
         }
     }
 
@@ -239,6 +264,62 @@ class SqlitePacketForensicsStoreTest {
         assertTrue(store.enqueue(observation(1_000)))
         store.close()
         assertFalse(store.enqueue(observation(2_000)), "关闭后入队必须失败")
+    }
+
+    @Test
+    @DisplayName("运行期保留期配置变更后按最新期限清理")
+    fun retentionProviderUsesLatestConfiguredDays(@TempDir directory: Path) {
+        val now = AtomicLong(30L * 24L * 60L * 60L * 1000L)
+        var configuredRetentionDays = 30
+        SqlitePacketForensicsStore(
+            directory.resolve("packets.db"),
+            retentionDays = 30,
+            hooks = SqlitePacketForensicsStore.Hooks(
+                nowMs = now::get,
+                retentionDaysProvider = { configuredRetentionDays },
+            ),
+        ).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
+            assertTrue(store.enqueue(observation(now.get() - 8L * 24L * 60L * 60L * 1000L)))
+            assertTrue(store.awaitIdle(), "首条记录应落库")
+
+            configuredRetentionDays = 7
+            now.addAndGet(61_000L)
+            assertTrue(store.enqueue(observation(now.get())))
+            assertTrue(store.awaitIdle(), "触发保留清理的第二批应落库")
+
+            val page = store.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(now.get()).limit(10).build())
+            assertEquals(listOf(now.get()), page.records.map { it.capturedAtMs }, "缩短保留期后旧证据应按最新配置删除")
+        }
+    }
+
+    @Test
+    @DisplayName("启动整理会回收空闲页占用的磁盘空间")
+    fun startupCompactReclaimsFreelistDiskSpace(@TempDir directory: Path) {
+        val db = directory.resolve("packets.db")
+        val now = System.currentTimeMillis()
+        SqlitePacketForensicsStore(db, maxDatabaseBytes = 16L * 1_024L * 1_024L * 1_024L).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
+            repeat(60) { index -> assertTrue(store.enqueue(observation(now + index, payloadSize = 2_048))) }
+            assertTrue(store.awaitIdle(), "初始批量写入应落库")
+        }
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${db.toAbsolutePath()}").use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute("PRAGMA busy_timeout=5000")
+                statement.executeUpdate("DELETE FROM network_packet_records WHERE id > 5")
+                statement.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            }
+        }
+        val beforeBytes = Files.size(db)
+        val maxBytes = beforeBytes - 1_024L
+        assertTrue(liveDatabaseBytes(db) < maxBytes, "测试前置要求有效数据低于上限而物理文件受空闲页影响仍超限")
+
+        SqlitePacketForensicsStore(db, maxDatabaseBytes = maxBytes).use { store ->
+            assertTrue(store.awaitReady(timeoutMillis = 30_000), store.status().unavailableReason)
+            assertTrue(Files.size(db) < beforeBytes, "启动整理应回收空闲页，整理前=$beforeBytes 整理后=${Files.size(db)}")
+            val page = store.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(now + 1_000).limit(100).build())
+            assertEquals(5, page.records.size, "回收空闲页不得误删仍有效的证据")
+        }
     }
 
     @Test
