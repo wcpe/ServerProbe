@@ -24,6 +24,8 @@ class ServerOpsExtrasTest {
     @DisplayName("Paper 版本决定是否按时间有序返回 tick 样本")
     fun detectsChronologicalTickTimesByPaperVersion() {
         assertFalse(ServerOpsExtras.usesOrderedTickTimes("1.21.4-R0.1-SNAPSHOT"))
+        assertFalse(ServerOpsExtras.usesOrderedTickTimes("1.21.8-R0.1-SNAPSHOT"))
+        assertTrue(ServerOpsExtras.usesOrderedTickTimes("1.21.9-R0.1-SNAPSHOT"))
         assertTrue(ServerOpsExtras.usesOrderedTickTimes("1.21.11-R0.1-SNAPSHOT"))
     }
 }

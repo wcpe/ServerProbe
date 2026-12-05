@@ -130,13 +130,13 @@ internal object ServerOpsExtras {
         return LongArray(raw.size) { index -> raw[(start + index) % raw.size] }
     }
 
-    /** Paper 1.21.11 起 TickData 直接按时间顺序复制样本；旧实现的 tickTimes5s 是环形数组。 */
+    /** Paper 1.21.9 起 TickData 直接按时间顺序复制样本；更早实现的 tickTimes5s 是环形数组。 */
     internal fun usesOrderedTickTimes(bukkitVersion: String): Boolean {
         val match = Regex("(\\d+)\\.(\\d+)\\.(\\d+)").find(bukkitVersion) ?: return false
         val major = match.groupValues[1].toInt()
         val minor = match.groupValues[2].toInt()
         val patch = match.groupValues[3].toInt()
-        return major > 1 || (major == 1 && minor > 21) || (major == 1 && minor == 21 && patch >= 11)
+        return major > 1 || (major == 1 && minor > 21) || (major == 1 && minor == 21 && patch >= 9)
     }
 
     private fun chunkKey(x: Int, z: Int): Long = (x.toLong() shl 32) xor (z.toLong() and 0xFFFFFFFFL)
