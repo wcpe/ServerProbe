@@ -214,8 +214,10 @@ internal object ServerOpsConfigStore {
         if (!directory.isDirectory) directory.mkdirs()
         val temp = File(directory, file.name + ".tmp-serverops-" + UUID.randomUUID())
         try {
-            Files.write(temp.toPath(), text.toByteArray(StandardCharsets.UTF_8))
+            // 先建空文件并复制权限，再写入内容：私有配置不会以默认权限的明文形态出现。
+            Files.createFile(temp.toPath())
             copyPermissions(file, temp)
+            Files.write(temp.toPath(), text.toByteArray(StandardCharsets.UTF_8))
             val atomic = runCatching {
                 Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             }

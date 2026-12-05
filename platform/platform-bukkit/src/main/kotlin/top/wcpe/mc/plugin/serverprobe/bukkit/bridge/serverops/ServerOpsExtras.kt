@@ -67,7 +67,9 @@ internal object ServerOpsExtras {
         val raw = ServerOpsReflect.call("getTickTimes") as? LongArray
             ?: throw ServerOpsFailure.invalid("当前服务端不支持 getTickTimes（非 Paper 内核）")
         val current = ServerOpsReflect.call("getCurrentTick") as? Int
-        val millis = chronologicalTickTimes(raw, current).map { it / 1_000_000.0 }
+        val ordered = usesOrderedTickTimes(Bukkit.getBukkitVersion())
+        val chronological = if (ordered) raw else chronologicalTickTimes(raw, current)
+        val millis = chronological.map { it / 1_000_000.0 }
         if (millis.isEmpty()) {
             return linkedMapOf("available" to false, "samples" to emptyList<Double>())
         }
@@ -126,6 +128,15 @@ internal object ServerOpsExtras {
         if (currentTick == null || raw.isEmpty()) return raw
         val start = Math.floorMod(currentTick, raw.size)
         return LongArray(raw.size) { index -> raw[(start + index) % raw.size] }
+    }
+
+    /** Paper 1.21.11 起 TickData 直接按时间顺序复制样本；旧实现的 tickTimes5s 是环形数组。 */
+    internal fun usesOrderedTickTimes(bukkitVersion: String): Boolean {
+        val match = Regex("(\\d+)\\.(\\d+)\\.(\\d+)").find(bukkitVersion) ?: return false
+        val major = match.groupValues[1].toInt()
+        val minor = match.groupValues[2].toInt()
+        val patch = match.groupValues[3].toInt()
+        return major > 1 || (major == 1 && minor > 21) || (major == 1 && minor == 21 && patch >= 11)
     }
 
     private fun chunkKey(x: Int, z: Int): Long = (x.toLong() shl 32) xor (z.toLong() and 0xFFFFFFFFL)
