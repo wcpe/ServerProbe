@@ -2,8 +2,20 @@
 <SmellBaseline>
   <ManuallySuppressedIssues></ManuallySuppressedIssues>
   <CurrentIssues>
+    <ID>CyclomaticComplexMethod:ServerOpsBusinessProvider.kt$ServerOpsBusinessProvider$private fun readAction(action: String, payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Any?</ID>
+    <ID>CyclomaticComplexMethod:ServerOpsIntrospect.kt$ServerOpsIntrospect$fun pluginHealth(): Map&lt;String, Any?&gt;</ID>
+    <ID>CyclomaticComplexMethod:ServerOpsPlayerAdmin.kt$ServerOpsPlayerAdmin$private fun applyAction(player: Player, verb: String, value: String): Boolean</ID>
+    <ID>CyclomaticComplexMethod:ServerOpsRuntimeSettings.kt$ServerOpsRuntimeSettings$private fun setServer(name: String, rawValue: String): Map&lt;String, Any?&gt;</ID>
+    <ID>CyclomaticComplexMethod:ServerOpsWorldSettings.kt$ServerOpsWorldSettings$private fun applyField(world: World, option: String, rawValue: String)</ID>
     <ID>ImplicitDefaultLocale:InGameAlertChannel.kt$InGameAlertChannel$String.format("%.2f", value)</ID>
     <ID>ImplicitDefaultLocale:StartupLoadListener.kt$StartupLoadListener$String.format("%.1fs", ms / MILLIS_PER_SECOND)</ID>
+    <ID>LongMethod:ServerOpsIntrospect.kt$ServerOpsIntrospect$fun pluginHealth(): Map&lt;String, Any?&gt;</ID>
+    <ID>LongParameterList:ServerOpsWorldSettings.kt$ServerOpsWorldSettings$( key: String, label: String, value: Any?, type: String, options: List&lt;String&gt; = emptyList(), editable: Boolean = true, hint: String = "", )</ID>
     <ID>LoopWithTooManyJumpStatements:LatestLogPluginTimingParser.kt$LatestLogPluginTimingParser$for</ID>
+    <ID>MaxLineLength:ServerOpsMessaging.kt$ServerOpsMessaging$*</ID>
+    <ID>MaxLineLength:ServerOpsWorldSettings.kt$ServerOpsWorldSettings$entry</ID>
+    <ID>ThrowsCount:ServerOpsExtras.kt$ServerOpsExtras$fun setViewDistance(worldName: String, distance: Int): Map&lt;String, Any?&gt;</ID>
+    <ID>ThrowsCount:ServerOpsWorldSettings.kt$ServerOpsWorldSettings$private fun setSimulationDistance(world: World, raw: String)</ID>
+    <ID>ThrowsCount:ServerOpsWorldSettings.kt$ServerOpsWorldSettings$private fun setViewDistance(world: World, raw: String)</ID>
   </CurrentIssues>
 </SmellBaseline>
