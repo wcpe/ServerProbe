@@ -16,6 +16,17 @@ import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.Service
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config.ServerOpsConfigStore
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFailure
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsMainThread
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsPayload
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsExtras
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsIntrospect
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsRuntimeReader
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsStatusReader
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsRuntimeSettings
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsWorldSettings
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.write.ServerOpsControl
 
 /**
  * `serverops` 业务域：服务器状态查询 + Bukkit/Spigot/Paper 配置增删改查。
@@ -163,7 +174,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
             ACTION_WORLD_UPDATE -> worldUpdate(payload)
             ACTION_WHITELIST_UPDATE -> whitelistUpdate(payload)
             ACTION_PLAYER_ACTION -> playerAction(payload)
-            ACTION_WORLD_VIEWDISTANCE -> ServerOpsExtras.setViewDistance(
+            ACTION_WORLD_VIEWDISTANCE -> ServerOpsWorldSettings.setViewDistanceAction(
                 ServerOpsPayload.requireString(payload, "world"),
                 ServerOpsPayload.optionalInt(payload, "distance", 2, 32)
                     ?: throw ServerOpsFailure.invalid("缺少参数 distance"),
