@@ -60,6 +60,12 @@ class SqlitePacketForensicsStore(
     private var lastPruneMs = Long.MIN_VALUE
     private var lastIdleCheckpointMs = Long.MIN_VALUE
     private var lastIdleCompactMs = Long.MIN_VALUE
+    private var safeRetentionDays = retentionDays
+    private var pendingRetentionDays: Int? = null
+    private var pendingRetentionSinceMs = Long.MIN_VALUE
+    private var safeMaxDatabaseBytes = maxDatabaseBytes
+    private var pendingMaxDatabaseBytes: Long? = null
+    private var pendingMaxBytesSinceMs = Long.MIN_VALUE
     private val writerThread: Thread? = initialize()
 
     /** 网络线程仅复制好的不可变元数据引用并立即返回，绝不等待数据库。 */
@@ -379,11 +385,52 @@ class SqlitePacketForensicsStore(
         }
     }
 
-    private fun currentRetentionDays(): Int =
-        hooks.retentionDaysProvider?.invoke() ?: retentionDays
+    /**
+     * 保留期缩短属于不可逆删除输入。托管下发在自检通过前可能短暂暴露新值，
+     * 故缩限先观察一个宽限窗口；自检失败回退时窗口随之取消，不会误删证据。
+     */
+    private fun currentRetentionDays(): Int {
+        val configured = hooks.retentionDaysProvider?.invoke() ?: retentionDays
+        if (configured >= safeRetentionDays) {
+            safeRetentionDays = configured
+            pendingRetentionDays = null
+            return configured
+        }
+        val now = hooks.nowMs()
+        if (pendingRetentionDays != configured || now < pendingRetentionSinceMs) {
+            pendingRetentionDays = configured
+            pendingRetentionSinceMs = now
+            return safeRetentionDays
+        }
+        if (now - pendingRetentionSinceMs < DESTRUCTIVE_CONFIG_GRACE_MILLIS) {
+            return safeRetentionDays
+        }
+        safeRetentionDays = configured
+        pendingRetentionDays = null
+        return configured
+    }
 
-    private fun currentMaxDatabaseBytes(): Long =
-        hooks.maxDatabaseBytesProvider?.invoke() ?: maxDatabaseBytes
+    /** 容量下限同样先观察宽限窗口；升限立即生效，降限在配置稳定后才允许淘汰证据。 */
+    private fun currentMaxDatabaseBytes(): Long {
+        val configured = hooks.maxDatabaseBytesProvider?.invoke() ?: maxDatabaseBytes
+        if (configured >= safeMaxDatabaseBytes) {
+            safeMaxDatabaseBytes = configured
+            pendingMaxDatabaseBytes = null
+            return configured
+        }
+        val now = hooks.nowMs()
+        if (pendingMaxDatabaseBytes != configured || now < pendingMaxBytesSinceMs) {
+            pendingMaxDatabaseBytes = configured
+            pendingMaxBytesSinceMs = now
+            return safeMaxDatabaseBytes
+        }
+        if (now - pendingMaxBytesSinceMs < DESTRUCTIVE_CONFIG_GRACE_MILLIS) {
+            return safeMaxDatabaseBytes
+        }
+        safeMaxDatabaseBytes = configured
+        pendingMaxDatabaseBytes = null
+        return configured
+    }
 
     private fun deleteExpiredIfDue(connection: Connection): Int {
         val now = hooks.nowMs()
@@ -511,10 +558,10 @@ class SqlitePacketForensicsStore(
      *    早期版本在建表后才设置该 pragma，从未真正生效。若检测到非 INCREMENTAL(2)，
      *    先置 INCREMENTAL 再 VACUUM 完成迁移，此后删除的页才会进 freelist、
      *    `incremental_vacuum` 才有页可收。
-     * 2. **超限压缩**：库物理体积已超上限时顺带 VACUUM 把水位拉回。
+     * 2. **超限整理**：先按有效页淘汰证据；已是 incremental 模式的库只做整段
+     *    incremental vacuum 回收空闲页，绝不因少量空闲页触发整库重写。
      *
-     * VACUUM 整库重写的代价只付这一次（每库仅迁移/超限各一回），此后运行期
-     * 一律走 [compact] 的增量回收。
+     * 全库 VACUUM 只保留给 auto_vacuum 迁移这一次；其余路径一律走增量回收。
      */
     private fun compactAtStartup(connection: Connection) {
         val autoVacuumMode = readAutoVacuumMode(connection)
@@ -525,7 +572,7 @@ class SqlitePacketForensicsStore(
         if (!needsMigration && !effectiveOversized && !physicalOversized) {
             return
         }
-        // VACUUM 与 journal 切换都要求无其他连接持锁；查询连接用完即关，
+        // 整库整理与 journal 切换都要求无其他连接持锁；查询连接用完即关，
         // 竞争窗口很短，busy_timeout 之外的瞬时冲突用有限退避重试吸收。
         repeat(STARTUP_COMPACT_MAX_ATTEMPTS) { attempt ->
             val succeeded = runCatching {
@@ -536,19 +583,20 @@ class SqlitePacketForensicsStore(
                         statement.execute(QUERY_JOURNAL_DELETE)
                         statement.execute(QUERY_AUTO_VACUUM)
                     }
-                    // 先删后压：VACUUM 是整库重写，体积由存活数据决定。超限大库里
-                    // 大量是已过期/超量的死数据，先分批删再压能把重写体积从数 GB
-                    // 压到存活水位——真机实测直接 VACUUM 4.3GB 库要 rewrite 8.5GB、
-                    // 约 10 分钟；先删后压通常只需重写几百 MB。删除走分批小事务，
-                    // 避免单语句巨型事务本身又成为写放大源。
+                    // 先删后收：超限大库里大量是已过期/超量的死数据，先分批删除
+                    // 能把后续回收范围压到存活水位。删除走分批小事务，避免单语句
+                    // 巨型事务本身又成为写放大源。
                     val cutoffMs = hooks.nowMs() - currentRetentionDays().coerceAtLeast(0) * DAY_MILLIS
                     deleteExpiredFully(connection, cutoffMs)
                     while (liveDatabaseBytes(connection) > maxBytes && deleteOldest(connection) > 0) {
-                        // 容量循环按有效页水位淘汰；物理文件中的空闲页交给随后的 VACUUM 回收。
+                        // 容量循环按有效页水位淘汰；物理文件中的空闲页交给随后的增量回收。
                     }
-                    statement.execute(QUERY_VACUUM)
                     if (needsMigration) {
+                        statement.execute(QUERY_VACUUM)
                         statement.execute(QUERY_WAL)
+                    } else {
+                        // 已是 incremental 模式时，空闲页只需截断/搬页回收，绝不为少量空闲页整库重写。
+                        statement.executeUpdate(QUERY_INCREMENTAL_VACUUM_ALL)
                     }
                     statement.execute(QUERY_CHECKPOINT)
                 }
@@ -749,6 +797,7 @@ class SqlitePacketForensicsStore(
         private const val CLOSE_TIMEOUT_MILLIS = 5_000L
         private const val WRITER_POLL_MILLIS = 100L
         private const val PRUNE_INTERVAL_MILLIS = 60_000L
+        private const val DESTRUCTIVE_CONFIG_GRACE_MILLIS = 10_000L
         private const val PRUNE_BATCH_SIZE = 1_000
         private const val PRUNE_EXPIRED_BATCHES = 20
         private const val IDLE_CHECKPOINT_INTERVAL_MILLIS = 5_000L
@@ -777,6 +826,7 @@ class SqlitePacketForensicsStore(
         // 每次至多回收 256 个空闲页（≈1MB @4KiB 页），单步代价有界，
         // 在机械盘上以多次小步代替一次性整库重写。
         private const val QUERY_INCREMENTAL_VACUUM = "PRAGMA incremental_vacuum(256)"
+        private const val QUERY_INCREMENTAL_VACUUM_ALL = "PRAGMA incremental_vacuum"
         private const val QUERY_VACUUM = "VACUUM"
         private const val QUERY_PAGE_SIZE = "PRAGMA page_size"
         private const val QUERY_PAGE_COUNT = "PRAGMA page_count"

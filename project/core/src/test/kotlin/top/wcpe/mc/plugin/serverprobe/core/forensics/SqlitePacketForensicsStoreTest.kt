@@ -286,10 +286,49 @@ class SqlitePacketForensicsStoreTest {
             configuredRetentionDays = 7
             now.addAndGet(61_000L)
             assertTrue(store.enqueue(observation(now.get())))
-            assertTrue(store.awaitIdle(), "触发保留清理的第二批应落库")
+            assertTrue(store.awaitIdle(), "登记缩限的第二批应落库")
+            now.addAndGet(61_000L)
+            assertTrue(store.enqueue(observation(now.get())))
+            assertTrue(store.awaitIdle(), "缩限稳定后的第三批应落库")
 
             val page = store.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(now.get()).limit(10).build())
-            assertEquals(listOf(now.get()), page.records.map { it.capturedAtMs }, "缩短保留期后旧证据应按最新配置删除")
+            assertEquals(
+                listOf(now.get(), now.get() - 61_000L),
+                page.records.map { it.capturedAtMs },
+                "缩短保留期后旧证据应按最新配置删除，新证据仍保留",
+            )
+        }
+    }
+
+    @Test
+    @DisplayName("保留期缩短后回退不会误删历史记录")
+    fun retentionDecreaseRollbackDoesNotDeleteHistory(@TempDir directory: Path) {
+        val now = AtomicLong(30L * 24L * 60L * 60L * 1000L)
+        var configuredRetentionDays = 30
+        val oldCapturedAt = now.get() - 8L * 24L * 60L * 60L * 1000L
+        SqlitePacketForensicsStore(
+            directory.resolve("packets.db"),
+            retentionDays = 30,
+            hooks = SqlitePacketForensicsStore.Hooks(
+                nowMs = now::get,
+                retentionDaysProvider = { configuredRetentionDays },
+            ),
+        ).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
+            assertTrue(store.enqueue(observation(oldCapturedAt)))
+            assertTrue(store.awaitIdle(), "首条记录应落库")
+
+            configuredRetentionDays = 7
+            now.addAndGet(61_000L)
+            assertTrue(store.enqueue(observation(now.get())))
+            assertTrue(store.awaitIdle(), "缩限观察窗口内的写入应落库")
+            configuredRetentionDays = 30
+            now.addAndGet(61_000L)
+            assertTrue(store.enqueue(observation(now.get())))
+            assertTrue(store.awaitIdle(), "配置回退后的写入应落库")
+
+            val page = store.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(now.get()).limit(10).build())
+            assertTrue(page.records.any { it.capturedAtMs == oldCapturedAt }, "下发缩限后若配置回退，历史证据不得被删除")
         }
     }
 
