@@ -151,4 +151,18 @@ class YamlTextEditorTest {
         assertThrows(ServerOpsFailure::class.java) { editor.set(listOf("profiles", "enabled"), "true") }
         assertEquals(original, editor.render())
     }
+
+    @Test
+    @DisplayName("删除列表块时保留外层文件级注释")
+    fun keepsOuterCommentWhileRemovingListBlock() {
+        val text = "legacy:\n- version\n# 此文件由部署脚本同步\n- help\nother: true"
+        val editor = YamlTextEditor(text)
+
+        assertTrue(editor.remove(listOf("legacy")))
+        val rendered = editor.render()
+
+        assertTrue(rendered.contains("# 此文件由部署脚本同步"))
+        assertTrue(rendered.contains("other: true"))
+        assertFalse(YamlTextEditor(rendered).entries(100).any { it.path == "legacy" })
+    }
 }

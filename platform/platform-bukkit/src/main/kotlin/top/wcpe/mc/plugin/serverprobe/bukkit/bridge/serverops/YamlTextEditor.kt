@@ -75,14 +75,16 @@ internal class YamlTextEditor(text: String) {
     /** 删除一个叶子（连同它的子块）；返回是否真的删掉了。 */
     fun remove(path: List<String>): Boolean {
         requirePath(path)
-        val index = find(path)
+        var index = find(path)
         if (index < 0) return false
         val indent = indentOf(lines[index])
         lines.removeAt(index)
         while (index < lines.size) {
             val line = lines[index]
             if (line.isBlank() || line.trimStart().startsWith("#")) {
-                if (continuesDeletedBlock(lines, index, indent)) lines.removeAt(index) else break
+                if (!continuesDeletedBlock(lines, index, indent)) break
+                val outerComment = line.trimStart().startsWith("#") && indentOf(line) <= indent
+                if (outerComment) index++ else lines.removeAt(index)
                 continue
             }
             val lineIndent = indentOf(line)
