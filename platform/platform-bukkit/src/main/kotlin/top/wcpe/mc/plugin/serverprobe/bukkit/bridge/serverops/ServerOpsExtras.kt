@@ -73,7 +73,7 @@ internal object ServerOpsExtras {
             TickTimesLayout.CHRONOLOGICAL -> raw
             TickTimesLayout.DURATION_SORTED, TickTimesLayout.UNKNOWN -> null
         }
-        val millis = raw.map { it / 1_000_000.0 }
+        val millis = (chronological ?: raw).map { it / 1_000_000.0 }
         if (millis.isEmpty()) {
             return linkedMapOf("available" to false, "samples" to emptyList<Double>())
         }
@@ -131,13 +131,15 @@ internal object ServerOpsExtras {
     }
 
     /*
-     * Paper 的 tickTimes5s 是未旋转的环形数组，写入槽位为 currentTick % size。
-     * 该槽位是下一次写入位置，也就是最旧样本；从这里开始读才能恢复时间顺序。
+     * Paper 的 tickTimes5s 是未旋转的环形数组。主线程任务执行时 currentTick 已递增，
+     * currentTick % size 是当前 tick 即将写入的位置；已完成的样本只到这里之前。
      */
     internal fun chronologicalTickTimes(raw: LongArray, currentTick: Int?): LongArray {
         if (currentTick == null || raw.isEmpty()) return raw
         val start = Math.floorMod(currentTick, raw.size)
-        return LongArray(raw.size) { index -> raw[(start + index) % raw.size] }
+        val rotated = LongArray(raw.size) { index -> raw[(start + index) % raw.size] }
+        val populated = (currentTick - 1).coerceIn(0, raw.size)
+        return rotated.copyOfRange(rotated.size - populated, rotated.size)
     }
 
     internal enum class TickTimesLayout {

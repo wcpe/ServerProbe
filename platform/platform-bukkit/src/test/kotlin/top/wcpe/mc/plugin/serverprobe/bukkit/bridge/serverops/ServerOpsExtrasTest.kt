@@ -20,6 +20,19 @@ class ServerOpsExtrasTest {
     }
 
     @Test
+    @DisplayName("未填满的 tick 环形缓冲区只返回已采样槽位")
+    fun dropsUnpopulatedTickRingSlots() {
+        val raw = LongArray(100)
+        raw[1] = 11L
+        raw[2] = 12L
+        raw[3] = 13L
+
+        val ordered = ServerOpsExtras.chronologicalTickTimes(raw, currentTick = 4)
+
+        assertArrayEquals(longArrayOf(11L, 12L, 13L), ordered)
+    }
+
+    @Test
     @DisplayName("Paper 版本与构建号决定 tick 样本布局")
     fun detectsTickTimesLayoutByPaperVersionAndBuild() {
         assertEquals(
