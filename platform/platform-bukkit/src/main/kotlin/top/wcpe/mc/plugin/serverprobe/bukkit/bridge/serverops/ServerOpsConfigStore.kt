@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.AclFileAttributeView
+import java.nio.file.attribute.PosixFilePermissions
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -214,10 +215,12 @@ internal object ServerOpsConfigStore {
         if (!directory.isDirectory) directory.mkdirs()
         val temp = File(directory, file.name + ".tmp-serverops-" + UUID.randomUUID())
         try {
-            // 先建空文件并复制权限，再写入内容：私有配置不会以默认权限的明文形态出现。
-            Files.createFile(temp.toPath())
-            copyPermissions(file, temp)
+            // 先以仅所有者可读写创建空文件；写完再继承原权限，避免 0444 让临时文件自身不可写。
+            val ownerOnly = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+            runCatching { Files.createFile(temp.toPath(), ownerOnly) }.recoverCatching { Files.createFile(temp.toPath()) }
+            copyAcl(file, temp)
             Files.write(temp.toPath(), text.toByteArray(StandardCharsets.UTF_8))
+            copyPermissions(file, temp)
             val atomic = runCatching {
                 Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             }
@@ -235,6 +238,10 @@ internal object ServerOpsConfigStore {
             val permissions = Files.getPosixFilePermissions(source.toPath())
             Files.setPosixFilePermissions(target.toPath(), permissions)
         }
+        copyAcl(source, target)
+    }
+
+    private fun copyAcl(source: File, target: File) {
         runCatching {
             val sourceAcl = Files.getFileAttributeView(source.toPath(), AclFileAttributeView::class.java)
             val targetAcl = Files.getFileAttributeView(target.toPath(), AclFileAttributeView::class.java)
