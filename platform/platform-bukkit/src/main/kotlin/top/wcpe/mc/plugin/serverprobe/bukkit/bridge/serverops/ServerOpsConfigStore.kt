@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.AclFileAttributeView
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -228,6 +229,11 @@ internal object ServerOpsConfigStore {
             val permissions = Files.getPosixFilePermissions(source.toPath())
             Files.setPosixFilePermissions(target.toPath(), permissions)
         }
+        runCatching {
+            val sourceAcl = Files.getFileAttributeView(source.toPath(), AclFileAttributeView::class.java)
+            val targetAcl = Files.getFileAttributeView(target.toPath(), AclFileAttributeView::class.java)
+            if (sourceAcl != null && targetAcl != null) targetAcl.acl = sourceAcl.acl
+        }
     }
 
     /** 写盘前用服务端同族解析器校验候选文本；坏 YAML 不备份、不替换原文件。 */
@@ -243,7 +249,8 @@ internal object ServerOpsConfigStore {
 
     /** 落一份带时间戳的备份，并清理旧备份。 */
     private fun backup(file: File): File {
-        val target = File(file.parentFile, file.name + ".bak-" + LocalDateTime.now().format(STAMP))
+        val unique = UUID.randomUUID().toString().substring(0, 8)
+        val target = File(file.parentFile, file.name + ".bak-" + LocalDateTime.now().format(STAMP) + "-" + unique)
         Files.copy(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         pruneBackups(file)
         return target

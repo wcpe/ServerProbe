@@ -61,11 +61,15 @@ internal object ServerOpsControl {
     /** 调整世界参数（难度/PVP/自动保存/时间/天气）；未给出的项不动。 */
     fun updateWorld(update: WorldUpdate): Map<String, Any?> {
         val world = Bukkit.getWorld(update.world) ?: throw ServerOpsFailure.invalid("世界不存在：" + update.world)
+        val difficulty = update.difficulty?.let { value ->
+            runCatching { Difficulty.valueOf(value.uppercase()) }.getOrNull()
+                ?: throw ServerOpsFailure.invalid("非法的难度：" + value)
+        }
+        val time = update.time?.let(::parseTime)
+        if (update.weather != null) validateWeather(update.weather)
         val applied = ArrayList<String>()
-        if (update.difficulty != null) {
-            val value = runCatching { Difficulty.valueOf(update.difficulty.uppercase()) }.getOrNull()
-                ?: throw ServerOpsFailure.invalid("非法的难度：" + update.difficulty)
-            world.difficulty = value
+        if (difficulty != null) {
+            world.difficulty = difficulty
             applied.add("difficulty")
         }
         if (update.pvp != null) {
@@ -76,8 +80,8 @@ internal object ServerOpsControl {
             world.isAutoSave = update.autoSave
             applied.add("autoSave")
         }
-        if (update.time != null) {
-            world.time = parseTime(update.time)
+        if (time != null) {
+            world.time = time
             applied.add("time")
         }
         if (update.weather != null) {
@@ -142,6 +146,7 @@ internal object ServerOpsControl {
     private fun requirePlayer(player: String?): String {
         val name = player?.trim().orEmpty()
         if (name.isEmpty()) throw ServerOpsFailure.invalid("该动作需要参数 player")
+        if (name.any { it.isWhitespace() }) throw ServerOpsFailure.invalid("玩家名不能包含空白字符")
         return name
     }
 
@@ -151,6 +156,12 @@ internal object ServerOpsControl {
         val value = text.toLongOrNull() ?: throw ServerOpsFailure.invalid("时间只接受 0..24000 或 day/noon/night/midnight 等别名")
         if (value !in 0L..24000L) throw ServerOpsFailure.invalid("时间必须在 0..24000")
         return value
+    }
+
+    private fun validateWeather(weather: String) {
+        if (weather.trim().lowercase() !in setOf("clear", "rain", "thunder")) {
+            throw ServerOpsFailure.invalid("天气只接受 clear / rain / thunder")
+        }
     }
 
     private fun applyWeather(world: World, weather: String) {

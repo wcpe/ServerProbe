@@ -48,6 +48,9 @@ class ServerOpsConfigStoreTest {
         val values = entries.filterIsInstance<Map<*, *>>().associate { it["path"] to it["value"] }
         assertEquals("true", values["first"])
         assertEquals("true", values["second"])
+        val backups = directory.listFiles { candidate -> candidate.isFile && candidate.name.startsWith("bukkit.yml.bak-") }
+            ?: emptyArray()
+        assertTrue(backups.size >= 2, "同一秒内的两次写入也必须各自留下备份")
     }
 
     @Test

@@ -66,13 +66,14 @@ internal object ServerOpsExtras {
     fun tickSamples(limit: Int): Map<String, Any?> {
         val raw = ServerOpsReflect.call("getTickTimes") as? LongArray
             ?: throw ServerOpsFailure.invalid("当前服务端不支持 getTickTimes（非 Paper 内核）")
-        val millis = raw.map { it / 1_000_000.0 }.sorted()
+        val millis = raw.map { it / 1_000_000.0 }
         if (millis.isEmpty()) {
             return linkedMapOf("available" to false, "samples" to emptyList<Double>())
         }
+        val sorted = millis.sorted()
         fun percentile(p: Double): Double {
-            val index = ((millis.size - 1) * p).toInt().coerceIn(0, millis.size - 1)
-            return millis[index]
+            val index = ((sorted.size - 1) * p).toInt().coerceIn(0, sorted.size - 1)
+            return sorted[index]
         }
         val current = ServerOpsReflect.call("getCurrentTick") as? Int
         return linkedMapOf(
@@ -82,7 +83,7 @@ internal object ServerOpsExtras {
             "p50Ms" to percentile(0.50),
             "p95Ms" to percentile(0.95),
             "p99Ms" to percentile(0.99),
-            "maxMs" to millis.last(),
+            "maxMs" to sorted.last(),
             "samples" to millis.takeLast(limit),
             "currentTick" to current,
         )
