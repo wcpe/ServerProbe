@@ -107,6 +107,14 @@ object ProbeCommand {
     lateinit var alertHistory: top.wcpe.mc.plugin.serverprobe.core.alert.channel.AlertHistoryChannel
 
     /**
+     * 数据包取证服务(core),由 IOC 注入;供 `/probe forensics on|off|status` 运行期临时开关。
+     *
+     * 逐包取证默认关闭(事故现场临时取证用途),故必须能在运行期按需开启、抓够样本后关闭。
+     */
+    @Inject
+    lateinit var forensicsService: top.wcpe.mc.plugin.serverprobe.core.forensics.PacketForensicsService
+
+    /**
      * 主命令 / 帮助:列出全部子命令(全程 i18n)。
      *
      * 不使用 `createHelper()`(其 `§cUsage:`前缀为内置英文,无法走语言文件),改为逐行 [sendLang]
@@ -127,6 +135,7 @@ object ProbeCommand {
             sender.sendLang("command-help-flamegraph")
             sender.sendLang("command-help-http")
             sender.sendLang("command-help-mcp")
+            sender.sendLang("command-help-forensics")
         }
     }
 
@@ -391,6 +400,34 @@ object ProbeCommand {
                     ARTHAS_ON -> McpCommandHandler.arthasOn(sender, arthasRuntime)
                     ARTHAS_OFF -> McpCommandHandler.arthasOff(sender, arthasRuntime)
                     else -> sender.sendLang("command-mcp-usage")
+                }
+            }
+        }
+    }
+
+    /**
+     * 数据包取证运行期开关。
+     *
+     * 默认关闭(`network-forensics.enabled: false`)：逐包记录会持续写入本地 SQLite，在机械盘上
+     * 是满负荷随机写。它真正的用法是**事故现场临时取证**——怀疑刷包/攻击时 `on`，抓够样本后 `off`。
+     *
+     * **仅控制台/RCON**：开启后会把玩家 IP、UUID 与包类型落库，属敏感诊断能力，与 `/probe mcp`
+     * 同口径拒绝游戏内玩家自行开启。
+     */
+    @CommandBody(permission = "serverprobe.command.forensics")
+    val forensics = subCommand {
+        dynamic("on|off|status") {
+            suggestion<ProxyCommandSender>(uncheck = true) { _, _ -> FORENSICS_ACTIONS }
+            execute<ProxyCommandSender> { sender, context, _ ->
+                if (!McpCommandHandler.isConsoleSender(sender)) {
+                    sender.sendLang("command-forensics-console-only")
+                    return@execute
+                }
+                when (context.get("on|off|status").trim().lowercase()) {
+                    "on" -> ForensicsCommandHandler.on(sender, forensicsService)
+                    "off" -> ForensicsCommandHandler.off(sender, forensicsService)
+                    "status" -> ForensicsCommandHandler.status(sender, forensicsService)
+                    else -> sender.sendLang("command-forensics-usage")
                 }
             }
         }
@@ -887,6 +924,9 @@ object ProbeCommand {
 
     /** `/probe mcp`的补全候选(与 execute 内的分支保持一致)。 */
     private val MCP_ACTIONS = listOf("on", "off", "status", ARTHAS_ON, ARTHAS_OFF)
+
+    /** `/probe forensics`的补全候选(与 execute 内的分支保持一致)。 */
+    private val FORENSICS_ACTIONS = listOf("on", "off", "status")
 
     /**
      * 内存"最大值"文案:-1(JVM 约定的"无上限")时显示无上限文案,否则为可读字节数。

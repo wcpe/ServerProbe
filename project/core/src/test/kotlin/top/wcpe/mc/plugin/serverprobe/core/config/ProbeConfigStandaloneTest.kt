@@ -86,12 +86,13 @@ class ProbeConfigStandaloneTest {
         assertEquals(600L, ProbeConfig.worldSamplePeriodTicks())
         assertTrue(ProbeConfig.worldEntityTypes())
         assertEquals(60L, ProbeConfig.foliaObservedRegionExpireSeconds())
-        assertTrue(ProbeConfig.networkForensicsEnabled())
+        // 逐包取证默认关闭：事故现场临时取证用途，用 /probe forensics on 开启。
+        assertFalse(ProbeConfig.networkForensicsEnabled())
         assertEquals(emptySet<String>(), ProbeConfig.networkForensicsPayloadPacketTypes())
         assertEquals(emptySet<String>(), ProbeConfig.networkForensicsPayloadChannels())
         assertEquals(64 * 1_024, ProbeConfig.networkForensicsMaxPayloadBytes())
-        assertEquals(60, ProbeConfig.networkForensicsRetentionDays())
-        assertEquals(4L * 1_024 * 1_024 * 1_024, ProbeConfig.networkForensicsMaxTotalBytes())
+        assertEquals(7, ProbeConfig.networkForensicsRetentionDays())
+        assertEquals(1L * 1_024 * 1_024 * 1_024, ProbeConfig.networkForensicsMaxTotalBytes())
         assertTrue(ProbeConfig.httpMonitorEnabled())
         assertTrue(ProbeConfig.httpMonitorLogToConsole())
         assertFalse(ProbeConfig.httpMonitorLogHeaders())
@@ -301,12 +302,12 @@ class ProbeConfigStandaloneTest {
             "getLong|world.sample-period-ticks|600",
             "getBoolean|world.entity-types|true",
             "getLong|folia.observed-region-expire-seconds|60",
-            "getBoolean|network-forensics.enabled|true",
+            "getBoolean|network-forensics.enabled|false",
             "getStringList|network-forensics.payload-packet-types|null",
             "getStringList|network-forensics.payload-channels|null",
             "getInt|network-forensics.max-payload-bytes|65536",
-            "getInt|network-forensics.retention-days|60",
-            "getLong|network-forensics.max-total-gib|4",
+            "getInt|network-forensics.retention-days|7",
+            "getLong|network-forensics.max-total-gib|1",
             "getBoolean|http-monitor.enabled|true",
             "getBoolean|http-monitor.log-to-console|true",
             "getBoolean|http-monitor.log-headers|false",

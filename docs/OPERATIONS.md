@@ -39,6 +39,29 @@
 | `history-file.max-total-mb` | `200` | 单实例历史文件总体积上限(MB) |
 | `world.sample-period-ticks` | `600`(约 30 秒) | 世界/实体采样周期 |
 | `metrics.enabled` | `false` | Prometheus `/metrics` 端点开关(默认关闭、仅本机) |
+| `network-forensics.enabled` | `false` | 逐包取证开关。默认关闭，用 `/probe forensics on` 临时开启排查 |
+| `network-forensics.retention-days` | `7` | 取证记录保留天数 |
+| `network-forensics.max-total-gib` | `1` | 取证库有效数据体积上限(GiB)；WAL 与删除产生的空闲页由 checkpoint/增量回收逐轮收敛 |
+
+### 1.0.1 排查时才开的数据包取证
+
+`network-forensics` 默认**关闭**。逐包明细属于事故现场临时取证用途，不是常开监控：500 玩家规模下
+每秒约 1.5 万行、每天约 500 GB，11 分钟就能写满上限，且约 88% 是实体移动/转头这类高频状态广播。
+常开只会持续打满磁盘（机械盘上尤其明显），而载荷默认不记录，复盘价值有限。
+
+推荐用法——怀疑刷包、攻击或某个插件异常发包时：
+
+```
+/probe forensics on      # 控制台执行，立即开始逐包记录
+（复现问题，等待若干分钟）
+/probe forensics off     # 抓够就关，避免继续写盘
+/probe forensics status  # 查看开关状态与丢弃计数
+```
+
+- **仅控制台/RCON 可执行**：开启后会把玩家 IP、UUID 与包类型落库，不接受游戏内玩家自行开启。
+- 若开启时存量库需要迁移/整理，命令会提示“准备中”；整理完成后 `status` 才进入开启中，准备窗口不会假装已开始采集。
+- 关掉之后逐包写入停止，但数据仍在库里；重启后即使仍默认关闭，也可用 Web 面板（需 `web.enabled=true` 且非托管模式）或只读 API 按时间范围查询。只读状态仍保留一个低频维护线程，只做过期清理与 checkpoint，不再接收新包。
+- **流量聚合指标（PPS / 带宽 / 包类型 Top-N）是纯内存的，与此开关无关，始终可用**——日常看流量用它，不需要开取证。
 | `alert.enabled` | `false` | 告警引擎开关(默认关闭) |
 | `http-monitor.enabled` | `true` | HTTP/TCP 外呼监控(需挂载 agent 方生效) |
 | `incision.enabled` | `false` | Bukkit/Paper `enablePlugin` 方法级精确归因；启用后需重启，失败自动降级 |

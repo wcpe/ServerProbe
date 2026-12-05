@@ -26,8 +26,14 @@
 - CI 辅助判定全部改为 Gradle 任务（`verifyBytecodeGate` / `generateOsvScanInput` / `coverageSummary` / `verifyE2eResults`，在 `build-logic`）：四者均为类型化任务并声明了输入输出——受检产物/覆盖率报告/E2E 结果目录作为输入、OSV 清单作为输出，Gradle 自行推导任务依赖与增量，因此每个任务都可单独运行且可命中 UP-TO-DATE；字节码门禁不再需要 workflow 先跑一次 build。字节码门禁、依赖清单转换、覆盖率汇总与 E2E 结果断言不再依赖额外运行时，仓库不再携带任何外置校验脚本；判定阈值与失败口径不变。
 - 治理：需求编号不再进入代码与配置；厂商标识只作为数据，不成为代码分支。
 
+### 变更
+
+- **数据包取证默认关闭，改为按需临时开启**：实测 500 玩家规模下每秒约 1.5 万行、每天约 500 GB，11 分钟即可写满 4 GiB 上限，其中约 88% 是 `EntityHeadRotation`/`EntityVelocity`/`RelEntityMove` 这类高频状态广播，而载荷默认不记录（实测 76.7 万行全部 `payload_captured=0`），SHA-256 在没有原包时无法比对，复盘价值很低。生产实例长期存下的数 GB 数据实际全部是压测机器人流水（IP 均为 `127.0.0.1`）。故 `network-forensics.enabled` 默认改为 `false`，新增控制台指令 `/probe forensics on|off|status` 支持运行期临时开关（仅控制台/RCON，与 `/probe mcp` 同口径，因为会把玩家 IP/UUID 落库）；`retention-days` 默认 60→7、`max-total-gib` 默认 4→1（按主库有效数据计）。流量聚合指标（PPS/带宽/包类型 Top-N）是纯内存的，不受影响。
+
 ### 修复
 
+- **取证库存储写放大恶性循环（机械盘 IO 打满）**：生产实测单台实例爆发期独占 160MB/s 写、WAL 长期钉死 4GiB 不收敛、周期性生成数 GB `etilqs_*` 临时文件。根因是三处叠加——①容量回收 `while` 循环每删 1000 行就 `VACUUM` 一次，近上限稳态下每个写批都可能触发整库重写（数 GB 临时文件即 VACUUM 的中间产物）；②每分钟过期删除后同样立即 `VACUUM`；③`auto_vacuum=INCREMENTAL` 虽在配置里却从未执行 `incremental_vacuum`，且存量库实测为 `NONE(0)`（早期在建表后才设置，从未生效），删除页根本不进 freelist。修复：运行期热路径彻底移除全库 `VACUUM`，删除循环内不再圈间压缩，改为循环结束后统一 `incremental_vacuum(256)` 分批回收 + `wal_checkpoint(TRUNCATE)`；过期删除改为 `rowid` 子查询分批（单批 1000×20 行封顶），不再单语句巨型事务；新增 `wal_autocheckpoint=256` 与写线程空闲期 `wal_checkpoint(PASSIVE)`，让 WAL 在低峰自然收敛。存量库启动时检测 `auto_vacuum` 模式，非 INCREMENTAL 则一次性 VACUUM 完成迁移（每库仅付一次整库重写代价），此后永久走增量回收。
+- **取证审查发现的四处正确性回归**：容量上限改按主库有效页（`page_count - freelist_count` × 页大小）判断并按超限水位估算分批淘汰，刚超限不再因空闲页/WAL 未即时收缩而误删到只剩一条；Velocity 启动始终装配网络监听与流量聚合，运行期开关只控制逐包落库；`/probe forensics off` 停止写入后已入库记录仍可只读查询，重新开启后继续追加；存量库迁移/整理期间明确暴露“准备中”，写线程就绪前不回执已开启也不假装接收写入；复审继续修复默认关闭重启后的历史只读查询、停止采集后的保留期清理、off/on 复用同一写线程、空闲 checkpoint 首次限频溢出与 sqlite-jdbc 单次 incremental_vacuum 只推进一页的问题；第三轮复审继续补齐启动整理对空闲页物理占用的回收、写线程初始化失败后的可重开状态、托管保留期/容量热更新的缩限宽限保护、停止采集后的持续空闲页消化，以及非迁移场景不再整库重写。
 - 停机先到时的两处竞态：桥客户端的装配已下移到引导线程，旧实现下 `stop()` 会因“运行标志尚未置位”直接返回，引导线程醒来后照旧建池起线程——停机后仍有四条线程与一条连接在跑，序号落盘与落盘 flush 全被跳过；现新增停机标志与引导线程有界 join，装配在建资源前后各复查一次。零监听回撤侧同理：若回撤发生在监听面登记之前，旧实现“看到空表就返回”，该端口此后无人再关；现回撤先置位、登记后复查，命中即当场关闭。
 - 重连退避的两处回归：`waitMs` 原本按常规上限夹取，把“连续认证失败降频到 60s”压回 30s（比改前更激进）；现实际休眠值只取下界，上限由本次断开原因决定。退避复位也加了“连接存活 ≥ max(2×初始值, 10s)”门槛，避免对端“接受 WS 后立即关闭”时退化成恒定 1s 的热重连。
 - 配置下发自检的「指标可产」在探针刚启动、首份快照未产出时误判为失败（控制面在 hello 后立即下发必被拒）：改为采集器在跑时最多等一个采集周期（夹在 500ms~5s）再判定。
@@ -43,6 +49,7 @@
 
 ### 测试
 
+- Velocity 网络取证真机场景改为默认关闭启动：先断言实时流量聚合仍工作，再经控制台 `/probe forensics on` 运行期开启，覆盖开关前后的流量指标、重连突发流量、白名单载荷、Prometheus 与 Web 查询链路。
 - 新增真机 E2E 场景 `managed-config`（Paper 1.20.1）及版本矩阵 `managed-config-paper188` / `managed-config-paper1211`：逐项断言托管 hello 与能力位、配置下发热应用、周期指标推送、状态上报、按需推送回执、MCP 经桥、以及托管下三个监听端口全部不可连。
 - 新增代理端托管场景 `managed-config-bungee` / `managed-config-velocity`（经 `e2e<Key>Via<Proxy>` 任务运行）：身份文件与托管配置作为**代理模板**生成——mc-testkit 在场景任务内部才铺代理目录，而钩子跑在那之前，写进去的文件会被模板覆盖。模拟控制面由 Bungee / Velocity 的夹具插件（`harness-managed-bungee` / `-velocity`，运行于代理进程内）提供，与 Bukkit harness 共用平台无关的 `e2e/fixture-core`；原外置模拟控制面脚本已删除。**真机结果**：`managed-config-velocity` 与 `managed-config-bungee` 修复后各多轮全绿（7/7 断言）。
 - 修复 `FrameSenderTest` 两处以“队列深度归零”为等待条件的竞态（计数在出队之后才递增）。

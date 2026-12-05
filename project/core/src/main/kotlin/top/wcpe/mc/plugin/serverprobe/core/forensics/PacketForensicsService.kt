@@ -9,6 +9,7 @@ import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.PostEnable
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
+import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -17,7 +18,11 @@ import java.nio.file.Path
  * SQLite 驱动随发行 Jar 内置；原生库加载失败允许继续启用探针，仅本服务报告不可用。
  */
 @Service
-class PacketForensicsService {
+class PacketForensicsService(
+    private val databasePathOverride: Path? = null,
+    private val retentionDaysOverride: Int? = null,
+    private val maxDatabaseBytesOverride: Long? = null,
+) {
 
     @Volatile
     private var store: PacketForensicsStore = UnavailablePacketForensicsStore("数据包取证尚未启动")
@@ -26,16 +31,91 @@ class PacketForensicsService {
     @PostEnable
     fun start() {
         if (!ProbeConfig.networkForensicsEnabled()) {
-            store = UnavailablePacketForensicsStore("数据包取证已由配置关闭")
-            ProbeLogger.info("数据包取证未开启(network-forensics.enabled=false)，已跳过")
+            val path = databasePath()
+            store = if (Files.isRegularFile(path)) {
+                ReadOnlyPacketForensicsStore(createStore(readOnlyStartup = true), CONFIG_DISABLED_REASON)
+            } else {
+                UnavailablePacketForensicsStore(CONFIG_DISABLED_REASON)
+            }
+            ProbeLogger.info("数据包取证未开启(network-forensics.enabled=false)，可用 /probe forensics on 临时开启")
             return
         }
-        store = SqlitePacketForensicsStore(
-            databasePath = databasePath(),
-            retentionDays = ProbeConfig.networkForensicsRetentionDays(),
-            maxDatabaseBytes = ProbeConfig.networkForensicsMaxTotalBytes(),
-        )
+        openStore()
     }
+
+    /**
+     * 运行期临时开启取证（`/probe forensics on`）。
+     *
+     * 默认配置下取证是关闭的——逐包明细属于**事故现场临时取证**用途，长期常开会持续
+     * 消耗磁盘与 IO。运维排查时临时开启、抓够样本后 [disable] 关掉即可。
+     *
+     * 幂等：已开启或驱动不可用时重复调用不会重复建库（后者会如实回报不可用原因）。
+     */
+    @Synchronized
+    fun enable(): NetworkForensicsStatus {
+        if (store.isActive()) {
+            return store.status()
+        }
+        if (store.isPreparing()) {
+            (store as? SqlitePacketForensicsStore)?.awaitReady(READY_CONFIRM_TIMEOUT_MILLIS)
+            return store.status()
+        }
+        val readOnlyStore = store as? ReadOnlyPacketForensicsStore
+        val reusableStore = readOnlyStore?.delegate as? SqlitePacketForensicsStore
+        if (reusableStore?.reopenWrites() == true) {
+            store = reusableStore
+            reusableStore.awaitReady(READY_CONFIRM_TIMEOUT_MILLIS)
+            return store.status()
+        }
+        openStore()
+        // 普通新库的整理只需毫秒级；命令本就在异步线程，给一个短确认窗口，
+        // 让常见路径仍返回「已开启」。存量大库迁移超过窗口时返回 preparing，
+        // 由命令层明确提示整理中，而不是谎报已开始采集。
+        (store as? SqlitePacketForensicsStore)?.awaitReady(READY_CONFIRM_TIMEOUT_MILLIS)
+        return store.status()
+    }
+
+    /** 运行期关闭取证（`/probe forensics off`）：停止写入，但保留已入库证据的只读查询。 */
+    @Synchronized
+    fun disable() {
+        val current = store
+        val canServeReads = (current as? SqlitePacketForensicsStore)?.canServeReads() == true
+        if (current is SqlitePacketForensicsStore) {
+            current.closeWrites()
+        } else if (current !is ReadOnlyPacketForensicsStore) {
+            current.close()
+        }
+        store = when {
+            current is ReadOnlyPacketForensicsStore -> current
+            canServeReads -> ReadOnlyPacketForensicsStore(current, MANUAL_DISABLED_REASON)
+            else -> UnavailablePacketForensicsStore(MANUAL_DISABLED_REASON)
+        }
+        ProbeLogger.info("数据包取证已关闭，已入库记录仍可查询；可用 /probe forensics on 重新开启")
+    }
+
+    /** 取证是否处于活动状态（写线程已起、启动整理完成且库可用）。 */
+    fun isActive(): Boolean = store.isActive()
+
+    /** 取证库是否仍在启动整理；命令层用它避免把整理中误报为开启成功或失败。 */
+    fun isPreparing(): Boolean = store.isPreparing()
+
+    /** 建库并启动写线程；驱动或原生库失败时降级为不可用状态（不影响插件本体）。 */
+    private fun openStore() {
+        store = createStore(readOnlyStartup = false)
+        ProbeLogger.info("数据包取证已开启，数据库 ${databasePath().fileName}")
+    }
+
+    private fun createStore(readOnlyStartup: Boolean): SqlitePacketForensicsStore = SqlitePacketForensicsStore(
+        databasePath = databasePath(),
+        retentionDays = retentionDaysOverride ?: ProbeConfig.networkForensicsRetentionDays(),
+        maxDatabaseBytes = maxDatabaseBytesOverride ?: ProbeConfig.networkForensicsMaxTotalBytes(),
+        hooks = SqlitePacketForensicsStore.Hooks(
+            retentionDaysProvider = if (retentionDaysOverride == null) ProbeConfig::networkForensicsRetentionDays else null,
+            maxDatabaseBytesProvider = if (maxDatabaseBytesOverride == null) ProbeConfig::networkForensicsMaxTotalBytes else null,
+            startWritable = !readOnlyStartup,
+            runStartupCompaction = !readOnlyStartup,
+        ),
+    )
 
     /** 平台 Netty 适配器后续调用此入口；当前核心只负责非阻塞入队语义。 */
     fun enqueue(observation: PacketForensicsObservation): Boolean = store.enqueue(observation)
@@ -55,6 +135,7 @@ class PacketForensicsService {
 
     /** 数据库固定在插件数据目录，避免运行期工作目录差异导致路径漂移。 */
     private fun databasePath(): Path {
+        databasePathOverride?.let { return it }
         val directory = getDataFolder().toPath().resolve(DATA_DIRECTORY)
         return migrateLegacyDatabaseFile(directory, LEGACY_DATABASE_FILE, DATABASE_FILE)
     }
@@ -63,6 +144,9 @@ class PacketForensicsService {
         private const val DATA_DIRECTORY = "data"
         private const val DATABASE_FILE = "serverprobe-store.sqlite"
         private const val LEGACY_DATABASE_FILE = "network-forensics.sqlite"
+        private const val CONFIG_DISABLED_REASON = "数据包取证已由配置关闭（已入库记录仍可查询，可用 /probe forensics on 临时开启）"
+        private const val MANUAL_DISABLED_REASON = "数据包取证已手动关闭（已入库记录仍可查询，可用 /probe forensics on 重新开启）"
+        private const val READY_CONFIRM_TIMEOUT_MILLIS = 2_000L
     }
 }
 
@@ -79,7 +163,35 @@ private class UnavailablePacketForensicsStore(private val reason: String) : Pack
         .unavailableReason(reason)
         .build()
 
+    /** 空存储永远不活动，故可安全重复 enable。 */
+    override fun isActive(): Boolean = false
+
+    override fun isPreparing(): Boolean = false
+
     override fun close() = Unit
+}
+
+/** 手动关闭后的只读视图：写入已停止，历史证据仍可按需查询。 */
+private class ReadOnlyPacketForensicsStore(
+    val delegate: PacketForensicsStore,
+    private val reason: String,
+) : PacketForensicsStore {
+
+    override fun enqueue(observation: PacketForensicsObservation): Boolean = false
+
+    override fun query(query: NetworkPacketQuery): NetworkPacketPage = delegate.query(query)
+
+    override fun status(): NetworkForensicsStatus = NetworkForensicsStatus.builder()
+        .available(false)
+        .droppedRecords(delegate.status().droppedRecords)
+        .unavailableReason(reason)
+        .build()
+
+    override fun isActive(): Boolean = false
+
+    override fun isPreparing(): Boolean = false
+
+    override fun close() = delegate.close()
 }
 
 /**

@@ -230,7 +230,7 @@ object ProbeConfig {
     fun networkForensicsRetentionDays(): Int =
         ManagedConfigResolver.getInt(KEY_NETWORK_FORENSICS_RETENTION_DAYS, DEFAULT_NETWORK_FORENSICS_RETENTION_DAYS).coerceAtLeast(0)
 
-    /** SQLite 与 WAL 文件合计上限，单位为字节，最小为 1 GiB。 */
+    /** SQLite 主库有效数据上限，单位为字节，最小为 1 GiB；WAL/空闲页由回收机制另行收敛。 */
     fun networkForensicsMaxTotalBytes(): Long =
         ManagedConfigResolver.getLong(KEY_NETWORK_FORENSICS_MAX_TOTAL_GIB, DEFAULT_NETWORK_FORENSICS_MAX_TOTAL_GIB)
             .coerceAtLeast(MIN_NETWORK_FORENSICS_MAX_TOTAL_GIB) * BYTES_PER_GIB
@@ -1283,8 +1283,14 @@ object ProbeConfig {
     /** Folia 已观测 region 过期秒数下限。 */
     private const val MIN_FOLIA_OBSERVED_REGION_EXPIRE_SECONDS = 1L
 
-    /** 默认网络取证开关：开启。 */
-    private const val DEFAULT_NETWORK_FORENSICS_ENABLED = true
+    /**
+     * 默认网络取证开关：关闭。
+     *
+     * 逐包明细是事故现场临时取证用途，不是常开监控——500 玩家规模下每秒约 1.5 万行、
+     * 每天约 500 GB，且约 88% 是实体移动/转头这类高频状态广播、载荷默认不记录，
+     * 常开只会持续打满磁盘。排查时用 `/probe forensics on` 临时开启。
+     */
+    private const val DEFAULT_NETWORK_FORENSICS_ENABLED = false
 
     /** 默认网络取证单包载荷上限：64 KiB。 */
     private const val DEFAULT_NETWORK_FORENSICS_MAX_PAYLOAD_BYTES = 64 * 1_024
@@ -1292,11 +1298,11 @@ object ProbeConfig {
     /** 网络取证单包载荷下限。 */
     private const val MIN_NETWORK_FORENSICS_MAX_PAYLOAD_BYTES = 1
 
-    /** 默认网络取证保留天数。 */
-    private const val DEFAULT_NETWORK_FORENSICS_RETENTION_DAYS = 60
+    /** 默认网络取证保留天数：7 天足够覆盖临时取证后的事后复盘窗口。 */
+    private const val DEFAULT_NETWORK_FORENSICS_RETENTION_DAYS = 7
 
     /** 默认网络取证数据库上限，单位 GiB。 */
-    private const val DEFAULT_NETWORK_FORENSICS_MAX_TOTAL_GIB = 4L
+    private const val DEFAULT_NETWORK_FORENSICS_MAX_TOTAL_GIB = 1L
 
     /** 网络取证数据库上限下限，单位 GiB。 */
     private const val MIN_NETWORK_FORENSICS_MAX_TOTAL_GIB = 1L
