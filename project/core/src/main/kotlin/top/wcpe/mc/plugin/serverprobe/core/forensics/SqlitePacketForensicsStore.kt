@@ -44,6 +44,7 @@ class SqlitePacketForensicsStore(
     private var unavailableReason: String? = null
 
     private var lastPruneMs = Long.MIN_VALUE
+    private var lastIdleCheckpointMs = Long.MIN_VALUE
     private val writerThread: Thread? = initialize()
 
     /** 网络线程仅复制好的不可变元数据引用并立即返回，绝不等待数据库。 */
@@ -79,6 +80,9 @@ class SqlitePacketForensicsStore(
         .unavailableReason(unavailableReason)
         .build()
 
+    /** 驱动可用且未关闭才算活动；驱动加载失败时为 false（不重复建库）。 */
+    override fun isActive(): Boolean = available.get() && !closed.get()
+
     /** 供单元测试与有序关闭等待既有队列完全被写线程处理。 */
     fun awaitIdle(timeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS): Boolean {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
@@ -105,7 +109,7 @@ class SqlitePacketForensicsStore(
     private fun initialize(): Thread? = try {
         databasePath.parent?.let(Files::createDirectories)
         driverLoader()
-        openConnection().use(::createSchema)
+        openSchemaConnection().use(::createSchema)
         available.set(true)
         Thread(::writeLoop, WRITER_THREAD_NAME).apply {
             isDaemon = true
@@ -121,8 +125,16 @@ class SqlitePacketForensicsStore(
     private fun writeLoop() {
         runCatching {
             openConnection().use { connection ->
+                // 启动整理（存量库 auto_vacuum 迁移 / 超限压缩）可能要做一次全库 VACUUM，
+                // 对数 GB 库存量库耗时数分钟——必须放在写线程异步执行，绝不能在
+                // 插件启用线程上阻塞服务器启动。执行期间写入照常进 WAL，互不冲突。
+                compactAtStartup(connection)
                 while (!closed.get() || queue.isNotEmpty()) {
-                    val batch = takeBatch() ?: continue
+                    val batch = takeBatch()
+                    if (batch == null) {
+                        checkpointWhenIdle(connection)
+                        continue
+                    }
                     try {
                         writeBatch(connection, batch)
                     } finally {
@@ -133,6 +145,24 @@ class SqlitePacketForensicsStore(
         }.onFailure { error ->
             markUnavailable("SQLite 写入失败，数据包取证已关闭：${error.javaClass.simpleName}")
             drainPending()
+        }
+    }
+
+    /**
+     * 写空闲窗口做被动 checkpoint：低峰期把 WAL 帧回放进主库，避免高峰写入
+     * 与 checkpoint 挤在同一时段。PASSIVE 模式不阻塞读写、失败即跳过，
+     * 只负责"能推多少推多少"，真正的截断交给清理后的 [compact]。
+     */
+    private fun checkpointWhenIdle(connection: Connection) {
+        val now = nowMs()
+        if (now - lastIdleCheckpointMs < IDLE_CHECKPOINT_INTERVAL_MILLIS) {
+            return
+        }
+        lastIdleCheckpointMs = now
+        runCatching {
+            connection.createStatement().use { statement ->
+                statement.execute(QUERY_CHECKPOINT_PASSIVE)
+            }
         }
     }
 
@@ -165,7 +195,15 @@ class SqlitePacketForensicsStore(
         pruneIfDue(connection)
     }
 
-    /** 过期清理每分钟至多一次；容量上限每批检查，溢出即从最早证据开始删除。 */
+    /**
+     * 过期清理每分钟至多一次；容量上限每批检查，溢出即从最早证据开始删除。
+     *
+     * 机械盘友好约束：删除循环内**不**做全库 VACUUM。删除产生的空闲页交给
+     * `auto_vacuum=INCREMENTAL` 登记的 freelist，循环结束后统一做一次
+     * `incremental_vacuum` 分批回收 + `wal_checkpoint(TRUNCATE)` 收敛 WAL。
+     * 全量 VACUUM 会把整库拷贝进数 GB 临时文件再写回，在机械盘上是双倍写放大，
+     * 故从热路径彻底移除，仅保留低频启动压缩（见 [compactAtStartup]）。
+     */
     private fun pruneIfDue(connection: Connection) {
         val now = nowMs()
         var deleted = 0
@@ -175,19 +213,52 @@ class SqlitePacketForensicsStore(
         }
         while (databaseBytes() > maxDatabaseBytes.coerceAtLeast(0) && deleteOldest(connection) > 0) {
             deleted += PRUNE_BATCH_SIZE
-            compact(connection)
         }
         if (deleted > 0) {
             compact(connection)
         }
     }
 
-    /** 使用时间与自增标识的复合顺序删除，确保并列时间戳也严格最早优先。 */
-    private fun deleteExpired(connection: Connection, cutoffMs: Long): Int =
-        connection.prepareStatement(DELETE_EXPIRED_SQL).use { statement ->
-            statement.setLong(1, cutoffMs)
-            statement.executeUpdate()
+    /**
+     * 使用时间与自增标识的复合顺序删除，确保并列时间戳也严格最早优先。
+     * 分批删除，单批不超过 [PRUNE_BATCH_SIZE]×[PRUNE_EXPIRED_BATCHES] 行，
+     * 避免 60 天数据单语句删除形成巨型事务把 WAL 一次性撑爆。
+     */
+    private fun deleteExpired(connection: Connection, cutoffMs: Long): Int {
+        var total = 0
+        repeat(PRUNE_EXPIRED_BATCHES) {
+            val batchDeleted = connection.prepareStatement(DELETE_EXPIRED_SQL).use { statement ->
+                statement.setLong(1, cutoffMs)
+                statement.setInt(2, PRUNE_BATCH_SIZE)
+                statement.executeUpdate()
+            }
+            total += batchDeleted
+            if (batchDeleted < PRUNE_BATCH_SIZE) {
+                return total
+            }
         }
+        return total
+    }
+
+    /**
+     * 启动迁移专用的彻底过期清理：分批循环直至删完（不带运行期的批数封顶）。
+     * 仅用于 [compactAtStartup] 的先删后压——它是启动一次性路径，不在运行期热路径；
+     * 分批仍是小事务，区别只在不提前收手。返回删除总行数。
+     */
+    private fun deleteExpiredFully(connection: Connection, cutoffMs: Long): Int {
+        var total = 0
+        while (true) {
+            val batchDeleted = connection.prepareStatement(DELETE_EXPIRED_SQL).use { statement ->
+                statement.setLong(1, cutoffMs)
+                statement.setInt(2, PRUNE_BATCH_SIZE)
+                statement.executeUpdate()
+            }
+            total += batchDeleted
+            if (batchDeleted < PRUNE_BATCH_SIZE) {
+                return total
+            }
+        }
+    }
 
     /** 删除一个小批次，避免容量回收时生成过大的单次 SQLite 事务。 */
     private fun deleteOldest(connection: Connection): Int {
@@ -210,17 +281,103 @@ class SqlitePacketForensicsStore(
             }
         }
 
-    /** 容量已溢出时才压缩，物理文件上限才能在删除后实际回落。 */
+    /**
+     * 删除后以增量方式回收空闲页并收敛 WAL，**不做全库 VACUUM**。
+     *
+     * `auto_vacuum=INCREMENTAL` 已在建库时开启（[createSchema]），被删除的页进入
+     * freelist；`PRAGMA incremental_vacuum(N)` 每次至多把 N 个空闲页从文件尾部截掉，
+     * 单步代价有界、不会像 VACUUM 那样整库拷贝进 etilqs 临时文件。随后
+     * `wal_checkpoint(TRUNCATE)` 把已回放的 WAL 帧归零，避免 WAL 长期钉在上限。
+     */
     private fun compact(connection: Connection) {
         runCatching {
             connection.createStatement().use { statement ->
-                statement.execute(QUERY_VACUUM)
+                statement.execute(QUERY_INCREMENTAL_VACUUM)
                 statement.execute(QUERY_CHECKPOINT)
             }
         }.onFailure { error ->
             onWarning("SQLite 取证库压缩失败，将在下次清理重试：${error.javaClass.simpleName}")
         }
     }
+
+    /**
+     * 启动期一次性整理，只在启动这个低密度窗口执行，运行期热路径不再做全库 VACUUM。
+     *
+     * 两件事合一：
+     * 1. **auto_vacuum 迁移**：`PRAGMA auto_vacuum` 的模式在库创建时固化，事后修改
+     *    必须借助一次 VACUUM 才会重建页结构生效。生产存量库实测为 NONE(0)——
+     *    早期版本在建表后才设置该 pragma，从未真正生效。若检测到非 INCREMENTAL(2)，
+     *    先置 INCREMENTAL 再 VACUUM 完成迁移，此后删除的页才会进 freelist、
+     *    `incremental_vacuum` 才有页可收。
+     * 2. **超限压缩**：库物理体积已超上限时顺带 VACUUM 把水位拉回。
+     *
+     * VACUUM 整库重写的代价只付这一次（每库仅迁移/超限各一回），此后运行期
+     * 一律走 [compact] 的增量回收。
+     */
+    private fun compactAtStartup(connection: Connection) {
+        val autoVacuumMode = readAutoVacuumMode(connection)
+        val needsMigration = autoVacuumMode != AUTO_VACUUM_INCREMENTAL
+        val oversized = databaseBytes() > maxDatabaseBytes.coerceAtLeast(0)
+        if (!needsMigration && !oversized) {
+            return
+        }
+        // VACUUM 与 journal 切换都要求无其他连接持锁；查询连接用完即关，
+        // 竞争窗口很短，busy_timeout 之外的瞬时冲突用有限退避重试吸收。
+        repeat(STARTUP_COMPACT_MAX_ATTEMPTS) { attempt ->
+            val succeeded = runCatching {
+                connection.createStatement().use { statement ->
+                    if (needsMigration) {
+                        // auto_vacuum 在 WAL 下修改静默无效，必须先切回 rollback 模式，
+                        // 经 VACUUM 重建页结构后生效，最后切回 WAL。
+                        statement.execute(QUERY_JOURNAL_DELETE)
+                        statement.execute(QUERY_AUTO_VACUUM)
+                    }
+                    // 先删后压：VACUUM 是整库重写，体积由存活数据决定。超限大库里
+                    // 大量是已过期/超量的死数据，先分批删再压能把重写体积从数 GB
+                    // 压到存活水位——真机实测直接 VACUUM 4.3GB 库要 rewrite 8.5GB、
+                    // 约 10 分钟；先删后压通常只需重写几百 MB。删除走分批小事务，
+                    // 避免单语句巨型事务本身又成为写放大源。
+                    val cutoffMs = nowMs() - retentionDays.coerceAtLeast(0) * DAY_MILLIS
+                    deleteExpiredFully(connection, cutoffMs)
+                    while (databaseBytes() > maxDatabaseBytes.coerceAtLeast(0) && deleteOldest(connection) > 0) {
+                        // 容量循环只删不压，退出后统一一次 VACUUM。
+                    }
+                    statement.execute(QUERY_VACUUM)
+                    if (needsMigration) {
+                        statement.execute(QUERY_WAL)
+                    }
+                    statement.execute(QUERY_CHECKPOINT)
+                }
+            }.isSuccess
+            if (succeeded) {
+                if (needsMigration) {
+                    onWarning("SQLite 取证库已迁移为 incremental auto-vacuum，后续删除页将增量回收")
+                }
+                return
+            }
+            // 失败（多为锁冲突）时先尽力切回 WAL，退避后重试；重试耗尽才放弃本轮迁移。
+            if (needsMigration) {
+                runCatching {
+                    connection.createStatement().use { statement -> statement.execute(QUERY_WAL) }
+                }
+            }
+            if (attempt + 1 < STARTUP_COMPACT_MAX_ATTEMPTS) {
+                runCatching { Thread.sleep(STARTUP_COMPACT_RETRY_BACKOFF_MILLIS) }
+            }
+        }
+        onWarning("SQLite 取证库启动整理多次重试仍失败，留待下次启动再试（不影响运行期增量回收）")
+    }
+
+    /** 读取当前库的 auto_vacuum 模式（0=NONE 1=FULL 2=INCREMENTAL），查询失败按 NONE 处理。 */
+    private fun readAutoVacuumMode(connection: Connection): Int =
+        runCatching {
+            connection.createStatement().use { statement ->
+                statement.executeQuery(QUERY_AUTO_VACUUM_MODE).use { result ->
+                    result.next()
+                    result.getInt(1)
+                }
+            }
+        }.getOrDefault(AUTO_VACUUM_NONE)
 
     /** 构造动态过滤 SQL，同时始终使用预编译参数，避免查询条件形成注入面。 */
     private fun query(connection: Connection, query: NetworkPacketQuery): NetworkPacketPage {
@@ -286,10 +443,26 @@ class SqlitePacketForensicsStore(
             statement.execute(QUERY_WAL)
             statement.execute(QUERY_BUSY_TIMEOUT)
             statement.execute(QUERY_SYNCHRONOUS)
+            statement.execute(QUERY_WAL_AUTOCHECKPOINT)
         }
     }
 
-    /** 新库创建 Schema 与索引；旧库重复执行保持幂等。 */
+    /** schema 初始化专用连接：不带 WAL，避免 auto_vacuum 在 WAL 下静默失效（见 [createSchema]）。 */
+    private fun openSchemaConnection(): Connection = DriverManager.getConnection(databaseUrl()).also { connection ->
+        connection.createStatement().use { statement ->
+            statement.execute(QUERY_BUSY_TIMEOUT)
+        }
+    }
+
+    /**
+     * 新库创建 Schema 与索引；旧库重复执行保持幂等。
+     *
+     * `PRAGMA auto_vacuum` 在 WAL 模式下修改**静默无效**（SQLite 文档行为，实证：
+     * WAL 下设置后读回仍为 0），只能在 rollback 模式（delete）或经 VACUUM 重建生效。
+     * 因此本方法特意用 [openSchemaConnection]（rollback）：新建空库先置 INCREMENTAL 再
+     * 建表，此后连接切回 WAL 时该设置随库保留。存量已是 WAL 的旧库这里设为 no-op，
+     * 由 [compactAtStartup] 走「切出 WAL → 设置 → VACUUM → 切回」迁移。
+     */
     private fun createSchema(connection: Connection) {
         connection.createStatement().use { statement ->
             statement.execute(QUERY_AUTO_VACUUM)
@@ -373,6 +546,10 @@ class SqlitePacketForensicsStore(
         private const val WRITER_POLL_MILLIS = 100L
         private const val PRUNE_INTERVAL_MILLIS = 60_000L
         private const val PRUNE_BATCH_SIZE = 1_000
+        private const val PRUNE_EXPIRED_BATCHES = 20
+        private const val IDLE_CHECKPOINT_INTERVAL_MILLIS = 5_000L
+        private const val STARTUP_COMPACT_MAX_ATTEMPTS = 5
+        private const val STARTUP_COMPACT_RETRY_BACKOFF_MILLIS = 2_000L
         private const val DAY_MILLIS = 24L * 60L * 60L * 1_000L
         private const val MIN_PAGE_SIZE = 1
         private const val MAX_PAGE_SIZE = 100
@@ -380,10 +557,21 @@ class SqlitePacketForensicsStore(
         private const val SHM_SUFFIX = "-shm"
 
         private const val QUERY_WAL = "PRAGMA journal_mode=WAL"
+        private const val QUERY_JOURNAL_DELETE = "PRAGMA journal_mode=DELETE"
         private const val QUERY_BUSY_TIMEOUT = "PRAGMA busy_timeout=5000"
         private const val QUERY_SYNCHRONOUS = "PRAGMA synchronous=NORMAL"
+        // WAL 自动 checkpoint 帧数阈值调小（默认 1000 页≈4MB），让回收节奏跟上逐包写入，
+        // 避免帧在 WAL 里累积到读者众多、checkpoint 推不动的地步。
+        private const val QUERY_WAL_AUTOCHECKPOINT = "PRAGMA wal_autocheckpoint=256"
         private const val QUERY_AUTO_VACUUM = "PRAGMA auto_vacuum=INCREMENTAL"
+        private const val QUERY_AUTO_VACUUM_MODE = "PRAGMA auto_vacuum"
+        private const val AUTO_VACUUM_NONE = 0
+        private const val AUTO_VACUUM_INCREMENTAL = 2
         private const val QUERY_CHECKPOINT = "PRAGMA wal_checkpoint(TRUNCATE)"
+        private const val QUERY_CHECKPOINT_PASSIVE = "PRAGMA wal_checkpoint(PASSIVE)"
+        // 每次至多回收 256 个空闲页（≈1MB @4KiB 页），单步代价有界，
+        // 在机械盘上以多次小步代替一次性整库重写。
+        private const val QUERY_INCREMENTAL_VACUUM = "PRAGMA incremental_vacuum(256)"
         private const val QUERY_VACUUM = "VACUUM"
         private const val QUERY_RECORD_COUNT = "SELECT COUNT(*) FROM network_packet_records"
         private const val CREATE_RECORDS_TABLE = """
@@ -417,7 +605,13 @@ class SqlitePacketForensicsStore(
                 original_length, payload_sha256, payload, payload_captured, payload_truncated
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
-        private const val DELETE_EXPIRED_SQL = "DELETE FROM network_packet_records WHERE captured_at_ms < ?"
+        // DELETE 不支持直接 LIMIT，借助 rowid 子查询分批：单批事务行数有界，
+        // 避免 60 天过期数据一次性进 WAL 形成巨型事务。
+        private const val DELETE_EXPIRED_SQL = """
+            DELETE FROM network_packet_records WHERE rowid IN (
+                SELECT rowid FROM network_packet_records WHERE captured_at_ms < ? LIMIT ?
+            )
+        """
         private const val DELETE_OLDEST_SQL = """
             DELETE FROM network_packet_records WHERE id IN (
                 SELECT id FROM network_packet_records ORDER BY captured_at_ms ASC, id ASC LIMIT ?

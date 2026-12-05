@@ -26,15 +26,48 @@ class PacketForensicsService {
     @PostEnable
     fun start() {
         if (!ProbeConfig.networkForensicsEnabled()) {
-            store = UnavailablePacketForensicsStore("数据包取证已由配置关闭")
-            ProbeLogger.info("数据包取证未开启(network-forensics.enabled=false)，已跳过")
+            store = UnavailablePacketForensicsStore(CONFIG_DISABLED_REASON)
+            ProbeLogger.info("数据包取证未开启(network-forensics.enabled=false)，可用 /probe forensics on 临时开启")
             return
         }
+        openStore()
+    }
+
+    /**
+     * 运行期临时开启取证（`/probe forensics on`）。
+     *
+     * 默认配置下取证是关闭的——逐包明细属于**事故现场临时取证**用途，长期常开会持续
+     * 消耗磁盘与 IO。运维排查时临时开启、抓够样本后 [disable] 关掉即可。
+     *
+     * 幂等：已开启或驱动不可用时重复调用不会重复建库（后者会如实回报不可用原因）。
+     */
+    fun enable(): NetworkForensicsStatus {
+        if (store.isActive()) {
+            return store.status()
+        }
+        openStore()
+        return store.status()
+    }
+
+    /** 运行期关闭取证（`/probe forensics off`）：排空队列并释放 SQLite 句柄，可再次 [enable]。 */
+    fun disable() {
+        val current = store
+        current.close()
+        store = UnavailablePacketForensicsStore(MANUAL_DISABLED_REASON)
+        ProbeLogger.info("数据包取证已关闭，可用 /probe forensics on 重新开启")
+    }
+
+    /** 取证是否处于活动状态（写线程已起且库可用）。 */
+    fun isActive(): Boolean = store.isActive()
+
+    /** 建库并启动写线程；驱动或原生库失败时降级为不可用状态（不影响插件本体）。 */
+    private fun openStore() {
         store = SqlitePacketForensicsStore(
             databasePath = databasePath(),
             retentionDays = ProbeConfig.networkForensicsRetentionDays(),
             maxDatabaseBytes = ProbeConfig.networkForensicsMaxTotalBytes(),
         )
+        ProbeLogger.info("数据包取证已开启，数据库 ${databasePath().fileName}")
     }
 
     /** 平台 Netty 适配器后续调用此入口；当前核心只负责非阻塞入队语义。 */
@@ -63,6 +96,8 @@ class PacketForensicsService {
         private const val DATA_DIRECTORY = "data"
         private const val DATABASE_FILE = "serverprobe-store.sqlite"
         private const val LEGACY_DATABASE_FILE = "network-forensics.sqlite"
+        private const val CONFIG_DISABLED_REASON = "数据包取证已由配置关闭（可用 /probe forensics on 临时开启）"
+        private const val MANUAL_DISABLED_REASON = "数据包取证已手动关闭（可用 /probe forensics on 重新开启）"
     }
 }
 
@@ -78,6 +113,9 @@ private class UnavailablePacketForensicsStore(private val reason: String) : Pack
         .droppedRecords(0)
         .unavailableReason(reason)
         .build()
+
+    /** 空存储永远不活动，故可安全重复 enable。 */
+    override fun isActive(): Boolean = false
 
     override fun close() = Unit
 }

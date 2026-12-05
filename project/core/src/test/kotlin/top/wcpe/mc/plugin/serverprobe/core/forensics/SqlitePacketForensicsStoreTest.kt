@@ -122,6 +122,68 @@ class SqlitePacketForensicsStoreTest {
         }
     }
 
+    /** 新建库必须在建表前生效 incremental auto-vacuum，删除页才进 freelist 供增量回收。 */
+    @Test
+    fun `新建库启用incremental自动页回收`(@TempDir directory: Path) {
+        val db = directory.resolve("packets.db")
+        SqlitePacketForensicsStore(db).use {
+            assertEquals(2, queryPragma(db, "auto_vacuum"), "auto_vacuum 应为 INCREMENTAL(2)")
+        }
+    }
+
+    /** 存量 NONE(0) 模式旧库在启动整理后必须迁移为 INCREMENTAL(2)，否则增量回收永远无页可收。 */
+    @Test
+    fun `存量库启动时迁移为incremental模式`(@TempDir directory: Path) {
+        val db = directory.resolve("packets.db")
+        // 先以 NONE 模式建一个带数据的旧库（模拟生产存量：auto_vacuum 从未生效）
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${db.toAbsolutePath()}").use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute("CREATE TABLE seed(value TEXT)")
+                statement.execute("INSERT INTO seed VALUES ('x')")
+            }
+        }
+        SqlitePacketForensicsStore(db).use {
+            // 启动整理（迁移）在写线程异步执行、不阻塞启用——轮询等待其落地，而非假定同步完成。
+            // 轮询间隔放宽到 1s：过密的只读连接会与 VACUUM 争锁、反而拖慢迁移本身。
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
+            var mode = queryPragma(db, "auto_vacuum")
+            while (mode != 2 && System.nanoTime() < deadline) {
+                Thread.sleep(1_000)
+                mode = queryPragma(db, "auto_vacuum")
+            }
+            assertEquals(2, mode, "启动整理应把旧库迁移为 INCREMENTAL(2)")
+        }
+    }
+
+    /** 运行期开关：新建的库处于活动状态，close 后不再活动，用于支撑 /probe forensics on|off 判重。 */
+    @Test
+    fun `活动状态随开启与关闭切换`(@TempDir directory: Path) {
+        val store = SqlitePacketForensicsStore(directory.resolve("packets.db"))
+        assertTrue(store.isActive(), "新建库应是活动状态")
+        store.close()
+        assertFalse(store.isActive(), "关闭后不应再是活动状态")
+    }
+
+    /** 关闭后不得再入队，避免 /probe forensics off 之后仍把记录送进已释放的库。 */
+    @Test
+    fun `关闭后拒绝入队`(@TempDir directory: Path) {
+        val store = SqlitePacketForensicsStore(directory.resolve("packets.db"))
+        assertTrue(store.enqueue(observation(1_000)))
+        store.close()
+        assertFalse(store.enqueue(observation(2_000)), "关闭后入队必须失败")
+    }
+
+    /** 用独立只读连接直接读取库的 pragma 值。 */
+    private fun queryPragma(db: Path, pragma: String): Int =
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${db.toAbsolutePath()}").use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery("PRAGMA $pragma").use { result ->
+                    result.next()
+                    result.getInt(1)
+                }
+            }
+        }
+
     private fun observation(capturedAtMs: Long, payloadSize: Int = 3): PacketForensicsObservation {
         val bytes = ByteArray(payloadSize) { 'a'.code.toByte() }
         val captured = PacketCapturePolicy(setOf("LoginPayload"), emptySet(), payloadSize)

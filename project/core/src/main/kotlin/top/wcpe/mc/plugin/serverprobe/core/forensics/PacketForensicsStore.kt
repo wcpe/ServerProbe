@@ -28,4 +28,7 @@ interface PacketForensicsStore : AutoCloseable {
 
     /** 返回当前可用性与队列丢弃数。 */
     fun status(): NetworkForensicsStatus
+
+    /** 存储是否真正处于活动状态（写线程已起、可入队）；用于运行期开关判重。 */
+    fun isActive(): Boolean
 }
