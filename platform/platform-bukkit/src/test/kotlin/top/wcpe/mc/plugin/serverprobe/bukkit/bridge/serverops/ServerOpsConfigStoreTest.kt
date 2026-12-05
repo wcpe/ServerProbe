@@ -53,6 +53,21 @@ class ServerOpsConfigStoreTest {
         assertTrue(backups.size >= 2, "同一秒内的两次写入也必须各自留下备份")
     }
 
+
+    @Test
+    @DisplayName("同一毫秒内的备份文件名仍按创建顺序排序")
+    fun backupNamesRemainOrderedWithinSameMillisecond() {
+        val directory = Files.createTempDirectory("serverops-store").toFile()
+        System.setProperty("user.dir", directory.absolutePath)
+        File(directory, "bukkit.yml").writeText("value: false\n", Charsets.UTF_8)
+
+        val names = (1..6).map {
+            ServerOpsConfigStore.set("bukkit.yml", "value", "true", true)["backup"] as String
+        }
+
+        assertEquals(names.sorted(), names, "备份名必须按创建顺序单调递增，清理才不会误删较新备份")
+    }
+
     @Test
     @DisplayName("POSIX 文件权限在替换写盘后保留")
     fun posixPermissionsSurviveReplacement() {

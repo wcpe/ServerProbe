@@ -66,7 +66,8 @@ internal object ServerOpsExtras {
     fun tickSamples(limit: Int): Map<String, Any?> {
         val raw = ServerOpsReflect.call("getTickTimes") as? LongArray
             ?: throw ServerOpsFailure.invalid("当前服务端不支持 getTickTimes（非 Paper 内核）")
-        val millis = raw.map { it / 1_000_000.0 }
+        val current = ServerOpsReflect.call("getCurrentTick") as? Int
+        val millis = chronologicalTickTimes(raw, current).map { it / 1_000_000.0 }
         if (millis.isEmpty()) {
             return linkedMapOf("available" to false, "samples" to emptyList<Double>())
         }
@@ -75,7 +76,6 @@ internal object ServerOpsExtras {
             val index = ((sorted.size - 1) * p).toInt().coerceIn(0, sorted.size - 1)
             return sorted[index]
         }
-        val current = ServerOpsReflect.call("getCurrentTick") as? Int
         return linkedMapOf(
             "available" to true,
             "sampleCount" to millis.size,
@@ -116,6 +116,16 @@ internal object ServerOpsExtras {
                 },
             )
         }
+    }
+
+    /*
+     * Paper 的 tickTimes5s 是未旋转的环形数组，写入槽位为 currentTick % size。
+     * 该槽位是下一次写入位置，也就是最旧样本；从这里开始读才能恢复时间顺序。
+     */
+    internal fun chronologicalTickTimes(raw: LongArray, currentTick: Int?): LongArray {
+        if (currentTick == null || raw.isEmpty()) return raw
+        val start = Math.floorMod(currentTick, raw.size)
+        return LongArray(raw.size) { index -> raw[(start + index) % raw.size] }
     }
 
     private fun chunkKey(x: Int, z: Int): Long = (x.toLong() shl 32) xor (z.toLong() and 0xFFFFFFFFL)

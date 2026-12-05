@@ -8,6 +8,7 @@ import java.nio.file.attribute.AclFileAttributeView
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * `serverops` 域的配置文件托管：目录登记、读取、写入与备份。
@@ -39,7 +40,10 @@ internal object ServerOpsConfigStore {
     /** 保留的历史备份份数。 */
     private const val BACKUP_KEEP = 5
 
-    private val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
+    private val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
+
+    /** 同一时间戳内的持久比较次序；写入路径串行化，序号只在同毫秒撞名时起决定作用。 */
+    private val backupSequence = AtomicLong()
 
     /** 托管文件的格式。 */
     enum class Format { YAML, PROPERTIES }
@@ -250,7 +254,8 @@ internal object ServerOpsConfigStore {
     /** 落一份带时间戳的备份，并清理旧备份。 */
     private fun backup(file: File): File {
         val unique = UUID.randomUUID().toString().substring(0, 8)
-        val target = File(file.parentFile, file.name + ".bak-" + LocalDateTime.now().format(STAMP) + "-" + unique)
+        val sequence = backupSequence.incrementAndGet().toString().padStart(12, '0')
+        val target = File(file.parentFile, file.name + ".bak-" + LocalDateTime.now().format(STAMP) + "-" + sequence + "-" + unique)
         Files.copy(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         pruneBackups(file)
         return target
