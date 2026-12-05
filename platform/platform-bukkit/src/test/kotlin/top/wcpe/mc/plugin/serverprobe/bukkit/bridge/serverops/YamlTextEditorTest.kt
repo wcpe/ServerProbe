@@ -121,4 +121,34 @@ class YamlTextEditorTest {
         assertThrows(ServerOpsFailure::class.java) { editor.set(listOf("settings", "attribute"), "1") }
         assertEquals(original, editor.render())
     }
+
+    @Test
+    @DisplayName("读取块列表时跳过注释后的后续条目")
+    fun readsListItemsAfterComments() {
+        val editor = YamlTextEditor("aliases:\n- one\n# 分组注释\n- two\nother: true")
+        val entries = editor.entries(100).associate { it.path to it.value }
+        assertEquals("[one, two]", entries["aliases"])
+        assertEquals("true", entries["other"])
+    }
+
+    @Test
+    @DisplayName("删除同缩进列表时注释后的剩余项不会并入前一列表")
+    fun removesListItemsAfterComments() {
+        val text = "first:\n- one\nsecond:\n- two\n# 分组注释\n- three\nother: true"
+        val editor = YamlTextEditor(text)
+        assertTrue(editor.remove(listOf("second")))
+        val entries = YamlTextEditor(editor.render()).entries(100).associate { it.path to it.value }
+        assertEquals("[one]", entries["first"])
+        assertFalse(entries.containsKey("second"))
+        assertEquals("true", entries["other"])
+    }
+
+    @Test
+    @DisplayName("列表父级拒绝追加映射子键")
+    fun rejectsChildUnderBlockListParent() {
+        val original = "profiles:\n- name: default\n  limit: 10\nother: true"
+        val editor = YamlTextEditor(original)
+        assertThrows(ServerOpsFailure::class.java) { editor.set(listOf("profiles", "enabled"), "true") }
+        assertEquals(original, editor.render())
+    }
 }

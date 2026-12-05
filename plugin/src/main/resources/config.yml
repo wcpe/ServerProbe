@@ -197,7 +197,7 @@ metrics-push-interval-ms: 5000
 # 托管状态 config_state 的周期上报间隔；物理下限 5000ms，小于该值按 5000 生效。
 config-state-interval-ms: 30000
 
-# serverops 业务域写动作。默认全部关闭:业务桥只暴露只读诊断,不开放运行时写入。
+# serverops 业务域写动作。默认全部关闭:能力清单会声明支持项,但运行期写操作一律拒绝。
 # 开启 write-enabled 前必须确认控制面本身已做好操作者鉴权与审计;command-execute-enabled
 # 额外放开任意控制台命令,属于高危能力,仍需在 write-enabled=true 的前提下才生效。
 serverops:

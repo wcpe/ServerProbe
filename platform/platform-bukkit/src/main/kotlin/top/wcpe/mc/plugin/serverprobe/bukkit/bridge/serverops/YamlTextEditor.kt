@@ -81,8 +81,8 @@ internal class YamlTextEditor(text: String) {
         lines.removeAt(index)
         while (index < lines.size) {
             val line = lines[index]
-            if (line.isBlank()) {
-                lines.removeAt(index)
+            if (line.isBlank() || line.trimStart().startsWith("#")) {
+                if (continuesDeletedBlock(lines, index, indent)) lines.removeAt(index) else break
                 continue
             }
             val lineIndent = indentOf(line)
@@ -148,6 +148,10 @@ internal class YamlTextEditor(text: String) {
         val line = lines[index]
         val colon = line.indexOf(':')
         if (colon < 0) return
+        val next = nextMeaningful(index + 1)
+        if (next != null && isListItem(lines[next]) && indentOf(lines[next]) >= indentOf(line)) {
+            throw ServerOpsFailure.invalid("${path.joinToString(".")} 是一个列表，不能追加映射子键")
+        }
         val value = stripInlineComment(line.substring(colon + 1))
         when {
             value == "{}" -> lines[index] = line.substring(0, colon + 1) + inlineComment(line.substring(colon + 1))
@@ -250,6 +254,10 @@ internal class YamlTextEditor(text: String) {
         while (cursor < lines.size) {
             val line = lines[cursor]
             if (line.isBlank()) {
+                cursor++
+                continue
+            }
+            if (line.trimStart().startsWith("#")) {
                 cursor++
                 continue
             }
@@ -356,4 +364,18 @@ internal class YamlTextEditor(text: String) {
             else -> "string"
         }
     }
+}
+
+private fun continuesDeletedBlock(lines: List<String>, start: Int, indent: Int): Boolean {
+    var cursor = start
+    while (cursor < lines.size) {
+        val line = lines[cursor]
+        if (line.isBlank() || line.trimStart().startsWith("#")) {
+            cursor++
+            continue
+        }
+        val lineIndent = line.length - line.trimStart(' ').length
+        return lineIndent > indent || (lineIndent == indent && line.trim().startsWith("- "))
+    }
+    return false
 }

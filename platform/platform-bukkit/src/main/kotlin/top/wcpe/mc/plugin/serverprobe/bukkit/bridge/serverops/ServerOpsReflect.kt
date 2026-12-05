@@ -42,6 +42,10 @@ internal object ServerOpsReflect {
         return invoke(method, target, name, args)
     }
 
+    /** 可选诊断读取：目标存在但运行期拒绝该读取时按不可用返回 null；写动作仍走 [callOn] 的明确失败。 */
+    fun optionalOn(target: Any, name: String, vararg args: Any?): Any? =
+        runCatching { callOn(target, name, *args) }.getOrNull()
+
     /** 服务器是否声明了某个方法（只问能力，不调用）。 */
     fun supports(name: String, arity: Int): Boolean = supportsOn(Bukkit.getServer(), name, arity)
 

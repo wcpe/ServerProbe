@@ -157,10 +157,10 @@ internal object ServerOpsIntrospect {
             "keepSpawnInMemory" to runCatching { world.keepSpawnInMemory }.getOrNull(),
             "seaLevel" to runCatching { world.seaLevel }.getOrNull(),
             "hardcore" to runCatching { world.isHardcore }.getOrNull(),
-            "minHeight" to numberOr(ServerOpsReflect.callOn(world, "getMinHeight")),
-            "maxHeight" to numberOr(ServerOpsReflect.callOn(world, "getMaxHeight")),
-            "viewDistance" to (ServerOpsReflect.callOn(world, "getViewDistance") as? Number)?.toInt(),
-            "simulationDistance" to (ServerOpsReflect.callOn(world, "getSimulationDistance") as? Number)?.toInt(),
+            "minHeight" to numberOr(ServerOpsReflect.optionalOn(world, "getMinHeight")),
+            "maxHeight" to numberOr(ServerOpsReflect.optionalOn(world, "getMaxHeight")),
+            "viewDistance" to (ServerOpsReflect.optionalOn(world, "getViewDistance") as? Number)?.toInt(),
+            "simulationDistance" to (ServerOpsReflect.optionalOn(world, "getSimulationDistance") as? Number)?.toInt(),
             "forceLoadedChunks" to runCatching { world.forceLoadedChunks.size }.getOrNull(),
             "pluginChunkTickets" to runCatching { world.pluginChunkTickets.values.sumOf { it.size } }.getOrNull(),
             /*
@@ -168,10 +168,10 @@ internal object ServerOpsIntrospect {
              * 只能反射；非 Paper 内核返回 null 而不是 0——“不是 0 个区块”与“读不到区块数”
              * 是两件事，混成一个会让诊断结论反。
              */
-            "chunkCount" to numberOr(ServerOpsReflect.callOn(world, "getChunkCount")),
-            "entityCount" to numberOr(ServerOpsReflect.callOn(world, "getEntityCount")),
-            "tileEntityCount" to numberOr(ServerOpsReflect.callOn(world, "getTileEntityCount")),
-            "tickableTileEntityCount" to numberOr(ServerOpsReflect.callOn(world, "getTickableTileEntityCount")),
+            "chunkCount" to numberOr(ServerOpsReflect.optionalOn(world, "getChunkCount")),
+            "entityCount" to numberOr(ServerOpsReflect.optionalOn(world, "getEntityCount")),
+            "tileEntityCount" to numberOr(ServerOpsReflect.optionalOn(world, "getTileEntityCount")),
+            "tickableTileEntityCount" to numberOr(ServerOpsReflect.optionalOn(world, "getTickableTileEntityCount")),
             "spawn" to runCatching {
                 linkedMapOf(
                     "x" to world.spawnLocation.x,

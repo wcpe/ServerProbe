@@ -75,6 +75,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
             "source" to "bukkit-api",
             "configScope" to ServerOpsConfigStore.FILES.joinToString(",") { it.id },
             "writeApplies" to "server.properties/spigot.yml/bukkit.yml/paper-*.yml 重启生效；gamerule/world/whitelist/player 立即生效",
+            "writeGate" to "写动作默认关闭；须在本机 config.yml 显式开启 serverops.write-enabled，控制台执行另需 serverops.command-execute-enabled",
         ),
     )
 
@@ -225,15 +226,11 @@ class ServerOpsBusinessProvider : BusinessProvider {
         return ServerOpsMainThread.call("玩家治理") { ServerOpsControl.playerAction(action, player, reason) }
     }
 
-    /** 能力清单：只读动作始终暴露；写动作与控制台执行按本机显式开关逐项暴露。 */
-    private fun actions(): List<ActionSpec> = allActions().filter { action ->
-        when {
-            action.name !in WRITE_ACTIONS -> true
-            !ProbeConfig.serverOpsWriteEnabled() -> false
-            action.name == ACTION_COMMAND_EXECUTE -> ProbeConfig.serverOpsCommandExecuteEnabled()
-            else -> true
-        }
-    }
+    /*
+     * 能力清单必须进程内稳定：桥在注册期缓存 manifest 指纹，运行期开关变化不能让清单漂移。
+     * 写动作是否可执行仍由 dispatch 前的本机开关实时裁决；清单表达「支持什么」，不是「当前允许什么」。
+     */
+    private fun actions(): List<ActionSpec> = allActions()
 
     private fun allActions(): List<ActionSpec> = listOf(
         ActionSpec.read(ACTION_STATUS, "服务器总览：版本、在线、TPS/MSPT、内存、世界、插件"),
