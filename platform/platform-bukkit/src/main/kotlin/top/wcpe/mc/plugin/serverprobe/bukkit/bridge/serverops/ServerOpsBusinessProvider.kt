@@ -266,7 +266,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
         write(ACTION_WORLD_BORDER, "调整世界边界（大小/中心/伤害/警告距离）"),
         destructive(ACTION_PLUGIN_TOGGLE, "启用/禁用服务端插件（不能动探针自己）"),
         ActionSpec.read(ACTION_CHUNK_HEAT, "区块实体密度：每个世界最忙的 N 片区块（用于定位实体堆积）"),
-        ActionSpec.read(ACTION_TICK_SAMPLES, "近期 tick 耗时采样与 p50/p95/p99（Paper getTickTimes）"),
+        ActionSpec.read(ACTION_TICK_SAMPLES, "近期 tick 耗时采样与 p50/p95/p99（Paper getTickTimes；无法还原顺序的构建仅返回统计值）"),
         write(ACTION_WORLD_VIEWDISTANCE, "设置世界视距（2..32，Paper 扩展；立即生效，重连后下发）"),
         ActionSpec.read(ACTION_SCOREBOARD, "计分板全貌：target/criteria/displaySlot/分数前 40 + 队伍成员"),
         ActionSpec.read(ACTION_SCHEDULER_TASKS, "调度器：按插件聚合的待执行任务数（sync/async）+ 任务样本"),
