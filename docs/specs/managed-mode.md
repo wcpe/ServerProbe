@@ -55,6 +55,8 @@ integration:integration-<厂商>         ← 仅当出现厂商特有逻辑时�
                                         （首个对接方当前无需此类模块）
 ```
 
+serverops 写能力键（`serverops.write-enabled` / `serverops.command-execute-enabled`）不属于上述 66 键托管契约：它们只允许实例本机 `config.yml` 显式开启，`serverops` 根段整体按禁止远程路径处理，配置下发与托管缓存都不能静默打开高危写动作。
+
 **评审约定（不是构建门禁）**：`api` 与 `project:core` 模块中不得出现任何控制面厂商标识（大小写不敏感）。厂商名只允许出现在文档与 integration 模块。
 该约束由代码评审保证——**不使用“扫描源码文本”的构建任务/CI 步骤来卡**（理由见 `.claude/rules/static-analysis.md` §4）。
 
