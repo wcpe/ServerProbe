@@ -31,4 +31,7 @@ interface PacketForensicsStore : AutoCloseable {
 
     /** 存储是否真正处于活动状态（写线程已起、可入队）；用于运行期开关判重。 */
     fun isActive(): Boolean
+
+    /** 存储是否仍在启动整理；整理期不得报告取证已就绪，也不接受写入。 */
+    fun isPreparing(): Boolean
 }

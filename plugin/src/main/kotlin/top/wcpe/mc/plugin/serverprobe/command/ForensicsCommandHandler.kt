@@ -26,11 +26,13 @@ internal object ForensicsCommandHandler {
     /** 开启取证；已开启时幂等回执当前状态，驱动不可用时如实回报原因。 */
     fun on(sender: ProxyCommandSender, service: PacketForensicsService) = submitAsync {
         val status = service.enable()
-        if (status.available) {
-            sender.sendLang("command-forensics-on")
-            sender.sendLang("command-forensics-tip")
-        } else {
-            sender.sendLang("command-forensics-on-failed", status.unavailableReason ?: "-")
+        when {
+            status.available -> {
+                sender.sendLang("command-forensics-on")
+                sender.sendLang("command-forensics-tip")
+            }
+            service.isPreparing() -> sender.sendLang("command-forensics-preparing")
+            else -> sender.sendLang("command-forensics-on-failed", status.unavailableReason ?: "-")
         }
     }
 
@@ -43,10 +45,11 @@ internal object ForensicsCommandHandler {
     /** 查看当前取证开关与丢弃计数。 */
     fun status(sender: ProxyCommandSender, service: PacketForensicsService) {
         val status = service.status()
-        sender.sendLang(
-            if (status.available) "command-forensics-status-on" else "command-forensics-status-off",
-            status.droppedRecords,
-            status.unavailableReason ?: "-",
-        )
+        val key = when {
+            status.available -> "command-forensics-status-on"
+            service.isPreparing() -> "command-forensics-status-preparing"
+            else -> "command-forensics-status-off"
+        }
+        sender.sendLang(key, status.droppedRecords, status.unavailableReason ?: "-")
     }
 }

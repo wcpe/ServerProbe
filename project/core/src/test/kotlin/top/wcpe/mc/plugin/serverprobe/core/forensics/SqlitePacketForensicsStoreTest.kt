@@ -4,25 +4,28 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import top.wcpe.mc.plugin.serverprobe.api.forensics.NetworkPacketQuery
 import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
-/** SQLite 取证队列、分页、保留与驱动降级测试。 */
+/** SQLite 取证队列、分页、保留、容量淘汰与启动准备状态测试。 */
 class SqlitePacketForensicsStoreTest {
 
-    /** 单写线程应按批次落库，并按游标返回不重复的降序页面。 */
     @Test
-    fun `异步单写后可按游标分页查询`(@TempDir directory: Path) {
+    @DisplayName("异步单写后可按游标分页查询")
+    fun asyncSingleWriterReturnsCursorPages(@TempDir directory: Path) {
         val warnings = mutableListOf<String>()
         SqlitePacketForensicsStore(
             directory.resolve("packets.db"),
             batchSize = 2,
-            nowMs = { 4_000 },
-            onWarning = warnings::add,
+            hooks = SqlitePacketForensicsStore.Hooks(onWarning = warnings::add, nowMs = { 4_000 }),
         ).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
             store.enqueue(observation(1_000))
             store.enqueue(observation(2_000))
             store.enqueue(observation(3_000))
@@ -46,9 +49,9 @@ class SqlitePacketForensicsStoreTest {
         }
     }
 
-    /** 时间范围缺失、倒置或超过单页上限必须拒绝，避免事故查询扩大为全表扫描。 */
     @Test
-    fun `查询强制时间范围并限制每页最多100条`(@TempDir directory: Path) {
+    @DisplayName("查询强制时间范围并限制每页最多100条")
+    fun queryRejectsInvalidWindows(@TempDir directory: Path) {
         SqlitePacketForensicsStore(directory.resolve("packets.db")).use { store ->
             assertThrows(IllegalArgumentException::class.java) {
                 store.query(NetworkPacketQuery.builder().untilMs(1_000).limit(1).build())
@@ -62,15 +65,16 @@ class SqlitePacketForensicsStoreTest {
         }
     }
 
-    /** 超过保留天数的证据必须先于新记录清理。 */
     @Test
-    fun `超过保留天数时按最早记录清理`(@TempDir directory: Path) {
+    @DisplayName("超过保留天数时按最早记录清理")
+    fun expiredRecordsArePrunedFirst(@TempDir directory: Path) {
         val now = 10_000_000_000L
         SqlitePacketForensicsStore(
             databasePath = directory.resolve("packets.db"),
             retentionDays = 60,
-            nowMs = { now },
+            hooks = SqlitePacketForensicsStore.Hooks(nowMs = { now }),
         ).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
             store.enqueue(observation(now - 61L * DAY_MILLIS))
             store.enqueue(observation(now))
             assertTrue(store.awaitIdle(), store.status().unavailableReason)
@@ -80,19 +84,18 @@ class SqlitePacketForensicsStoreTest {
         }
     }
 
-    /** 数据库物理文件超过上限时必须持续删除最早记录，保留最新证据。 */
     @Test
-    fun `数据库超过体积上限时删除最早记录`(@TempDir directory: Path) {
+    @DisplayName("运行期刚超限时只淘汰必要旧记录并保留大多数记录")
+    fun slightlyOversizedRuntimePruneKeepsMostRecords(@TempDir directory: Path) {
+        val maxBytes = 384L * 1_024L
         SqlitePacketForensicsStore(
             databasePath = directory.resolve("packets.db"),
-            maxDatabaseBytes = 512L * 1_024L,
-            batchSize = 1,
-            nowMs = { 10 },
+            maxDatabaseBytes = maxBytes,
+            batchSize = 10,
+            hooks = SqlitePacketForensicsStore.Hooks(nowMs = { 10 }),
         ).use { store ->
-            repeat(10) { index -> store.enqueue(observation(index.toLong(), payloadSize = 64 * 1_024)) }
-            // 本用例 batchSize=1,10 条记录逐批提交且溢出批会连续执行 VACUUM + WAL checkpoint(TRUNCATE);
-            // 慢 runner(Windows CI,首次触盘 + 杀毒扫描)上实测可能超出 awaitIdle 默认 5 秒预算,
-            // 该默认值面向运行期,测试不适用——显式给足预算,并让失败信息可诊断(issue #39)。
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
+            repeat(10) { index -> store.enqueue(observation(index.toLong(), payloadSize = 48 * 1_024)) }
             val drained = store.awaitIdle(timeoutMillis = 60_000)
             val status = store.status()
             assertTrue(
@@ -101,20 +104,90 @@ class SqlitePacketForensicsStoreTest {
             )
 
             val page = store.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(10).limit(100).build())
-            assertTrue(page.records.isNotEmpty())
+            assertTrue(page.records.size >= 4, "刚超限不应删到只剩一两条，实际=${page.records.size}")
             assertEquals(9L, page.records.first().capturedAtMs)
-            assertTrue(store.databaseBytes() <= 512L * 1_024L, "实际大小=${store.databaseBytes()}")
+            val liveBytes = liveDatabaseBytes(directory.resolve("packets.db"))
+            assertTrue(liveBytes <= maxBytes, "有效数据水位=$liveBytes 物理大小=${store.databaseBytes()}")
         }
     }
 
-    /** 驱动不可用时不得阻断进程，取证状态必须明确降级且记录不可入队。 */
     @Test
-    fun `驱动缺失时明确降级`(@TempDir directory: Path) {
+    @DisplayName("启动整理刚超限时保留大多数既有记录")
+    fun slightlyOversizedStartupCompactKeepsMostRecords(@TempDir directory: Path) {
+        val db = directory.resolve("packets.db")
+        val seededBytes: Long
+        SqlitePacketForensicsStore(
+            databasePath = db,
+            maxDatabaseBytes = 64L * 1_024L * 1_024L,
+            batchSize = 10,
+            hooks = SqlitePacketForensicsStore.Hooks(nowMs = { 10 }),
+        ).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
+            repeat(10) { index -> store.enqueue(observation(index.toLong(), payloadSize = 48 * 1_024)) }
+            assertTrue(store.awaitIdle(timeoutMillis = 60_000), store.status().unavailableReason)
+            seededBytes = liveDatabaseBytes(db)
+            assertTrue(seededBytes > 384L * 1_024L, "种子库过小，无法构成超限场景：$seededBytes")
+        }
+
+        SqlitePacketForensicsStore(
+            databasePath = db,
+            maxDatabaseBytes = seededBytes - 1_024L,
+            batchSize = 10,
+            hooks = SqlitePacketForensicsStore.Hooks(nowMs = { 10 }),
+        ).use { store ->
+            assertTrue(store.awaitReady(timeoutMillis = 60_000), store.status().unavailableReason)
+            val page = store.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(10).limit(100).build())
+            assertTrue(page.records.size >= 8, "启动整理刚超限不应删到只剩一两条，实际=${page.records.size}")
+            assertEquals(9L, page.records.first().capturedAtMs)
+        }
+    }
+
+    @Test
+    @DisplayName("启动整理期间不报告就绪也不接收写入")
+    fun startupPreparingDoesNotReportReadyOrAcceptWrites(@TempDir directory: Path) {
+        val compactEntered = CountDownLatch(1)
+        val releaseCompact = CountDownLatch(1)
+        val store = SqlitePacketForensicsStore(
+            databasePath = directory.resolve("packets.db"),
+            hooks = SqlitePacketForensicsStore.Hooks(
+                startupCompactor = {
+                    compactEntered.countDown()
+                    if (!releaseCompact.await(5, TimeUnit.SECONDS)) {
+                        error("测试未及时释放启动整理")
+                    }
+                },
+            ),
+        )
+        try {
+            val now = System.currentTimeMillis()
+            assertTrue(compactEntered.await(5, TimeUnit.SECONDS), "启动整理未开始")
+            assertTrue(store.isPreparing())
+            assertFalse(store.status().available)
+            repeat(100) { assertFalse(store.enqueue(observation(now - 1)), "整理期不得假装接收写入") }
+            assertEquals(0L, store.status().droppedRecords, "整理期拒绝写入不应计入队列溢出丢弃")
+
+            releaseCompact.countDown()
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
+            assertTrue(store.enqueue(observation(now)))
+            assertTrue(store.awaitIdle(), store.status().unavailableReason)
+            val page = store.query(NetworkPacketQuery.builder().sinceMs(now - 10).untilMs(now + 10).limit(100).build())
+            assertEquals(listOf(now), page.records.map { it.capturedAtMs })
+        } finally {
+            releaseCompact.countDown()
+            store.close()
+        }
+    }
+
+    @Test
+    @DisplayName("驱动缺失时明确降级")
+    fun missingDriverDegradesClearly(@TempDir directory: Path) {
         val warnings = mutableListOf<String>()
         SqlitePacketForensicsStore(
             databasePath = directory.resolve("packets.db"),
-            driverLoader = { throw ClassNotFoundException("org.sqlite.JDBC") },
-            onWarning = warnings::add,
+            hooks = SqlitePacketForensicsStore.Hooks(
+                driverLoader = { throw ClassNotFoundException("org.sqlite.JDBC") },
+                onWarning = warnings::add,
+            ),
         ).use { store ->
             assertFalse(store.status().available)
             assertFalse(store.enqueue(observation(1_000)))
@@ -122,65 +195,72 @@ class SqlitePacketForensicsStoreTest {
         }
     }
 
-    /** 新建库必须在建表前生效 incremental auto-vacuum，删除页才进 freelist 供增量回收。 */
     @Test
-    fun `新建库启用incremental自动页回收`(@TempDir directory: Path) {
+    @DisplayName("新建库启用incremental自动页回收")
+    fun newDatabaseUsesIncrementalAutoVacuum(@TempDir directory: Path) {
         val db = directory.resolve("packets.db")
-        SqlitePacketForensicsStore(db).use {
+        SqlitePacketForensicsStore(db).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
             assertEquals(2, queryPragma(db, "auto_vacuum"), "auto_vacuum 应为 INCREMENTAL(2)")
         }
     }
 
-    /** 存量 NONE(0) 模式旧库在启动整理后必须迁移为 INCREMENTAL(2)，否则增量回收永远无页可收。 */
     @Test
-    fun `存量库启动时迁移为incremental模式`(@TempDir directory: Path) {
+    @DisplayName("存量库启动时迁移为incremental模式")
+    fun existingDatabaseMigratesToIncrementalMode(@TempDir directory: Path) {
         val db = directory.resolve("packets.db")
-        // 先以 NONE 模式建一个带数据的旧库（模拟生产存量：auto_vacuum 从未生效）
         java.sql.DriverManager.getConnection("jdbc:sqlite:${db.toAbsolutePath()}").use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute("CREATE TABLE seed(value TEXT)")
                 statement.execute("INSERT INTO seed VALUES ('x')")
             }
         }
-        SqlitePacketForensicsStore(db).use {
-            // 启动整理（迁移）在写线程异步执行、不阻塞启用——轮询等待其落地，而非假定同步完成。
-            // 轮询间隔放宽到 1s：过密的只读连接会与 VACUUM 争锁、反而拖慢迁移本身。
-            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
-            var mode = queryPragma(db, "auto_vacuum")
-            while (mode != 2 && System.nanoTime() < deadline) {
-                Thread.sleep(1_000)
-                mode = queryPragma(db, "auto_vacuum")
-            }
-            assertEquals(2, mode, "启动整理应把旧库迁移为 INCREMENTAL(2)")
+        SqlitePacketForensicsStore(db).use { store ->
+            assertTrue(store.awaitReady(timeoutMillis = 30_000), store.status().unavailableReason)
+            assertEquals(2, queryPragma(db, "auto_vacuum"), "启动整理应把旧库迁移为 INCREMENTAL(2)")
         }
     }
 
-    /** 运行期开关：新建的库处于活动状态，close 后不再活动，用于支撑 /probe forensics on|off 判重。 */
     @Test
-    fun `活动状态随开启与关闭切换`(@TempDir directory: Path) {
+    @DisplayName("活动状态随开启与关闭切换")
+    fun activeStateChangesAcrossReadyAndClose(@TempDir directory: Path) {
         val store = SqlitePacketForensicsStore(directory.resolve("packets.db"))
-        assertTrue(store.isActive(), "新建库应是活动状态")
+        assertTrue(store.awaitReady(), store.status().unavailableReason)
+        assertTrue(store.isActive(), "整理完成后的库应是活动状态")
         store.close()
         assertFalse(store.isActive(), "关闭后不应再是活动状态")
     }
 
-    /** 关闭后不得再入队，避免 /probe forensics off 之后仍把记录送进已释放的库。 */
     @Test
-    fun `关闭后拒绝入队`(@TempDir directory: Path) {
+    @DisplayName("关闭后拒绝入队")
+    fun closedStoreRejectsEnqueue(@TempDir directory: Path) {
         val store = SqlitePacketForensicsStore(directory.resolve("packets.db"))
+        assertTrue(store.awaitReady(), store.status().unavailableReason)
         assertTrue(store.enqueue(observation(1_000)))
         store.close()
         assertFalse(store.enqueue(observation(2_000)), "关闭后入队必须失败")
     }
 
+    /** 用独立连接读取主库有效页水位（已用页 × 页大小）。 */
+    private fun liveDatabaseBytes(db: Path): Long =
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${db.toAbsolutePath()}").use { connection ->
+            val pageSize = queryPragma(connection, "page_size").toLong()
+            val pageCount = queryPragma(connection, "page_count").toLong()
+            val freelistCount = queryPragma(connection, "freelist_count").toLong()
+            (pageCount - freelistCount).coerceAtLeast(0) * pageSize
+        }
+
     /** 用独立只读连接直接读取库的 pragma 值。 */
     private fun queryPragma(db: Path, pragma: String): Int =
         java.sql.DriverManager.getConnection("jdbc:sqlite:${db.toAbsolutePath()}").use { connection ->
-            connection.createStatement().use { statement ->
-                statement.executeQuery("PRAGMA $pragma").use { result ->
-                    result.next()
-                    result.getInt(1)
-                }
+            queryPragma(connection, pragma)
+        }
+
+    private fun queryPragma(connection: java.sql.Connection, pragma: String): Int =
+        connection.createStatement().use { statement ->
+            statement.executeQuery("PRAGMA $pragma").use { result ->
+                result.next()
+                result.getInt(1)
             }
         }
 

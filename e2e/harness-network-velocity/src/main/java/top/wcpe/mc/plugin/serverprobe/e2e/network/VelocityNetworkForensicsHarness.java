@@ -22,9 +22,12 @@ public final class VelocityNetworkForensicsHarness {
     @Subscribe
     public void onProxyInitialize(ProxyInitializeEvent event) {
         server.getScheduler().buildTask(this, () ->
-            NetworkForensicsE2eSupport.verifyIfRequested(
+            NetworkForensicsE2eSupport.verifyRuntimeToggleIfRequested(
                 "network-forensics-velocity", "velocity.", 9954, 9955, 75,
-                "velocity.PluginMessagePacket", "serverprobe:test"
+                "velocity.PluginMessagePacket", "serverprobe:test",
+                () -> server.getCommandManager()
+                    .executeAsync(server.getConsoleCommandSource(), "probe forensics on")
+                    .join()
             ))
             .delay(5L, TimeUnit.SECONDS)
             .schedule();

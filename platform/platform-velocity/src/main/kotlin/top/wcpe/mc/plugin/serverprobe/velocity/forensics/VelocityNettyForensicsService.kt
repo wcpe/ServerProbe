@@ -38,7 +38,6 @@ class VelocityNettyForensicsService : PacketTrafficSource, VelocityNettyForensic
     /** 服务启动时补接已经完成登录的 Velocity 玩家。 */
     @PostEnable
     fun start() {
-        if (!ProbeConfig.networkForensicsEnabled()) return
         if (Platform.CURRENT != Platform.VELOCITY) return
         channels = ReflectiveNettyForensicsRegistry(
             platformId = PLATFORM_ID,
@@ -51,7 +50,7 @@ class VelocityNettyForensicsService : PacketTrafficSource, VelocityNettyForensic
         )
         for (player in server<ProxyServer>().allPlayers) attach(player)
         traffic.register(this)
-        ProbeLogger.info("Velocity Netty 数据包采集已启用")
+        ProbeLogger.info("Velocity Netty 数据包监听与流量统计已装配，取证落库由运行期开关控制")
     }
 
     /** PostLogin 后通过已验证的内部 getter 链接入 Channel。 */

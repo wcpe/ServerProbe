@@ -230,7 +230,7 @@ object ProbeConfig {
     fun networkForensicsRetentionDays(): Int =
         ManagedConfigResolver.getInt(KEY_NETWORK_FORENSICS_RETENTION_DAYS, DEFAULT_NETWORK_FORENSICS_RETENTION_DAYS).coerceAtLeast(0)
 
-    /** SQLite 与 WAL 文件合计上限，单位为字节，最小为 1 GiB。 */
+    /** SQLite 主库有效数据上限，单位为字节，最小为 1 GiB；WAL/空闲页由回收机制另行收敛。 */
     fun networkForensicsMaxTotalBytes(): Long =
         ManagedConfigResolver.getLong(KEY_NETWORK_FORENSICS_MAX_TOTAL_GIB, DEFAULT_NETWORK_FORENSICS_MAX_TOTAL_GIB)
             .coerceAtLeast(MIN_NETWORK_FORENSICS_MAX_TOTAL_GIB) * BYTES_PER_GIB

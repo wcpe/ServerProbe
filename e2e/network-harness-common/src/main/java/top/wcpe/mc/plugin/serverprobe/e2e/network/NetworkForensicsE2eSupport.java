@@ -39,6 +39,31 @@ public final class NetworkForensicsE2eSupport {
         verifyIfRequested(scenario, platformPrefix, metricsPort, webPort, retries, null, null);
     }
 
+
+    /** 验证默认关闭时流量聚合仍在工作，再经命令开启并完成真实取证验收。 */
+    public static void verifyRuntimeToggleIfRequested(
+        String scenario,
+        String platformPrefix,
+        int metricsPort,
+        int webPort,
+        int retries,
+        String expectedPacketType,
+        String expectedChannel,
+        Runnable enableForensics
+    ) {
+        if (!scenario.equals(System.getenv("MC_TESTKIT_E2E_SCENARIO"))) return;
+        String resultPath = System.getenv(RESULT_FILE);
+        if (resultPath == null || resultPath.trim().isEmpty()) return;
+        try {
+            verifyTrafficWithoutForensicsEventually(metricsPort, retries);
+            enableForensics.run();
+            verifyEventually(platformPrefix, metricsPort, webPort, retries, expectedPacketType, expectedChannel);
+            writeResult(new File(resultPath), true, "默认关闭时流量指标可用，运行期开启后网络取证真实验收通过");
+        } catch (Exception exception) {
+            writeResult(new File(resultPath), false, exception.getMessage());
+        }
+    }
+
     /** 代理场景按预期白名单包类型查询，避免高频出站包挤出单页结果。 */
     public static void verifyIfRequested(
         String scenario,
@@ -58,6 +83,25 @@ public final class NetworkForensicsE2eSupport {
         } catch (Exception exception) {
             writeResult(new File(resultPath), false, exception.getMessage());
         }
+    }
+
+
+    private static void verifyTrafficWithoutForensicsEventually(int metricsPort, int retries) throws Exception {
+        Exception lastFailure = null;
+        for (int attempt = 0; attempt < retries; attempt++) {
+            try {
+                ProbeReadApi api = ServerProbeAPI.read();
+                require(ServerProbeAPI.isAvailable(), "ServerProbe API 尚未就绪");
+                require(!api.networkForensicsStatus().getAvailable(), "默认配置下取证不应在启动时开启");
+                String metrics = get("http://127.0.0.1:" + metricsPort + "/metrics");
+                require(metrics.contains("serverprobe_network_packet_type_packets"), "默认关闭取证时实时包类型统计未工作");
+                return;
+            } catch (Exception exception) {
+                lastFailure = exception;
+                Thread.sleep(1_000L);
+            }
+        }
+        throw new IllegalStateException("等待默认关闭状态下的实时流量指标超时：" + lastFailure.getMessage(), lastFailure);
     }
 
     private static void verifyEventually(String platformPrefix, int metricsPort, int webPort, int retries) throws Exception {

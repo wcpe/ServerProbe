@@ -1,14 +1,14 @@
 collect-period-ticks: 20
 network-forensics:
-  enabled: true
+  enabled: false
   payload-packet-types:
     - "velocity.PluginMessagePacket"
   payload-channels:
     - "serverprobe:test"
   # E2E 使用小于协议单包上限的 16KiB 阈值，验证前缀截断；生产默认值仍为 64KiB。
   max-payload-bytes: 16384
-  retention-days: 60
-  max-total-gib: 4
+  retention-days: 7
+  max-total-gib: 1
 metrics:
   enabled: true
   host: "127.0.0.1"

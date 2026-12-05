@@ -29,14 +29,21 @@ class SqlitePacketForensicsStore(
     private val batchSize: Int = DEFAULT_BATCH_SIZE,
     private val retentionDays: Int = DEFAULT_RETENTION_DAYS,
     private val maxDatabaseBytes: Long = DEFAULT_MAX_DATABASE_BYTES,
-    private val nowMs: () -> Long = System::currentTimeMillis,
-    private val driverLoader: () -> Unit = { Class.forName(SQLITE_DRIVER) },
-    private val onWarning: (String) -> Unit = ProbeLogger::warn,
+    private val hooks: Hooks = Hooks(),
 ) : PacketForensicsStore {
+
+    /** 可替换的驱动/告警/启动整理钩子；生产永远使用默认值，测试借此覆盖降级与迁移窗口。 */
+    data class Hooks(
+        val driverLoader: () -> Unit = { Class.forName(SQLITE_DRIVER) },
+        val onWarning: (String) -> Unit = ProbeLogger::warn,
+        val nowMs: () -> Long = System::currentTimeMillis,
+        val startupCompactor: ((Connection) -> Unit)? = null,
+    )
 
     private val queue = ArrayBlockingQueue<PacketForensicsObservation>(queueCapacity.coerceAtLeast(1))
     private val closed = AtomicBoolean(false)
     private val available = AtomicBoolean(false)
+    private val preparing = AtomicBoolean(false)
     private val pending = AtomicInteger(0)
     private val dropped = AtomicLong(0)
 
@@ -77,11 +84,23 @@ class SqlitePacketForensicsStore(
     override fun status(): NetworkForensicsStatus = NetworkForensicsStatus.builder()
         .available(available.get())
         .droppedRecords(dropped.get())
-        .unavailableReason(unavailableReason)
+        .unavailableReason(if (preparing.get()) PREPARING_REASON else unavailableReason)
         .build()
 
-    /** 驱动可用且未关闭才算活动；驱动加载失败时为 false（不重复建库）。 */
+    /** 驱动可用、写线程完成启动整理且未关闭才算活动；整理期不算可写。 */
     override fun isActive(): Boolean = available.get() && !closed.get()
+
+    /** 启动整理未完成时只是准备中，不能把「已开启」回执给运维。 */
+    override fun isPreparing(): Boolean = preparing.get() && !closed.get()
+
+    /** 等待启动整理完成；长时间迁移期间调用方可据 false 继续暴露准备中状态。 */
+    fun awaitReady(timeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        while (preparing.get() && System.nanoTime() < deadline) {
+            Thread.sleep(IDLE_WAIT_MILLIS)
+        }
+        return !preparing.get() && available.get()
+    }
 
     /** 供单元测试与有序关闭等待既有队列完全被写线程处理。 */
     fun awaitIdle(timeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS): Boolean {
@@ -95,12 +114,18 @@ class SqlitePacketForensicsStore(
     /** 当前取证文件及 WAL/共享内存辅助文件的物理占用。 */
     fun databaseBytes(): Long = databaseFiles().sumOf { path -> Files.size(path) }
 
-    /** 先停止接收新记录，再让单写线程排空队列并释放 SQLite 文件句柄。 */
-    override fun close() {
+    /** 停止接收新记录并等待写线程排空队列；已入库数据仍允许只读查询。 */
+    fun closeWrites() {
         if (!closed.compareAndSet(false, true)) {
             return
         }
         writerThread?.join(CLOSE_TIMEOUT_MILLIS)
+    }
+
+    /** 完全关闭存储；运行期 `off` 只走 [closeWrites] 以保留历史查询。 */
+    override fun close() {
+        closeWrites()
+        available.set(false)
     }
 
     /** 初始化驱动、Schema 和写线程；驱动或原生库失败时仅降级取证。 */
@@ -108,15 +133,16 @@ class SqlitePacketForensicsStore(
     @Suppress("TooGenericExceptionCaught")
     private fun initialize(): Thread? = try {
         databasePath.parent?.let(Files::createDirectories)
-        driverLoader()
+        hooks.driverLoader()
         openSchemaConnection().use(::createSchema)
-        available.set(true)
+        preparing.set(true)
         Thread(::writeLoop, WRITER_THREAD_NAME).apply {
             isDaemon = true
             start()
         }
     } catch (error: Throwable) {
         // SQLite JDBC 还可能在加载本地原生库时抛 Error，必须按降级而非阻断插件。
+        preparing.set(false)
         markUnavailable("SQLite JDBC 驱动不可用，数据包取证已关闭：${error.javaClass.simpleName}")
         null
     }
@@ -127,8 +153,18 @@ class SqlitePacketForensicsStore(
             openConnection().use { connection ->
                 // 启动整理（存量库 auto_vacuum 迁移 / 超限压缩）可能要做一次全库 VACUUM，
                 // 对数 GB 库存量库耗时数分钟——必须放在写线程异步执行，绝不能在
-                // 插件启用线程上阻塞服务器启动。执行期间写入照常进 WAL，互不冲突。
-                compactAtStartup(connection)
+                // 插件启用线程上阻塞服务器启动。整理完成前 storage 只处于 preparing：
+                // 不报告可用、不接受写入，避免「已开启」回执后队列在不可消费窗口溢出的假象。
+                var ready = false
+                try {
+                    if (hooks.startupCompactor == null) compactAtStartup(connection) else hooks.startupCompactor.invoke(connection)
+                    ready = true
+                } finally {
+                    if (ready && !closed.get()) {
+                        available.set(true)
+                    }
+                    preparing.set(false)
+                }
                 while (!closed.get() || queue.isNotEmpty()) {
                     val batch = takeBatch()
                     if (batch == null) {
@@ -154,7 +190,7 @@ class SqlitePacketForensicsStore(
      * 只负责"能推多少推多少"，真正的截断交给清理后的 [compact]。
      */
     private fun checkpointWhenIdle(connection: Connection) {
-        val now = nowMs()
+        val now = hooks.nowMs()
         if (now - lastIdleCheckpointMs < IDLE_CHECKPOINT_INTERVAL_MILLIS) {
             return
         }
@@ -205,14 +241,18 @@ class SqlitePacketForensicsStore(
      * 故从热路径彻底移除，仅保留低频启动压缩（见 [compactAtStartup]）。
      */
     private fun pruneIfDue(connection: Connection) {
-        val now = nowMs()
+        val now = hooks.nowMs()
         var deleted = 0
         if (lastPruneMs == Long.MIN_VALUE || now - lastPruneMs >= PRUNE_INTERVAL_MILLIS) {
             lastPruneMs = now
             deleted = deleteExpired(connection, now - retentionDays.coerceAtLeast(0) * DAY_MILLIS)
         }
-        while (databaseBytes() > maxDatabaseBytes.coerceAtLeast(0) && deleteOldest(connection) > 0) {
-            deleted += PRUNE_BATCH_SIZE
+        while (liveDatabaseBytes(connection) > maxDatabaseBytes.coerceAtLeast(0)) {
+            val batchDeleted = deleteOldest(connection)
+            if (batchDeleted <= 0) {
+                break
+            }
+            deleted += batchDeleted
         }
         if (deleted > 0) {
             compact(connection)
@@ -262,14 +302,40 @@ class SqlitePacketForensicsStore(
 
     /** 删除一个小批次，避免容量回收时生成过大的单次 SQLite 事务。 */
     private fun deleteOldest(connection: Connection): Int {
-        val removable = recordCount(connection) - 1
+        val count = recordCount(connection)
+        val removable = count - 1
         if (removable <= 0) {
             return 0
         }
+        val batchSize = capacityDeleteBatchSize(connection, count).coerceAtMost(removable)
+        if (batchSize <= 0) {
+            return 0
+        }
         return connection.prepareStatement(DELETE_OLDEST_SQL).use { statement ->
-            statement.setInt(1, removable.coerceAtMost(PRUNE_BATCH_SIZE))
+            statement.setInt(1, batchSize)
             statement.executeUpdate()
         }
+    }
+
+    /**
+     * 按当前有效页水位估算本批最多淘汰多少条。
+     *
+     * 固定 1000 条一批对小型或刚超限的库太粗：超限 1 KiB 也可能把不足 1000 条的
+     * 既有证据一次清空。用平均行占用估算最小必要行数，删除后重新测量；记录大小
+     * 不均时最多多循环几批，不会为凑批次牺牲大量仍有保留价值的证据。
+     */
+    private fun capacityDeleteBatchSize(connection: Connection, count: Int): Int {
+        val liveBytes = liveDatabaseBytes(connection)
+        val excessBytes = liveBytes - maxDatabaseBytes.coerceAtLeast(0)
+        if (excessBytes <= 0 || count <= 0) {
+            return 0
+        }
+        val averageRowBytes = liveBytes.toDouble() / count
+        val estimatedRows = kotlin.math.ceil(excessBytes.toDouble() / averageRowBytes).toLong().coerceAtLeast(1)
+        return estimatedRows
+            .coerceAtMost(PRUNE_BATCH_SIZE.toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
     }
 
     /** 容量清理始终保留最新一条证据，除非该单条自身已经超过运维配置的极小上限。 */
@@ -280,6 +346,35 @@ class SqlitePacketForensicsStore(
                 result.getInt(1)
             }
         }
+
+    /**
+     * 主库有效数据的近似字节水位：已用页 × 页大小。
+     *
+     * 容量淘汰不能看主库物理文件大小：DELETE 释放的页会先进入 freelist 供复用，
+     * 文件本身不会在删除瞬间缩小；WAL 又会被淘汰动作本身继续写大。若按物理文件
+     * 循环判断，刚超限一点也会一路删到只剩最新一条。这里只看 `page_count - freelist_count`
+     * 对应的有效页水位，WAL/空闲页回收交给删除后的 compact/checkpoint。
+     */
+    private fun liveDatabaseBytes(connection: Connection): Long {
+        val pageSize = pragmaLong(connection, QUERY_PAGE_SIZE)
+        val pageCount = pragmaLong(connection, QUERY_PAGE_COUNT)
+        val freelistCount = pragmaLong(connection, QUERY_FREELIST_COUNT)
+        val usedPages = (pageCount - freelistCount).coerceAtLeast(0)
+        if (pageSize > 0 && usedPages > Long.MAX_VALUE / pageSize) {
+            return Long.MAX_VALUE
+        }
+        return usedPages * pageSize
+    }
+
+    /** pragma 读取失败时本轮按 0 处理；写入异常仍由外层失败降级，下一轮正常清理会重新测量。 */
+    private fun pragmaLong(connection: Connection, sql: String): Long = runCatching {
+        connection.createStatement().use { statement ->
+            statement.executeQuery(sql).use { result ->
+                result.next()
+                result.getLong(1)
+            }
+        }
+    }.getOrDefault(0L)
 
     /**
      * 删除后以增量方式回收空闲页并收敛 WAL，**不做全库 VACUUM**。
@@ -296,7 +391,7 @@ class SqlitePacketForensicsStore(
                 statement.execute(QUERY_CHECKPOINT)
             }
         }.onFailure { error ->
-            onWarning("SQLite 取证库压缩失败，将在下次清理重试：${error.javaClass.simpleName}")
+            hooks.onWarning("SQLite 取证库压缩失败，将在下次清理重试：${error.javaClass.simpleName}")
         }
     }
 
@@ -317,7 +412,7 @@ class SqlitePacketForensicsStore(
     private fun compactAtStartup(connection: Connection) {
         val autoVacuumMode = readAutoVacuumMode(connection)
         val needsMigration = autoVacuumMode != AUTO_VACUUM_INCREMENTAL
-        val oversized = databaseBytes() > maxDatabaseBytes.coerceAtLeast(0)
+        val oversized = liveDatabaseBytes(connection) > maxDatabaseBytes.coerceAtLeast(0)
         if (!needsMigration && !oversized) {
             return
         }
@@ -337,10 +432,10 @@ class SqlitePacketForensicsStore(
                     // 压到存活水位——真机实测直接 VACUUM 4.3GB 库要 rewrite 8.5GB、
                     // 约 10 分钟；先删后压通常只需重写几百 MB。删除走分批小事务，
                     // 避免单语句巨型事务本身又成为写放大源。
-                    val cutoffMs = nowMs() - retentionDays.coerceAtLeast(0) * DAY_MILLIS
+                    val cutoffMs = hooks.nowMs() - retentionDays.coerceAtLeast(0) * DAY_MILLIS
                     deleteExpiredFully(connection, cutoffMs)
-                    while (databaseBytes() > maxDatabaseBytes.coerceAtLeast(0) && deleteOldest(connection) > 0) {
-                        // 容量循环只删不压，退出后统一一次 VACUUM。
+                    while (liveDatabaseBytes(connection) > maxDatabaseBytes.coerceAtLeast(0) && deleteOldest(connection) > 0) {
+                        // 容量循环按有效页水位淘汰；物理文件中的空闲页交给随后的 VACUUM 回收。
                     }
                     statement.execute(QUERY_VACUUM)
                     if (needsMigration) {
@@ -351,7 +446,7 @@ class SqlitePacketForensicsStore(
             }.isSuccess
             if (succeeded) {
                 if (needsMigration) {
-                    onWarning("SQLite 取证库已迁移为 incremental auto-vacuum，后续删除页将增量回收")
+                    hooks.onWarning("SQLite 取证库已迁移为 incremental auto-vacuum，后续删除页将增量回收")
                 }
                 return
             }
@@ -365,7 +460,7 @@ class SqlitePacketForensicsStore(
                 runCatching { Thread.sleep(STARTUP_COMPACT_RETRY_BACKOFF_MILLIS) }
             }
         }
-        onWarning("SQLite 取证库启动整理多次重试仍失败，留待下次启动再试（不影响运行期增量回收）")
+        hooks.onWarning("SQLite 取证库启动整理多次重试仍失败，留待下次启动再试（不影响运行期增量回收）")
     }
 
     /** 读取当前库的 auto_vacuum 模式（0=NONE 1=FULL 2=INCREMENTAL），查询失败按 NONE 处理。 */
@@ -475,7 +570,7 @@ class SqlitePacketForensicsStore(
     private fun markUnavailable(reason: String) {
         if (available.getAndSet(false) || unavailableReason == null) {
             unavailableReason = reason
-            onWarning(reason)
+            hooks.onWarning(reason)
         }
     }
 
@@ -538,8 +633,8 @@ class SqlitePacketForensicsStore(
         private const val WRITER_THREAD_NAME = "ServerProbe-Forensics-SQLite"
         private const val DEFAULT_QUEUE_CAPACITY = 8_192
         private const val DEFAULT_BATCH_SIZE = 200
-        private const val DEFAULT_RETENTION_DAYS = 60
-        private const val DEFAULT_MAX_DATABASE_BYTES = 4L * 1_024L * 1_024L * 1_024L
+        private const val DEFAULT_RETENTION_DAYS = 7
+        private const val DEFAULT_MAX_DATABASE_BYTES = 1L * 1_024L * 1_024L * 1_024L
         private const val DEFAULT_IDLE_TIMEOUT_MILLIS = 5_000L
         private const val IDLE_WAIT_MILLIS = 5L
         private const val CLOSE_TIMEOUT_MILLIS = 5_000L
@@ -555,6 +650,7 @@ class SqlitePacketForensicsStore(
         private const val MAX_PAGE_SIZE = 100
         private const val WAL_SUFFIX = "-wal"
         private const val SHM_SUFFIX = "-shm"
+        private const val PREPARING_REASON = "取证库正在启动整理，整理完成后才会开始接收数据包"
 
         private const val QUERY_WAL = "PRAGMA journal_mode=WAL"
         private const val QUERY_JOURNAL_DELETE = "PRAGMA journal_mode=DELETE"
@@ -573,6 +669,9 @@ class SqlitePacketForensicsStore(
         // 在机械盘上以多次小步代替一次性整库重写。
         private const val QUERY_INCREMENTAL_VACUUM = "PRAGMA incremental_vacuum(256)"
         private const val QUERY_VACUUM = "VACUUM"
+        private const val QUERY_PAGE_SIZE = "PRAGMA page_size"
+        private const val QUERY_PAGE_COUNT = "PRAGMA page_count"
+        private const val QUERY_FREELIST_COUNT = "PRAGMA freelist_count"
         private const val QUERY_RECORD_COUNT = "SELECT COUNT(*) FROM network_packet_records"
         private const val CREATE_RECORDS_TABLE = """
             CREATE TABLE IF NOT EXISTS network_packet_records (

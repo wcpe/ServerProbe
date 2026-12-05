@@ -41,7 +41,7 @@
 | `metrics.enabled` | `false` | Prometheus `/metrics` 端点开关(默认关闭、仅本机) |
 | `network-forensics.enabled` | `false` | 逐包取证开关。默认关闭，用 `/probe forensics on` 临时开启排查 |
 | `network-forensics.retention-days` | `7` | 取证记录保留天数 |
-| `network-forensics.max-total-gib` | `1` | 取证库(含 WAL)体积上限(GiB) |
+| `network-forensics.max-total-gib` | `1` | 取证库有效数据体积上限(GiB)；WAL 与删除产生的空闲页由 checkpoint/增量回收另行收敛 |
 
 ### 1.0.1 排查时才开的数据包取证
 
@@ -59,7 +59,8 @@
 ```
 
 - **仅控制台/RCON 可执行**：开启后会把玩家 IP、UUID 与包类型落库，不接受游戏内玩家自行开启。
-- 关掉之后数据仍在库里，可用 Web 面板（需 `web.enabled=true` 且非托管模式）或只读 API 按时间范围查询。
+- 若开启时存量库需要迁移/整理，命令会提示“准备中”；整理完成后 `status` 才进入开启中，准备窗口不会假装已开始采集。
+- 关掉之后写入停止，但数据仍在库里，可用 Web 面板（需 `web.enabled=true` 且非托管模式）或只读 API 按时间范围查询。
 - **流量聚合指标（PPS / 带宽 / 包类型 Top-N）是纯内存的，与此开关无关，始终可用**——日常看流量用它，不需要开取证。
 | `alert.enabled` | `false` | 告警引擎开关(默认关闭) |
 | `http-monitor.enabled` | `true` | HTTP/TCP 外呼监控(需挂载 agent 方生效) |
