@@ -52,6 +52,14 @@ class ServerOpsExtrasTest {
             ServerOpsExtras.tickTimesLayout("1.21.10-R0.1-SNAPSHOT", "1.21.10-1-abc (MC: 1.21.10)"),
         )
         assertEquals(
+            ServerOpsExtras.TickTimesLayout.RING,
+            ServerOpsExtras.tickTimesLayout("1.21-R0.1-SNAPSHOT", "1.21-100-abc (MC: 1.21)"),
+        )
+        assertEquals(
+            ServerOpsExtras.TickTimesLayout.CHRONOLOGICAL,
+            ServerOpsExtras.tickTimesLayout("26.2.build.135-stable", "26.2-135-abc (MC: 26.2)"),
+        )
+        assertEquals(
             ServerOpsExtras.TickTimesLayout.UNKNOWN,
             ServerOpsExtras.tickTimesLayout("1.21.9-R0.1-SNAPSHOT", "custom-unknown"),
         )

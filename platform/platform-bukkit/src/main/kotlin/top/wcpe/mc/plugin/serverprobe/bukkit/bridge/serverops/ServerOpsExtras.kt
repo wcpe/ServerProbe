@@ -155,10 +155,10 @@ internal object ServerOpsExtras {
      * 1.21.10 起 MSPTData 才按时间顺序复制原始样本。无法识别构建号时宁缺毋滥。
      */
     internal fun tickTimesLayout(bukkitVersion: String, serverVersion: String): TickTimesLayout {
-        val match = Regex("(\\d+)\\.(\\d+)\\.(\\d+)").find(bukkitVersion) ?: return TickTimesLayout.UNKNOWN
+        val match = Regex("^(\\d+)\\.(\\d+)(?:\\.(\\d+))?").find(bukkitVersion) ?: return TickTimesLayout.UNKNOWN
         val major = match.groupValues[1].toInt()
         val minor = match.groupValues[2].toInt()
-        val patch = match.groupValues[3].toInt()
+        val patch = match.groupValues[3].toIntOrNull() ?: 0
         if (major != 1) return if (major > 1) TickTimesLayout.CHRONOLOGICAL else TickTimesLayout.RING
         if (minor != 21) return if (minor > 21) TickTimesLayout.CHRONOLOGICAL else TickTimesLayout.RING
         if (patch != 9) return if (patch > 9) TickTimesLayout.CHRONOLOGICAL else TickTimesLayout.RING
