@@ -91,9 +91,9 @@ internal object ServerOpsMessaging {
                 "text",
                 message,
             ) ?: return@runCatching "Component.text 返回 null"
-            val method = player.javaClass.methods.firstOrNull { it.name == "sendActionBar" && it.parameterCount == 1 }
-                ?: return@runCatching "无 sendActionBar(Component)"
-            method.invoke(player, component)
+            if (ServerOpsReflect.callOn(player, "sendActionBar", component) == null) {
+                return@runCatching "无 sendActionBar(Component)"
+            }
             ""
         }.getOrElse { it.message ?: "Adventure 失败" }
         if (adventure.isEmpty()) return null
@@ -104,9 +104,9 @@ internal object ServerOpsMessaging {
             val actionBar = java.lang.Enum.valueOf(typeClass as Class<out Enum<*>>, "ACTION_BAR")
             val component = ServerOpsReflect.callStatic("net.md_5.bungee.api.chat.TextComponent", "fromLegacyText", message)
             val base = player.spigot() ?: return@runCatching "spigot() 为 null"
-            val send = base.javaClass.methods.firstOrNull { it.name == "sendMessage" && it.parameterCount == 2 }
-                ?: return@runCatching "无 sendMessage(type, component)"
-            send.invoke(base, actionBar, component)
+            if (ServerOpsReflect.callOn(base, "sendMessage", actionBar, component) == null) {
+                return@runCatching "无 sendMessage(type, component)"
+            }
             ""
         }.getOrElse { it.message ?: "bungee 失败" }
         if (bungee.isEmpty()) return null

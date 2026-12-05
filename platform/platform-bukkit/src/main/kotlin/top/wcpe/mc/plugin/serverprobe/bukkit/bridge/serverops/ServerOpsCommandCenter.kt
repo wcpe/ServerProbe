@@ -27,9 +27,8 @@ internal object ServerOpsCommandCenter {
     /** 全部已注册命令（按主名去重）。 */
     fun commands(): Map<String, Any?> {
         val map = commandMap() ?: throw ServerOpsFailure.unsupported("当前服务端不暴露 CommandMap，无法列出命令")
-        val known = runCatching {
-            map.javaClass.getMethod("getKnownCommands").invoke(map) as? Map<*, *>
-        }.getOrNull() ?: throw ServerOpsFailure.unsupported("CommandMap 无法枚举命令")
+        val known = ServerOpsReflect.callOn(map, "getKnownCommands") as? Map<*, *>
+            ?: throw ServerOpsFailure.unsupported("CommandMap 无法枚举命令")
         val seen = java.util.IdentityHashMap<Any, Boolean>()
         val rows = known.values.asSequence()
             .mapNotNull { value -> (value as? Command)?.takeIf { seen.put(it, true) == null } }
@@ -69,9 +68,7 @@ internal object ServerOpsCommandCenter {
         )
     }
 
-    private fun commandMap(): Any? = runCatching {
-        Bukkit.getServer().javaClass.getMethod("getCommandMap").invoke(Bukkit.getServer())
-    }.getOrNull()
+    private fun commandMap(): Any? = ServerOpsReflect.call("getCommandMap")
 
     private fun describe(command: Command): Map<String, Any?> {
         val plugin = (command as? PluginCommand)?.plugin?.name ?: "server"

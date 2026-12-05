@@ -5,6 +5,7 @@ import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.World
+import org.bukkit.attribute.Attribute
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
 import taboolib.platform.Folia
@@ -92,17 +93,12 @@ internal object ServerOpsPlayerAdmin {
         return value
     }
 
-    private fun maxHealth(player: Player): Double = runCatching {
-        val attributeClass = Class.forName("org.bukkit.attribute.Attribute")
-        val attribute = player.javaClass.getMethod("getAttribute", attributeClass)
-            .invoke(player, java.lang.Enum.valueOf(attributeClass as Class<out Enum<*>>, "GENERIC_MAX_HEALTH"))
-        attribute?.javaClass?.getMethod("getValue")?.invoke(attribute) as? Double
-    }.getOrNull() ?: 20.0
+    private fun maxHealth(player: Player): Double =
+        runCatching { player.getAttribute(Attribute.GENERIC_MAX_HEALTH)?.value }.getOrNull() ?: 20.0
 
     private fun clearInventory(player: Player) {
         player.inventory.clear()
         runCatching { player.inventory.armorContents = arrayOfNulls(4) }
-        player.updateInventory()
     }
 
     private fun setFly(player: Player, enabled: Boolean) {
@@ -159,7 +155,6 @@ internal object ServerOpsPlayerAdmin {
         val amount = parts.getOrNull(1)?.toIntOrNull() ?: 1
         if (amount <= 0) throw ServerOpsFailure.invalid("数量必须大于 0")
         player.inventory.addItem(ItemStack(material, amount))
-        player.updateInventory()
     }
 
     private fun gameMode(value: String): GameMode =

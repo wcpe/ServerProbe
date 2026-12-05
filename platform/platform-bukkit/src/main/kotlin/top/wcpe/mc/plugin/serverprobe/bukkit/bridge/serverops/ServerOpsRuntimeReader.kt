@@ -292,10 +292,7 @@ internal object ServerOpsRuntimeReader {
         )
     }
 
-    private fun pingOf(player: Player): Int = runCatching {
-        val method = player.javaClass.methods.firstOrNull { it.name == "getPing" && it.parameterCount == 0 }
-        (method?.invoke(player) as? Number)?.toInt() ?: -1
-    }.getOrDefault(-1)
+    private fun pingOf(player: Player): Int = runCatching { player.ping }.getOrDefault(-1)
 
     // ---------- 插件 ----------
 
@@ -316,12 +313,8 @@ internal object ServerOpsRuntimeReader {
     // ---------- 调度器 / 监听器 / 类加载器 ----------
 
     private fun schedulerSection(): Map<String, Any?> {
-        val pending = runCatching {
-            Bukkit.getScheduler().javaClass.getMethod("getPendingTasks").invoke(Bukkit.getScheduler()) as? Collection<*>
-        }.getOrNull()
-        val workers = runCatching {
-            Bukkit.getScheduler().javaClass.getMethod("getActiveWorkers").invoke(Bukkit.getScheduler()) as? Collection<*>
-        }.getOrNull()
+        val pending = runCatching { Bukkit.getScheduler().pendingTasks }.getOrNull()
+        val workers = runCatching { Bukkit.getScheduler().activeWorkers }.getOrNull()
         return linkedMapOf(
             "pendingTasks" to (pending?.size ?: -1),
             "activeWorkers" to (workers?.size ?: -1),
@@ -339,10 +332,7 @@ internal object ServerOpsRuntimeReader {
     private fun listenersSection(): Map<String, Any?> = runCatching {
         val lists = org.bukkit.event.HandlerList.getHandlerLists()
         val scanned = lists.take(600)
-        val method = scanned.firstOrNull()?.javaClass?.getMethod("getRegisteredListeners")
-        val total = scanned.sumOf { list ->
-            if (method == null) 0 else ((method.invoke(list) as? Array<*>)?.size ?: 0)
-        }
+        val total = scanned.sumOf { list -> runCatching { list.registeredListeners.size }.getOrDefault(0) }
         val byPlugin = Bukkit.getPluginManager().plugins.mapNotNull { plugin ->
             runCatching {
                 val count = org.bukkit.event.HandlerList.getRegisteredListeners(plugin).size

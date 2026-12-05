@@ -23,21 +23,7 @@ internal object ServerOpsServerAdmin {
     /** 封禁名单（玩家 + IP）。 */
     fun bans(): Map<String, Any?> {
         val players = runCatching { Bukkit.getBannedPlayers().mapNotNull { it.name }.sorted() }.getOrDefault(emptyList())
-        /*
-         * IP 封禁名单。
-         *
-         * 这里曾经用方法名 `getIpBans`（小写 p）反射，而 Bukkit 的真实方法名是
-         * `getIPBans`（大写 IP，见 org/bukkit/Bukkit.java 与 Server.java）——于是
-         * 反射恒失败、被 getOrNull() 静静吞成空集，`bans` 的 ips 永远显示为空。
-         * 现在两种写法都试，并按“拿不到就说清楚”处理，不再静默返回空集假装没封禁。
-         */
-        val names = listOf("getIPBans", "getIpBans")
-        val ips = names.firstNotNullOfOrNull { name ->
-            runCatching {
-                Bukkit::class.java.getMethod(name).invoke(null) as? Set<*> ?: return@runCatching null
-            }.getOrNull()
-        }?.mapNotNull { it?.toString() }?.sorted()
-            ?: emptyList<String>()
+        val ips = runCatching { Bukkit.getIPBans().map { it.toString() }.sorted() }.getOrDefault(emptyList())
         return linkedMapOf("players" to players, "ips" to ips)
     }
 

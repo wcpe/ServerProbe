@@ -13,7 +13,8 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops
 internal class ServerOpsFailure(
     val code: String,
     override val message: String,
-) : RuntimeException(message) {
+    cause: Throwable? = null,
+) : RuntimeException(message, cause) {
 
     companion object {
         /** payload 缺失、类型不符或越界。 */

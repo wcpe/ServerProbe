@@ -48,7 +48,7 @@ internal object ServerOpsStatusReader {
                 "health" to runCatching { player.health }.getOrDefault(0.0),
                 "food" to runCatching { player.foodLevel }.getOrDefault(0),
                 "level" to runCatching { player.level }.getOrDefault(0),
-                "ping" to pingOf(player.javaClass, player),
+                "ping" to pingOf(player),
                 "address" to runCatching { player.address?.address?.hostAddress.orEmpty() }.getOrDefault(""),
             )
         }
@@ -169,22 +169,11 @@ internal object ServerOpsStatusReader {
         runCatching { bean?.name?.substringBefore('@')?.toLong() }.getOrNull() ?: -1L
 
     /** Paper 的 TPS；非 Paper 返回 null（不伪造数字）。 */
-    private fun paperTps(): DoubleArray? = runCatching {
-        val method = Bukkit.getServer().javaClass.methods.firstOrNull { it.name == "getTPS" && it.parameterCount == 0 }
-        method?.invoke(Bukkit.getServer()) as? DoubleArray
-    }.getOrNull()
+    private fun paperTps(): DoubleArray? = ServerOpsReflect.call("getTPS") as? DoubleArray
 
     /** Paper 的平均 tick 耗时（毫秒）；不支持时返回 null。 */
-    private fun paperMspt(): Double? = runCatching {
-        val method = Bukkit.getServer().javaClass.methods.firstOrNull {
-            it.name == "getAverageTickTime" && it.parameterCount == 0
-        }
-        (method?.invoke(Bukkit.getServer()) as? Number)?.toDouble()
-    }.getOrNull()
+    private fun paperMspt(): Double? = (ServerOpsReflect.call("getAverageTickTime") as? Number)?.toDouble()
 
     /** 玩家延迟（Paper `Player#getPing`）；不支持时返回 -1。 */
-    private fun pingOf(type: Class<*>, player: Any): Int = runCatching {
-        val method = type.methods.firstOrNull { it.name == "getPing" && it.parameterCount == 0 }
-        (method?.invoke(player) as? Number)?.toInt() ?: -1
-    }.getOrDefault(-1)
+    private fun pingOf(player: org.bukkit.entity.Player): Int = runCatching { player.ping }.getOrDefault(-1)
 }

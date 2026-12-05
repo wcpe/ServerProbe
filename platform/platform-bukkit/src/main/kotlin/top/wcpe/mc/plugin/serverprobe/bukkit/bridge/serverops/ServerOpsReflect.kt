@@ -1,70 +1,100 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops
 
 import org.bukkit.Bukkit
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.util.Optional
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 调用 Paper 扩展 API（`Server#setViewDistance` 等）的反射工具。
  *
- * ## 为什么不用直接调用
- *
- * 探针要在 Bukkit 1.8–1.21 与各种分支（Paper/Purpur/Folia）上都能加载。这些方法
- * 在非 Paper 服务端根本不存在，直接写方法调用会在类链接阶段就失败（`NoSuchMethodError`
- * 在调用点才抛，但那已经是运行期了）。反射 + 失败返回 null 是“能做就做、不能做就说不可用”。
- *
- * ## 返回值语义
- *
- * `null` = 方法不存在或调用抛错（调用方按 `UNSUPPORTED` 上报）；
- * 否则返回方法返回值（void 方法包装成 true）。
+ * 这些 API 不在跨版本 Bukkit 编译 classpath 中，且只有部分内核/版本存在，反射是必要例外。
+ * 方法解析结果按目标类与方法签名缓存；调用失败仍会返回 null，由调用方按「不支持/未生效」回读确认。
  */
 internal object ServerOpsReflect {
+
+    private data class CallKey(
+        val owner: Class<*>,
+        val name: String,
+        val argumentTypes: List<Class<*>>,
+    )
+
+    private data class SupportKey(val owner: Class<*>, val name: String, val arity: Int)
+
+    private data class StaticKey(val owner: String, val name: String, val argumentTypes: List<Class<*>>)
+
+    private val callMethods = ConcurrentHashMap<CallKey, Optional<Method>>()
+    private val supportMethods = ConcurrentHashMap<SupportKey, Boolean>()
+    private val staticMethods = ConcurrentHashMap<StaticKey, Optional<Method>>()
 
     /** 在服务器实例上按名字调用一个方法；不存在/失败返回 null。 */
     fun call(name: String, vararg args: Any?): Any? = callOn(Bukkit.getServer(), name, *args)
 
     /** 在任意对象上按名字调用一个方法（世界/玩家的 Paper 扩展 API 也走它）。 */
-    fun callOn(target: Any, name: String, vararg args: Any?): Any? = runCatching {
-        val method = target.javaClass.methods.firstOrNull { candidate ->
-            candidate.name == name && accepts(candidate.parameterTypes, args)
-        } ?: return null
-        val result = method.invoke(target, *args)
-        result ?: true
-    }.getOrNull()
+    fun callOn(target: Any, name: String, vararg args: Any?): Any? {
+        val key = CallKey(target.javaClass, name, args.map { it?.javaClass ?: NullMarker::class.java })
+        val method = runCatching {
+            callMethods.computeIfAbsent(key) {
+                Optional.ofNullable(findMethod(target.javaClass, name, args))
+            }.orElse(null)
+        }.getOrNull() ?: return null
+        return invoke(method, target, name, args)
+    }
 
     /** 服务器是否声明了某个方法（只问能力，不调用）。 */
-    fun supports(name: String, arity: Int): Boolean = runCatching {
-        Bukkit.getServer().javaClass.methods.any { it.name == name && it.parameterCount == arity }
-    }.getOrDefault(false)
+    fun supports(name: String, arity: Int): Boolean = supportsOn(Bukkit.getServer(), name, arity)
 
     /**
      * 调用一个**静态**方法（如 `TextComponent.fromLegacyText`）。
      *
      * 与 `callOn` 分开的理由：静态方法在类上、不在实例上，拿实例反射找不到。
      */
-    fun callStatic(className: String, method: String, vararg args: Any?): Any? = runCatching {
-        val target = Class.forName(className)
-        val found = target.methods.firstOrNull { candidate ->
-            candidate.name == method && candidate.parameterCount == args.size
-        } ?: return null
-        found.invoke(null, *args) ?: true
-    }.getOrNull()
+    fun callStatic(className: String, method: String, vararg args: Any?): Any? {
+        val key = StaticKey(className, method, args.map { it?.javaClass ?: NullMarker::class.java })
+        val found = runCatching {
+            staticMethods.computeIfAbsent(key) {
+                val target = runCatching { Class.forName(className) }.getOrNull()
+                Optional.ofNullable(target?.methods?.firstOrNull { candidate ->
+                    candidate.name == method && accepts(candidate.parameterTypes, args)
+                })
+            }.orElse(null)
+        }.getOrNull() ?: return null
+        return invoke(found, null, method, args)
+    }
 
-    /**
-     * 任意对象上是否声明了某个方法。
-     *
-     * 存在理由：Paper 的扩展方法（如 `World#setViewDistance`）在编译期 classpath 里
-     * 可能根本没有，直接调用会编译不过；而设置列表需要提前告诉前端「这一项能不能改」，
-     * 否则用户点了才报错。
-     */
+    /** 任意对象上是否声明了某个方法。 */
     fun supportsOn(target: Any, name: String, arity: Int): Boolean = runCatching {
-        target.javaClass.methods.any { it.name == name && it.parameterCount == arity }
+        supportMethods.computeIfAbsent(SupportKey(target.javaClass, name, arity)) {
+            target.javaClass.methods.any { it.name == name && it.parameterCount == arity }
+        }
     }.getOrDefault(false)
+
+    @Suppress("SpreadOperator") // Method.invoke 的 Kotlin 变参桥接只能展开，调用频率低且参数极少
+    private fun invoke(method: Method, target: Any?, name: String, args: Array<out Any?>): Any? = try {
+        method.invoke(target, *args) ?: true
+    } catch (error: InvocationTargetException) {
+        val cause = error.targetException
+        throw ServerOpsFailure("COMMAND_FAILED", "调用 $name 失败：" + (cause.message ?: cause.javaClass.simpleName), error)
+    } catch (error: IllegalAccessException) {
+        throw ServerOpsFailure("UNSUPPORTED", "当前服务端不允许访问 $name", error)
+    }
+
+    private fun findMethod(owner: Class<*>, name: String, args: Array<out Any?>): Method? =
+        owner.methods.firstOrNull { candidate ->
+            candidate.name == name && accepts(candidate.parameterTypes, args)
+        }
 
     private fun accepts(parameterTypes: Array<Class<*>>, args: Array<out Any?>): Boolean {
         if (parameterTypes.size != args.size) return false
         for (index in parameterTypes.indices) {
             val expected = parameterTypes[index]
-            val actual = args[index] ?: return !expected.isPrimitive
-            if (!accepts(expected, actual.javaClass)) return false
+            val argument = args[index]
+            if (argument == null) {
+                if (expected.isPrimitive) return false
+                continue
+            }
+            if (!accepts(expected, argument.javaClass)) return false
         }
         return true
     }
@@ -83,4 +113,7 @@ internal object ServerOpsReflect {
             else -> false
         }
     }
+
+    /** null 实参的类型占位：只参与缓存键，不参与反射调用。 */
+    private object NullMarker
 }

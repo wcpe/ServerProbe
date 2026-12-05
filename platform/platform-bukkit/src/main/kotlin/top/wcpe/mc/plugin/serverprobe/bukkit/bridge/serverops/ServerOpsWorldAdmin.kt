@@ -43,18 +43,21 @@ internal object ServerOpsWorldAdmin {
 
     /** 卸载世界（可先保存）。 */
     fun unload(name: String, save: Boolean): Map<String, Any?> {
-        val world = Bukkit.getWorld(name)
-        val blocker = unloadBlocker(world)
-        if (blocker != null) throw ServerOpsFailure("WORLD_IN_USE", blocker)
-        val target = world!!
-        if (save) target.save()
-        if (!Bukkit.unloadWorld(target, save)) throw ServerOpsFailure("WORLD_UNLOAD_FAILED", "卸载失败：$name")
+        val world = requireUnloadable(name)
+        if (save) world.save()
+        if (!Bukkit.unloadWorld(world, save)) throw ServerOpsFailure("WORLD_UNLOAD_FAILED", "卸载失败：$name")
         return linkedMapOf("world" to name, "unloaded" to true, "saved" to save)
     }
 
+    private fun requireUnloadable(name: String): World {
+        val world = Bukkit.getWorld(name) ?: throw ServerOpsFailure("WORLD_IN_USE", "世界不存在")
+        val blocker = unloadBlocker(world)
+        if (blocker != null) throw ServerOpsFailure("WORLD_IN_USE", blocker)
+        return world
+    }
+
     /** 卸载前的阻塞原因；null 表示可以卸。 */
-    private fun unloadBlocker(world: World?): String? {
-        if (world == null) return "世界不存在"
+    private fun unloadBlocker(world: World): String? {
         val defaultWorld = Bukkit.getWorlds().firstOrNull()
         if (defaultWorld != null && defaultWorld.name == world.name) return "默认世界不能卸载：${world.name}"
         if (world.players.isNotEmpty()) return "世界里还有玩家，不能卸载：${world.name}"
@@ -93,8 +96,9 @@ internal object ServerOpsWorldAdmin {
     /** 调整世界边界。 */
     fun setBorder(update: BorderUpdate): Map<String, Any?> {
         val world = Bukkit.getWorld(update.world) ?: throw ServerOpsFailure.invalid("世界不存在：${update.world}")
+        validateBorder(update)
         val border = world.worldBorder
-        if (update.size != null && update.size > 0) border.size = update.size
+        if (update.size != null) border.size = update.size
         if (update.centerX != null && update.centerZ != null) {
             border.center = org.bukkit.Location(world, update.centerX, 0.0, update.centerZ)
         }
@@ -110,11 +114,22 @@ internal object ServerOpsWorldAdmin {
         )
     }
 
-    private fun requireWorldName(name: String) {
-        if (name.isBlank() || name.contains('/') || name.contains('\\')) {
-            throw ServerOpsFailure.invalid("世界名不合法：$name")
+    private fun validateBorder(update: BorderUpdate) {
+        if (update.size != null && update.size <= 0) throw ServerOpsFailure.invalid("世界边界大小必须为正数")
+        if ((update.centerX == null) != (update.centerZ == null)) {
+            throw ServerOpsFailure.invalid("世界边界中心需要同时提供 centerX 与 centerZ")
         }
     }
+
+    private fun requireWorldName(name: String) {
+        if (invalidWorldName(name)) throw ServerOpsFailure.invalid("世界名不合法：$name")
+    }
+
+    private fun invalidWorldName(name: String): Boolean =
+        name.isBlank() || name in RESERVED_WORLD_NAMES || ILLEGAL_WORLD_NAME_CHARS.any { name.contains(it) }
+
+    private val RESERVED_WORLD_NAMES = setOf(".", "..")
+    private val ILLEGAL_WORLD_NAME_CHARS = charArrayOf('/', '\\', ':')
 
     private fun environmentOf(value: String): World.Environment =
         runCatching { World.Environment.valueOf(value.uppercase()) }.getOrNull()
