@@ -349,6 +349,15 @@ object ProbeConfig {
     /** MCP Bearer 密钥；空串表示显式允许无认证。 */
     fun mcpSecret(): String = ManagedConfigResolver.getString(KEY_MCP_SECRET)?.trim() ?: DEFAULT_MCP_SECRET
 
+    /**
+     * 托管模式下是否允许额外监听回环 MCP（默认关闭）。
+     *
+     * 仅在托管模式且本键为 true 且 [mcpHost] 为回环地址时生效；用于同机压测控制面诊断。
+     * 独立模式不受影响（独立模式本就可监听）。该键属 FORBIDDEN 档，只能本地配置。
+     */
+    fun mcpManagedLoopbackEnabled(): Boolean =
+        ManagedConfigResolver.getBoolean(KEY_MCP_MANAGED_LOOPBACK_ENABLED, DEFAULT_MCP_MANAGED_LOOPBACK_ENABLED)
+
     /** MCP Arthas 同时运行的任务数。 */
     fun mcpTaskMaxConcurrent(): Int =
         ManagedConfigResolver.getInt(KEY_MCP_TASK_MAX_CONCURRENT, DEFAULT_MCP_TASK_MAX_CONCURRENT).coerceAtLeast(1)
@@ -998,6 +1007,9 @@ object ProbeConfig {
     /** 配置键名:MCP 控制面 Bearer 密钥。 */
     private const val KEY_MCP_SECRET = "mcp.secret"
 
+    /** 配置键名:托管模式下是否允许监听回环 MCP(仅本机诊断,默认关闭)。 */
+    private const val KEY_MCP_MANAGED_LOOPBACK_ENABLED = "mcp.managed-loopback-enabled"
+
     /** 配置键名:MCP Arthas 任务并发上限。 */
     private const val KEY_MCP_TASK_MAX_CONCURRENT = "mcp.task-max-concurrent"
 
@@ -1389,6 +1401,13 @@ object ProbeConfig {
 
     /** 默认 MCP 控制面不预置密钥。 */
     private const val DEFAULT_MCP_SECRET = ""
+
+    /**
+     * 默认关闭托管模式下的回环 MCP 监听。
+     *
+     * 保持「托管模式零监听端口」的承诺；需显式开启且 bind 回环才生效。
+     */
+    private const val DEFAULT_MCP_MANAGED_LOOPBACK_ENABLED = false
 
     /** 默认 MCP Arthas 同时运行四个任务。 */
     private const val DEFAULT_MCP_TASK_MAX_CONCURRENT = 4

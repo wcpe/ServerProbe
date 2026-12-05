@@ -1,5 +1,6 @@
 package top.wcpe.mc.plugin.serverprobe.core.control
 
+import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -68,6 +69,10 @@ internal object LocalListenerGate {
      * @return true 表示该面可以继续对外提供服务；false 表示已被回撤（调用方应停止后续动作）。
      */
     fun registerBound(surface: Surface, stop: () -> Unit): Boolean {
+        // 豁免面（托管下的回环 MCP）即便回撤已发生也保留——它是显式允许存活的那个
+        if (surface == Surface.MCP && managedLoopbackMcpAllowed()) {
+            return true
+        }
         boundStops[surface] = stop
         if (!managedReconciled) {
             return true
@@ -127,12 +132,18 @@ internal object LocalListenerGate {
     /**
      * 纯判定（不读全局运行态，便于单测逐档断言）。
      *
+     * 托管模式下唯一例外：MCP 面在显式开启 `mcp.managed-loopback-enabled` 且监听地址为回环时
+     * 允许 bind（供同机压测控制面诊断）。默认配置下该开关为 false，行为与引入前完全一致。
+     *
      * @param surface 监听面。
      * @param mode 当前运行模式。
-     * @return true 表示允许 bind；仅托管模式返回 false。
+     * @return true 表示允许 bind；托管模式下除上述 MCP 回环豁免外一律返回 false。
      */
     fun allows(surface: Surface, mode: ProbeMode): Boolean {
         if (mode != ProbeMode.MANAGED) {
+            return true
+        }
+        if (surface == Surface.MCP && managedLoopbackMcpAllowed()) {
             return true
         }
         // 每个监听面只提示一次：托管模式下这是**预期**行为，不是故障
@@ -140,6 +151,47 @@ internal object LocalListenerGate {
             ProbeLogger.info("托管模式下不启动本地 ${surface.label} 监听端口（零监听端口承诺），已跳过")
         }
         return false
+    }
+
+    /**
+     * 托管模式下 MCP 回环豁免是否成立。
+     *
+     * 双重安全约束，缺一不可：
+     * 1. `mcp.managed-loopback-enabled` 显式为 true（FORBIDDEN 档，只能本地配置，默认 false）；
+     * 2. `mcp.host` 必须解析为回环地址——即便误开了开关，配成 0.0.0.0/公网地址也拒绝放行，
+     *    防止借豁免名义把控制面暴露到非本机。
+     *
+     * 配置读取异常一律按 false 处理（fail-close，守住零监听本意）。
+     */
+    private fun managedLoopbackMcpAllowed(): Boolean = runCatching {
+        ProbeConfig.mcpManagedLoopbackEnabled() && isLoopbackHost(ProbeConfig.mcpHost())
+    }.getOrDefault(false)
+
+    /**
+     * 判定监听地址是否为回环。
+     *
+     * 显式覆盖常见回环写法（IPv4 127.0.0.0/8 全段、IPv6 ::1、localhost 大小写）；
+     * 其余按 `InetAddress.isLoopbackAddress` 兜底，解析失败（非法主机名）视为非回环。
+     */
+    internal fun isLoopbackHost(host: String): Boolean {
+        val trimmed = host.trim().trim('[', ']')
+        // 空串 fail-close：InetAddress.getByName("") 在多数 JVM 上会解析为回环,
+        // 若不拦下会把"未配置/空主机名"误判为回环而错误放行——这正是要防的 fail-open。
+        if (trimmed.isEmpty()) {
+            return false
+        }
+        if (trimmed.equals("localhost", ignoreCase = true)) {
+            return true
+        }
+        if (trimmed == "::1") {
+            return true
+        }
+        if (trimmed.startsWith("127.")) {
+            return true
+        }
+        return runCatching {
+            java.net.InetAddress.getByName(trimmed).isLoopbackAddress
+        }.getOrDefault(false)
     }
 }
 

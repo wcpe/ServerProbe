@@ -110,6 +110,8 @@ class ProbeConfigStandaloneTest {
         assertEquals("127.0.0.1", ProbeConfig.mcpHost())
         assertEquals(9942, ProbeConfig.mcpPort())
         assertEquals("", ProbeConfig.mcpSecret())
+        // 托管回环 MCP 默认关闭：保持零监听端口承诺，需显式开启且 bind 回环才生效。
+        assertFalse(ProbeConfig.mcpManagedLoopbackEnabled())
         assertEquals(4, ProbeConfig.mcpTaskMaxConcurrent())
         assertEquals(30L, ProbeConfig.mcpTaskTimeoutMinutes())
         assertEquals(64, ProbeConfig.mcpTaskOutputMebibytes())
@@ -210,6 +212,7 @@ class ProbeConfigStandaloneTest {
             { ProbeConfig.metricsToken() }, { ProbeConfig.metricsAllowedIps() },
             { ProbeConfig.mcpEnabled() }, { ProbeConfig.mcpHost() },
             { ProbeConfig.mcpPort() }, { ProbeConfig.mcpSecret() },
+            { ProbeConfig.mcpManagedLoopbackEnabled() },
             { ProbeConfig.mcpTaskMaxConcurrent() }, { ProbeConfig.mcpTaskTimeoutMinutes() },
             { ProbeConfig.mcpTaskOutputMebibytes() }, { ProbeConfig.mcpTaskRetentionMinutes() },
             { ProbeConfig.mcpArtifactRetentionHours() }, { ProbeConfig.mcpAuditMaxFileMb() },
@@ -225,7 +228,7 @@ class ProbeConfigStandaloneTest {
             { ProbeConfig.webHost() }, { ProbeConfig.webPort() },
             { ProbeConfig.webToken() }, { ProbeConfig.webAllowedIps() },
         )
-        assertEquals(66, calls.size, "取值方法应为 66 个")
+        assertEquals(67, calls.size, "取值方法应为 67 个")
         calls.forEach { it() }
     }
 
@@ -325,6 +328,7 @@ class ProbeConfigStandaloneTest {
             "getString|mcp.host|null",
             "getInt|mcp.port|9942",
             "getString|mcp.secret|null",
+            "getBoolean|mcp.managed-loopback-enabled|false",
             "getInt|mcp.task-max-concurrent|4",
             "getLong|mcp.task-timeout-minutes|30",
             "getInt|mcp.task-output-mebibytes|64",
