@@ -68,4 +68,23 @@ class PropertiesTextEditorTest {
         assertEquals("a\nb", entries.first { it.path == "motd" }.value)
         assertEquals(4, entries.size, "换行必须被标准库转义，不得产生额外配置行")
     }
+
+    @Test
+    @DisplayName("编辑其他键时已有 Unicode 转义保持标准形态")
+    fun keepsUnicodeEscapesWhenEditingOtherKeys() {
+        // 中文「世界」在规范 properties 文件里就是 ASCII 的 \\uXXXX 转义字节。
+        val unicodeSample = "motd=\\u4e16\\u754c\nmax-players=20"
+        val editor = PropertiesTextEditor(unicodeSample)
+        editor.set("max-players", "32")
+        val rendered = editor.render()
+        assertTrue(
+            rendered.contains("motd=\\u4E16\\u754C"),
+            "未修改的中文值必须保留标准转义而非写成原始字符：$rendered",
+        )
+        // 用规范的 InputStream 路径读回（旧版服务端同款），中文值必须还原。
+        val props = java.util.Properties()
+        props.load(rendered.byteInputStream(java.nio.charset.StandardCharsets.ISO_8859_1))
+        assertEquals("世界", props.getProperty("motd"))
+        assertEquals("32", props.getProperty("max-players"))
+    }
 }

@@ -2,7 +2,6 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config
 
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFailure
 import java.io.StringReader
-import java.io.StringWriter
 import java.util.Properties
 
 /**
@@ -49,10 +48,17 @@ internal class PropertiesTextEditor(text: String) {
         return properties.remove(key) != null
     }
 
-    /** 渲染回文本（JDK 标准 `store` 格式）。 */
-    fun render(): String = StringWriter().also { writer ->
-        properties.store(writer, "edited by serverops")
-    }.toString()
+    /**
+     * 渲染回文本。必须走 `store(OutputStream)` 而不是 Writer 变体：只有字节流变体
+     * 才会把非 ISO-8859-1 字符写成标准 `\uXXXX` 转义；Writer 变体原样输出字符，
+     * 按 `.properties` 规范读写的旧版服务端会把中文 MOTD 一类值读成乱码。
+     * 返回值是按 ISO-8859-1 一一映射的字符序列，写盘侧用同一字符集即可还原字节。
+     */
+    fun render(): String {
+        val bytes = java.io.ByteArrayOutputStream()
+        properties.store(bytes, "edited by serverops")
+        return String(bytes.toByteArray(), java.nio.charset.StandardCharsets.ISO_8859_1)
+    }
 
     private fun requireKey(key: String) {
         if (key.isBlank() || key.contains('=') || key.contains('\n')) {

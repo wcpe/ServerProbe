@@ -89,7 +89,7 @@ internal object ServerOpsConfigStore {
         val managed = require(fileId)
         val file = resolve(managed)
         if (!file.isFile) throw ServerOpsFailure.missing(managed.relative + " 不存在")
-        val entries = ServerOpsValues.entries(managed.format, loadText(file), MAX_ENTRIES)
+        val entries = ServerOpsValues.entries(managed.format, loadText(file, managed.format), MAX_ENTRIES)
             .map { entry ->
                 if (ServerOpsRedaction.isSensitive(entry.path)) entry.copy(value = ServerOpsRedaction.MASK) else entry
             }
@@ -115,7 +115,7 @@ internal object ServerOpsConfigStore {
         val managed = require(fileId)
         val file = resolve(managed)
         if (!file.isFile) throw ServerOpsFailure.missing(managed.relative + " 不存在（不支持凭空新建托管文件）")
-        val text = loadText(file)
+        val text = loadText(file, managed.format)
         val stored: String
         val created: Boolean
         val written = when (managed.format) {
@@ -134,7 +134,7 @@ internal object ServerOpsConfigStore {
         }
         validateCandidate(managed.format, written)
         val backup = backup(file)
-        write(file, written)
+        write(file, written, managed.format)
         return ConfigSetResult(
             file = managed.id,
             key = key,
@@ -151,7 +151,7 @@ internal object ServerOpsConfigStore {
         val managed = require(fileId)
         val file = resolve(managed)
         if (!file.isFile) throw ServerOpsFailure.missing(managed.relative + " 不存在")
-        val text = loadText(file)
+        val text = loadText(file, managed.format)
         val result = when (managed.format) {
             Format.YAML -> YamlTextEditor(text).let { editor ->
                 val hit = editor.remove(YamlTextEditor.pathOf(key))
@@ -165,7 +165,7 @@ internal object ServerOpsConfigStore {
         if (!result.first) throw ServerOpsFailure.noKey(managed.relative + " 里没有 " + key)
         validateCandidate(managed.format, result.second)
         val backup = backup(file)
-        write(file, result.second)
+        write(file, result.second, managed.format)
         return ConfigUnsetResult(
             file = managed.id,
             key = key,
@@ -209,12 +209,19 @@ internal object ServerOpsConfigStore {
         return canonical
     }
 
-    private fun loadText(file: File): String {
+    private fun loadText(file: File, format: Format): String {
         if (file.length() > MAX_BYTES) throw ServerOpsFailure.invalid("文件超过 2MB，拒绝在线编辑")
-        return String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)
+        return String(Files.readAllBytes(file.toPath()), charsetOf(format))
     }
 
-    private fun write(file: File, text: String) {
+    /**
+     * 字节边界字符集：`.properties` 按规范是 ISO-8859-1（非 ASCII 走 `XXXX` 转义），
+     * YAML 是 UTF-8。properties 用错字符集会把管理员手写的转义或旧文件字节读写成乱码。
+     */
+    private fun charsetOf(format: Format): java.nio.charset.Charset =
+        if (format == Format.PROPERTIES) StandardCharsets.ISO_8859_1 else StandardCharsets.UTF_8
+
+    private fun write(file: File, text: String, format: Format) {
         val directory = file.parentFile ?: throw ServerOpsFailure.invalid("目标文件没有父目录")
         if (!directory.isDirectory) directory.mkdirs()
         val temp = File(directory, file.name + ".tmp-serverops-" + UUID.randomUUID())
@@ -223,7 +230,7 @@ internal object ServerOpsConfigStore {
             val ownerOnly = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
             runCatching { Files.createFile(temp.toPath(), ownerOnly) }.recoverCatching { Files.createFile(temp.toPath()) }
             copyAcl(file, temp)
-            Files.write(temp.toPath(), text.toByteArray(StandardCharsets.UTF_8))
+            Files.write(temp.toPath(), text.toByteArray(charsetOf(format)))
             copyPermissions(file, temp)
             val atomic = runCatching {
                 Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)

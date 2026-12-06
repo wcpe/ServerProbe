@@ -29,7 +29,7 @@ import taboolib.module.configuration.Type
 object ConfigJsonCodec : JsonCodec {
 
     /** Gson 实例线程安全（无状态序列化），全局共享一个。 */
-    private val gson = Gson()
+    private val gson = com.google.gson.GsonBuilder().serializeNulls().create()
 
     override fun encode(value: Any?): String = when (value) {
         null -> "null"

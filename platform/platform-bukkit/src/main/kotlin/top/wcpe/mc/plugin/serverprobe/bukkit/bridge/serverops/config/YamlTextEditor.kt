@@ -30,7 +30,8 @@ internal class YamlTextEditor(text: String) {
         val loaded = try {
             safeYaml().load<Any?>(text)
         } catch (error: YAMLException) {
-            throw ServerOpsFailure.invalid("YAML 解析失败，无法在线编辑；出于配置脱敏要求，出错原文片段不回显")
+            // cause 链保留供服务端日志排查；回执只取外层 message，原文片段不出桥。
+            throw ServerOpsFailure("INVALID_PAYLOAD", "YAML 解析失败，无法在线编辑；出于配置脱敏要求，出错原文片段不回显", error)
         }
         root = when (loaded) {
             null -> LinkedHashMap()
@@ -115,7 +116,7 @@ internal class YamlTextEditor(text: String) {
     private fun parseScalar(rawValue: String): Any? = try {
         safeYaml().load<Any?>(rawValue)
     } catch (error: YAMLException) {
-        throw ServerOpsFailure.invalid("值不是合法 YAML 标量，原文不回显")
+        throw ServerOpsFailure("INVALID_PAYLOAD", "值不是合法 YAML 标量，原文不回显", error)
     }
 
     /**
@@ -182,6 +183,7 @@ internal class YamlTextEditor(text: String) {
         val options = DumperOptions()
         options.defaultFlowStyle = DumperOptions.FlowStyle.FLOW
         options.width = 200
+        options.splitLines = false
         return Yaml(options).dump(values).trim()
     }
 

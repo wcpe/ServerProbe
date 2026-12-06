@@ -1,5 +1,9 @@
 package top.wcpe.mc.plugin.serverprobe.api.bridge;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * 一条业务指令的执行结果，不可变。
  *
@@ -8,16 +12,21 @@ package top.wcpe.mc.plugin.serverprobe.api.bridge;
  */
 public final class BridgeCommandResult {
 
-    private static final BridgeCommandResult EMPTY_OK = new BridgeCommandResult(true, "", "");
+    private static final BridgeCommandResult EMPTY_OK = new BridgeCommandResult(true, "", "", null);
 
     private final boolean success;
     private final String output;
     private final String error;
+    private final Map<String, String> metadata;
 
-    private BridgeCommandResult(boolean success, String output, String error) {
+    private BridgeCommandResult(boolean success, String output, String error, Map<String, String> metadata) {
         this.success = success;
         this.output = nullToEmpty(output);
         this.error = nullToEmpty(error);
+        this.metadata = Collections.unmodifiableMap(
+                metadata == null
+                        ? new LinkedHashMap<String, String>()
+                        : new LinkedHashMap<String, String>(metadata));
     }
 
     /** 成功且无输出。 */
@@ -27,12 +36,25 @@ public final class BridgeCommandResult {
 
     /** 成功并带输出；null 视为空串。 */
     public static BridgeCommandResult ok(String output) {
-        return new BridgeCommandResult(true, output, "");
+        return new BridgeCommandResult(true, output, "", null);
     }
 
     /** 失败并带可读原因；null 视为空串。 */
     public static BridgeCommandResult fail(String error) {
-        return new BridgeCommandResult(false, "", error);
+        return new BridgeCommandResult(false, "", error, null);
+    }
+
+    /**
+     * 失败并带可读原因与结构化诊断元数据。
+     *
+     * <p>元数据放机器可读的附加信息（如超时动作的 {@code operationId}），
+     * 让控制面不必从人可读错误文本里解析关键字段；人可读消息仍原样保留。</p>
+     *
+     * @param error    可读失败原因；可为 null（视为空串）
+     * @param metadata 结构化诊断信息；可为 null（视为空映射）
+     */
+    public static BridgeCommandResult fail(String error, Map<String, String> metadata) {
+        return new BridgeCommandResult(false, "", error, metadata);
     }
 
     /**
@@ -51,7 +73,7 @@ public final class BridgeCommandResult {
      * @param error  可读失败原因；可为 null（视为空串）
      */
     public static BridgeCommandResult ofFailure(String output, String error) {
-        return new BridgeCommandResult(false, output, error);
+        return new BridgeCommandResult(false, output, error, null);
     }
 
     /** 是否成功。布尔访问器用 {@code get} 前缀（ADR-13）。 */
@@ -69,6 +91,11 @@ public final class BridgeCommandResult {
         return error;
     }
 
+    /** 结构化诊断元数据（不可变、永不为 null；无附加信息时为空映射）。 */
+    public Map<String, String> getMetadata() {
+        return metadata;
+    }
+
     @Override
     public boolean equals(Object other) {
         if (this == other) {
@@ -78,7 +105,8 @@ public final class BridgeCommandResult {
             return false;
         }
         BridgeCommandResult that = (BridgeCommandResult) other;
-        return success == that.success && output.equals(that.output) && error.equals(that.error);
+        return success == that.success && output.equals(that.output) && error.equals(that.error)
+                && metadata.equals(that.metadata);
     }
 
     @Override
@@ -86,6 +114,7 @@ public final class BridgeCommandResult {
         int result = success ? 1 : 0;
         result = 31 * result + output.hashCode();
         result = 31 * result + error.hashCode();
+        result = 31 * result + metadata.hashCode();
         return result;
     }
 
