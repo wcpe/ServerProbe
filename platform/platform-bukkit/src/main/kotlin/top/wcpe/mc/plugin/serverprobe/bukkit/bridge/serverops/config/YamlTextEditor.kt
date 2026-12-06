@@ -1,6 +1,9 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config
 
 import org.yaml.snakeyaml.DumperOptions
+import org.yaml.snakeyaml.LoaderOptions
+import org.yaml.snakeyaml.constructor.SafeConstructor
+import org.yaml.snakeyaml.error.YAMLException
 import org.yaml.snakeyaml.Yaml
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFailure
 
@@ -24,7 +27,11 @@ internal class YamlTextEditor(text: String) {
     private val root: LinkedHashMap<String, Any?>
 
     init {
-        val loaded = Yaml().load<Any?>(text)
+        val loaded = try {
+            safeYaml().load<Any?>(text)
+        } catch (error: YAMLException) {
+            throw ServerOpsFailure.invalid("YAML 解析失败，无法在线编辑；出于配置脱敏要求，出错原文片段不回显")
+        }
         root = when (loaded) {
             null -> LinkedHashMap()
             is Map<*, *> -> deepMap(loaded)
@@ -49,8 +56,10 @@ internal class YamlTextEditor(text: String) {
         val parent = ensureParent(path.dropLast(1))
         val key = path.last()
         val existing = parent[key]
-        if (existing is Map<*, *> && (existing as Map<*, *>).isNotEmpty() && value !is Map<*, *>) {
-            throw ServerOpsFailure.invalid("${path.joinToString(".")} 是一个分组，不能用标量覆盖")
+        if (existing is Map<*, *> && existing.isNotEmpty()) {
+            // 非空分组一律拒绝覆盖——即使新值本身是映射：`config.set` 是叶子写入动作，
+            // 用 `{}` 或内联映射顶掉整个分组等价于无声删除分组的全部既有键。
+            throw ServerOpsFailure.invalid("${path.joinToString(".")} 是一个非空分组，不能整体覆盖；请逐叶子写入")
         }
         val created = !parent.containsKey(key)
         parent[key] = value
@@ -103,7 +112,17 @@ internal class YamlTextEditor(text: String) {
     }
 
     /** 把调用方给的标量文本解析回类型化值（`true`→布尔、`[a,b]`→列表、引号串→字符串）。 */
-    private fun parseScalar(rawValue: String): Any? = Yaml().load<Any?>(rawValue)
+    private fun parseScalar(rawValue: String): Any? = try {
+        safeYaml().load<Any?>(rawValue)
+    } catch (error: YAMLException) {
+        throw ServerOpsFailure.invalid("值不是合法 YAML 标量，原文不回显")
+    }
+
+    /**
+     * 安全解析器：只允许标准类型（map/list/scalar），拒绝 `!!类名` 全局标签的任意
+     * Java 对象反序列化——旧服务端捆绑的 SnakeYAML 默认构造器允许该攻击面。
+     */
+    private fun safeYaml(): Yaml = Yaml(SafeConstructor(LoaderOptions()))
 
     /** 逐级取得（必要时创建）父级映射；路径撞上标量/列表时报可读错误。 */
     private fun ensureParent(parentPath: List<String>): LinkedHashMap<String, Any?> {
@@ -155,8 +174,16 @@ internal class YamlTextEditor(text: String) {
         if (path.isEmpty() || path.any { it.isBlank() }) throw ServerOpsFailure.invalid("配置键不能为空")
     }
 
-    private fun formatList(values: List<*>): String =
-        values.joinToString(", ", "[", "]") { it?.toString() ?: "null" }
+    /**
+     * 列表展示走 SnakeYAML FLOW 风格 dump——含逗号/冒号的字符串项会被正确加引号，
+     * 管理员按显示值原样写回时不会把一项拆成多项。
+     */
+    private fun formatList(values: List<*>): String {
+        val options = DumperOptions()
+        options.defaultFlowStyle = DumperOptions.FlowStyle.FLOW
+        options.width = 200
+        return Yaml(options).dump(values).trim()
+    }
 
     companion object {
         /** 按点号拆键路径；空段会被跳过。 */
