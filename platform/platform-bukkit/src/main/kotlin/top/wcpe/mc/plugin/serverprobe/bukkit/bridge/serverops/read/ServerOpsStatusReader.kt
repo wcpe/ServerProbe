@@ -19,7 +19,7 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsRule
  * ## 必须主线程
  *
  * `Bukkit.getOnlinePlayers()` / `World.loadedChunks` 等须在主线程访问，调用方
- * （[ServerOpsBusinessProvider]）统一经 [ServerOpsMainThread] 切回主线程。
+ * （ServerOpsBusinessProvider）统一经 [ServerOpsMainThread] 切回主线程。
  */
 internal object ServerOpsStatusReader {
 

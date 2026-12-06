@@ -5,7 +5,7 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core
  *
  * 业务桥约定 Provider「绝不抛异常、失败返回 ActionResult.fail」，但动作内部几十处校验
  * 若每处都手写 `return ActionResult.fail(...)`，主流程会被返回值判断切碎。这里用异常承载
- * 失败，由 [ServerOpsBusinessProvider.dispatch] 统一转成 `ActionResult.fail(code, message)`——
+ * 失败，由 ServerOpsBusinessProvider.dispatch 统一转成 `ActionResult.fail(code, message)`——
  * 异常只在域内部流转，不会穿过桥的边界。
  *
  * @property code 机器可读错误码；必须落在 manifest 声明的 errorCodes 内。
