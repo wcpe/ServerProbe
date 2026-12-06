@@ -155,7 +155,8 @@ class SqlitePacketForensicsStoreTest {
             hooks = SqlitePacketForensicsStore.Hooks(
                 startupCompactor = {
                     compactEntered.countDown()
-                    if (!releaseCompact.await(5, TimeUnit.SECONDS)) {
+                    // 与上方 await 同口径：慢盘上等待窗口要够宽
+                    if (!releaseCompact.await(30, TimeUnit.SECONDS)) {
                         error("测试未及时释放启动整理")
                     }
                 },
@@ -163,7 +164,9 @@ class SqlitePacketForensicsStoreTest {
         )
         try {
             val now = System.currentTimeMillis()
-            assertTrue(compactEntered.await(5, TimeUnit.SECONDS), "启动整理未开始")
+            // 预算给足 30 秒：启动整理要等库初始化（建 schema/索引）完成，机械盘高负载或
+            // CI 慢 runner 上 5 秒会假红（本机实测全量并发跑时偶发失败、隔离执行必过）。
+            assertTrue(compactEntered.await(30, TimeUnit.SECONDS), "启动整理未开始")
             assertTrue(store.isPreparing())
             assertFalse(store.status().available)
             repeat(100) { assertFalse(store.enqueue(observation(now - 1)), "整理期不得假装接收写入") }
