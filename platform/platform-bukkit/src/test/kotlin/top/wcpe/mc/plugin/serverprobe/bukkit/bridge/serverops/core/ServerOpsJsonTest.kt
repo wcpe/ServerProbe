@@ -3,6 +3,7 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ClassloaderEntry
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.PluginDetailResult
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.PluginPermissionEntry
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.RuntimeServerSection
@@ -74,5 +75,14 @@ class ServerOpsJsonTest {
 
         assertTrue(encoded.contains("\"whitelist\":false"), encoded)
         assertTrue(encoded.contains("\"hasWhitelistPermission\":true"), encoded)
+    }
+
+    @Test
+    @DisplayName("类加载器条目编码后同时保留类型名与标识")
+    fun keepsClassloaderTypeAndIdentityTogether() {
+        val encoded = ServerOpsJson.encode(ClassloaderEntry(`class` = "PluginClassLoader", identity = 42))
+
+        assertTrue(encoded.contains("\"class\":\"PluginClassLoader\""), encoded)
+        assertTrue(encoded.contains("\"identity\":42"), encoded)
     }
 }

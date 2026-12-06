@@ -320,6 +320,7 @@ internal object ServerOpsJson {
             "averagePerChunk" to literalize(value.averagePerChunk),
     )
     private fun wireClassloaderEntry(value: ClassloaderEntry): Map<String, Any?> = linkedMapOf(
+            "class" to literalize(value.`class`),
             "identity" to literalize(value.identity),
     )
     private fun wireClassloaderSection(value: ClassloaderSection): Map<String, Any?> = linkedMapOf(

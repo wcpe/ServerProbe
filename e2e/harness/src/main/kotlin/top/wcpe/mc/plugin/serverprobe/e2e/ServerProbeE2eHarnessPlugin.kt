@@ -865,9 +865,16 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             val kept = expiration != null && expiration.time >= expiresAt.time
             kept
         }
-        serverOpsDispatch("player.action", mapOf("action" to "pardon", "player" to player))
+        val pardon = serverOpsDispatch("player.action", mapOf("action" to "pardon", "player" to player.lowercase()))
+        serverOpsAssert("serverops-ban-pardon-case-insensitive", pardon.getSuccess(), pardon)
+        val cleared = callMainThread {
+            Bukkit.getBanList<org.bukkit.BanList<*>>(org.bukkit.BanList.Type.NAME)
+                .banEntries.none { it.target.equals(player, ignoreCase = true) }
+        }
         resultWriter?.assertTrue("serverops-ban-expiration-preserved", preserved, player)
+        resultWriter?.assertTrue("serverops-ban-case-pardon-on-disk", cleared, player)
         check(preserved) { "重复封禁覆盖了原临时封禁到期时间" }
+        check(cleared) { "大小写不同的解封请求未移除原封禁" }
     }
 
     /** 两个 bot 一个入白名单一个不入：enable 踢后者，remove 再踢前者，回执与在线状态双重核对。 */
@@ -876,11 +883,26 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         val add = serverOpsDispatch("whitelist.update", mapOf("action" to "add", "player" to SERVEROPS_BOT_ONE))
         serverOpsAssert("serverops-whitelist-add", add.getSuccess(), add)
 
+        val opSecond = serverOpsDispatch("player.action", mapOf("action" to "op", "player" to SERVEROPS_BOT_TWO))
+        serverOpsAssert("serverops-whitelist-prepare-op", opSecond.getSuccess(), opSecond)
         val enable = serverOpsDispatch("whitelist.update", mapOf("action" to "enable"))
         serverOpsAssert(
-            "serverops-whitelist-enable-kicks-unlisted",
-            enable.getSuccess() && enable.getOutputJson().contains("\"kicked\":[\"" + SERVEROPS_BOT_TWO + "\"]"),
+            "serverops-whitelist-enable-keeps-unlisted-op",
+            enable.getSuccess() && !enable.getOutputJson().contains(SERVEROPS_BOT_TWO),
             enable,
+        )
+        val opStillOnline = callMainThread { Bukkit.getPlayerExact(SERVEROPS_BOT_TWO) != null }
+        resultWriter?.assertTrue("serverops-whitelist-op-stays-online", opStillOnline, SERVEROPS_BOT_TWO)
+        check(opStillOnline) { "未列名 OP 被白名单启用误踢" }
+
+        val deopSecond = serverOpsDispatch("player.action", mapOf("action" to "deop", "player" to SERVEROPS_BOT_TWO))
+        serverOpsAssert("serverops-whitelist-prepare-deop", deopSecond.getSuccess(), deopSecond)
+        serverOpsDispatch("whitelist.update", mapOf("action" to "disable"))
+        val reenable = serverOpsDispatch("whitelist.update", mapOf("action" to "enable"))
+        serverOpsAssert(
+            "serverops-whitelist-enable-kicks-unlisted",
+            reenable.getSuccess() && reenable.getOutputJson().contains("\"kicked\":[\"" + SERVEROPS_BOT_TWO + "\"]"),
+            reenable,
         )
         assertPlayerOffline(SERVEROPS_BOT_TWO, "serverops-whitelist-enable-offline")
         val firstStillOnline = callMainThread { Bukkit.getPlayerExact(SERVEROPS_BOT_ONE) != null }
