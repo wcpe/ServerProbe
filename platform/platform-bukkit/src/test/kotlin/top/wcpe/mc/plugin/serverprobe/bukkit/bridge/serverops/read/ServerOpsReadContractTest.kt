@@ -60,12 +60,12 @@ class ServerOpsReadContractTest {
     )
 
     @Test
-    @DisplayName("state 服务器分区键集合（含 hasWhitelistPermission 已移除的核对）")
+    @DisplayName("state 服务器分区键集合")
     fun runtimeServerKeys() = assertKeys(
         RuntimeServerSection::class,
         "name", "version", "bukkitVersion", "motd", "port", "ip", "onlinePlayers", "maxPlayers",
         "onlineMode", "whitelist", "defaultGamemode", "viewDistance", "simulationDistance", "idleTimeout",
-        "allowNether", "allowEnd", "connectionThrottle", "spawnRadius", "uptimeMs",
+        "allowNether", "allowEnd", "connectionThrottle", "spawnRadius", "uptimeMs", "hasWhitelistPermission",
     )
 
     @Test
@@ -154,8 +154,7 @@ class ServerOpsReadContractTest {
             "name", "version", "enabled", "main", "apiVersion", "authors", "depends", "softDepends",
             "loadBefore", "missingDepends", "missingSoftDepends", "listeners", "permissions", "commands",
         )
-        // permissions 元素为手工组装的字面键 Map（name/default/children），不是 data class——
-        // children 的子权限名键含 `.`，序列化分裂问题待 core 层统一修复，见采集处注释。
+        assertKeys(PluginPermissionEntry::class, "name", "default", "children")
     }
 
     @Test

@@ -166,4 +166,16 @@ class YamlTextEditorTest {
         assertTrue(rendered.contains("other: true"))
         assertFalse(YamlTextEditor(rendered).entries(100).any { it.path == "legacy" })
     }
+
+    @Test
+    @DisplayName("删除最后一个子键时一并清理空父级块")
+    fun removesEmptyParentsAfterDeletingLastChild() {
+        val editor = YamlTextEditor("serverops-e2e:\n  value: real-server\nother: true")
+
+        assertTrue(editor.remove(listOf("serverops-e2e", "value")))
+        val rendered = editor.render()
+
+        assertFalse(rendered.contains("serverops-e2e:"))
+        assertTrue(rendered.contains("other: true"))
+    }
 }

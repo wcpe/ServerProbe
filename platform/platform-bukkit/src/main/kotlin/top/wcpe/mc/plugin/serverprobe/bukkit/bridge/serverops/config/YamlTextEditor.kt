@@ -16,8 +16,8 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFail
  * - 值为内联字符串/数字/布尔/内联列表时原样展示，子块不展开为叶子（由递归入口决定）；
  * - 找不到父级时按键路径自动补齐父块（只补映射层，不补列表）。
  */
-@Suppress("LoopWithTooManyJumpStatements")
-// 行扫描器天然需要「命中即跳出 + 跳过空行/注释」两个跳转；拆成递归只会把同一个状态机写得更长。
+@Suppress("LoopWithTooManyJumpStatements", "TooManyFunctions")
+// 行扫描器是围绕同一份行缓冲的紧凑状态机；拆出多个类型只会把索引与缩进不变量分散得更难审。
 internal class YamlTextEditor(text: String) {
 
     private val lines: MutableList<String> = text.split("\n").toMutableList()
@@ -91,7 +91,20 @@ internal class YamlTextEditor(text: String) {
             val lineIndent = indentOf(line)
             if (lineIndent > indent || (lineIndent == indent && isListItem(line))) lines.removeAt(index) else break
         }
+        pruneEmptyParents(path)
         return true
+    }
+
+    /** 删除叶子后自内向外清掉只剩空壳的父级块，避免“删除成功但配置仍保留空分组”。 */
+    private fun pruneEmptyParents(path: List<String>) {
+        for (size in path.size - 1 downTo 1) {
+            val index = find(path.subList(0, size))
+            if (index < 0) return
+            val indent = indentOf(lines[index])
+            val next = nextMeaningful(index + 1)
+            if (next != null && !leavesBlock(lines[next], indent)) return
+            lines.removeAt(index)
+        }
     }
 
     /** 渲染回文本（保留原文件的行尾风格：末尾无换行时不补）。 */

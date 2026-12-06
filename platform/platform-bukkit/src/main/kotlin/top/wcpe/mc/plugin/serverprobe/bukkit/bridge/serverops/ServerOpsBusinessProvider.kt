@@ -11,7 +11,6 @@ import top.wcpe.mc.plugin.serverprobe.api.bridge.DomainManifest
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ProviderHealth
 import top.wcpe.mc.plugin.serverprobe.api.bridge.RiskLevel
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
-import top.wcpe.mc.plugin.serverprobe.core.json.Json
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
@@ -21,6 +20,7 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config.ServerOpsCo
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFailure
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsMainThread
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsPayload
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsJson
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsExtras
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsIntrospect
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsRuntimeReader
@@ -95,7 +95,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
     @Suppress("TooGenericExceptionCaught")
     // 桥约定 Provider 绝不把异常抛出去；任何 Throwable 都必须转成失败回执。
     override fun dispatch(request: ActionRequest): ActionResult = try {
-        ActionResult.ok(Json.encode(handle(request.action, request.payloadJson)))
+        ActionResult.ok(ServerOpsJson.encode(handle(request.action, request.payloadJson)))
     } catch (failure: ServerOpsFailure) {
         ActionResult.fail(failure.code, failure.message)
     } catch (error: Throwable) {

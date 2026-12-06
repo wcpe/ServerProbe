@@ -101,6 +101,7 @@ internal object ServerOpsRuntimeReader {
             connectionThrottle = runCatching { server.connectionThrottle }.getOrDefault(-1),
             spawnRadius = runCatching { Bukkit.getSpawnRadius() }.getOrDefault(-1),
             uptimeMs = runCatching { java.lang.management.ManagementFactory.getRuntimeMXBean().uptime }.getOrDefault(0L),
+            hasWhitelistPermission = true,
         )
     }
 
@@ -466,6 +467,7 @@ internal data class RuntimeServerSection(
     val connectionThrottle: Long,
     val spawnRadius: Int,
     val uptimeMs: Long,
+    val hasWhitelistPermission: Boolean,
 )
 
 /** `state` 中单个世界的完整条目。 */

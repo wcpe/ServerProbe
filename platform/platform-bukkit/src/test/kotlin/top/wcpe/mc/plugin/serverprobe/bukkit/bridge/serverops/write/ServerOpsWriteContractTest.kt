@@ -41,11 +41,11 @@ class ServerOpsWriteContractTest {
 
     @Test
     @DisplayName("whitelist.update 回执键集合")
-    fun whitelistKeys() = assertKeys(ServerOpsControl.WhitelistReceipt::class, "action", "enabled", "players")
+    fun whitelistKeys() = assertKeys(ServerOpsControl.WhitelistReceipt::class, "action", "enabled", "players", "kicked")
 
     @Test
     @DisplayName("player.action 回执键集合")
-    fun playerActionKeys() = assertKeys(ServerOpsControl.PlayerActionReceipt::class, "player", "action", "ok")
+    fun playerActionKeys() = assertKeys(ServerOpsControl.PlayerActionReceipt::class, "player", "action", "ok", "changed", "note")
 
     @Test
     @DisplayName("标题/动作栏回执键集合")

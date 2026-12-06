@@ -24,11 +24,14 @@ import org.bukkit.plugin.java.JavaPlugin
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import java.io.File
 import java.lang.reflect.Proxy
+import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
 /** ServerProbe 的独立第三方 E2E 消费者，负责与 的真实判定。 */
@@ -65,6 +68,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
     /** 场景里被真正派发过的域；非空即证明查询路径违规派发。 */
     private val healthDispatchedDomains = ConcurrentHashMap.newKeySet<String>()
     private val foliaPlayers = ConcurrentHashMap.newKeySet<String>()
+    private val serverOpsPlayers = ConcurrentHashMap.newKeySet<String>()
     private val foliaPlayersSeparated = AtomicBoolean(false)
     private val foliaLoadEnabled = AtomicBoolean(false)
     private val foliaLoadRuns = AtomicInteger()
@@ -122,6 +126,8 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             // 这里再写就太晚了：TabooLib 在 LOAD 阶段已读完并缓存了配置。
             E2eScenario.INCISION_STARTUP -> Unit
             E2eScenario.MCP_DIAGNOSTICS_PAPER -> Unit
+            // serverops 真机写动作场景的 config.yml 由 prepare 任务在服启动前写入，LOAD 阶段不能再改。
+            E2eScenario.SERVEROPS_REALTIME -> Unit
             // 代理端托管：后端不铺配置、不起夹具（夹具与断言都在代理侧，见 harness-managed-*）。
             E2eScenario.MANAGED_CONFIG_BUNGEE,
             E2eScenario.MANAGED_CONFIG_VELOCITY,
@@ -166,6 +172,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             E2eScenario.MANAGED_CONFIG_PAPER188 -> startManagedScenario()
             E2eScenario.MANAGED_CONFIG_PAPER1211 -> startManagedScenario()
             E2eScenario.MANAGED_AUTH_REJECT -> startManagedScenario()
+            E2eScenario.SERVEROPS_REALTIME -> startServerOpsRealtimeScenario()
             E2eScenario.READ_API,
             E2eScenario.INCISION_STARTUP,
             E2eScenario.NETWORK_FORENSICS_BUNGEE,
@@ -231,7 +238,9 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             scenario == E2eScenario.MANAGED_CONFIG ||
             scenario == E2eScenario.MANAGED_CONFIG_PAPER188 ||
             scenario == E2eScenario.MANAGED_CONFIG_PAPER1211 ||
-            scenario == E2eScenario.MANAGED_AUTH_REJECT
+            scenario == E2eScenario.MANAGED_AUTH_REJECT ||
+            // serverops 真机场景同样等 ServerLoadEvent：探针注册完业务域后才允许派发动作。
+            scenario == E2eScenario.SERVEROPS_REALTIME
         if (!needsStartupEvent) return
         if (runCatching { Class.forName("org.bukkit.event.server.ServerLoadEvent", false, javaClass.classLoader) }.isFailure) {
             // 旧版服务端（1.8~1.12）没有 ServerLoadEvent：按固定延时进场景，否则永远等不到“启动完成”信号。
@@ -246,6 +255,9 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
     fun onPlayerJoin(event: PlayerJoinEvent) {
         if (scenario == E2eScenario.FOLIA_OBSERVED_REGIONS) {
             foliaPlayers += event.player.name
+        }
+        if (scenario == E2eScenario.SERVEROPS_REALTIME) {
+            serverOpsPlayers += event.player.name
         }
     }
 
@@ -756,6 +768,211 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
     }
 
     private fun jsonString(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    /** serverops 真机场景：两个真实 bot 在线，验收序列化、配置删除、封禁保护与白名单踢出。 */
+    private fun startServerOpsRealtimeScenario() {
+        Thread({
+            runCatching { validateServerOpsRealtime() }
+                .onSuccess { details -> runSync { pass("serverops 真机写动作验收通过", details) } }
+                .onFailure { error ->
+                    runSync { fail("serverops 真机验收失败:" + (error.message ?: error.javaClass.simpleName)) }
+                }
+        }, "serverprobe-e2e-serverops").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** 在真实 Paper 进程内通过生产 Provider 派发动作；所有行为断言仍回到状态所有者一侧复核。 */
+    private fun validateServerOpsRealtime(): Map<String, String> {
+        check(ServerProbeAPI.awaitAvailable(FACADE_AWAIT_MS)) { "ServerProbe 对外门面未就绪" }
+        Thread.sleep(SERVEROPS_PROVIDER_SETTLE_MS)
+        awaitServerOpsPlayers()
+
+        val state = serverOpsDispatch("state")
+        serverOpsAssert(
+            "serverops-state-whitelist-capability",
+            state.getSuccess() &&
+                state.getOutputJson().contains("\"whitelist\"") &&
+                state.getOutputJson().contains("\"hasWhitelistPermission\":true"),
+            state,
+        )
+
+        val detail = serverOpsDispatch("plugin.detail", mapOf("plugin" to SERVEROPS_HARNESS_PLUGIN))
+        val children = childrenObjectOf(detail.getOutputJson())
+        serverOpsAssert(
+            "serverops-plugin-detail-dotted-children",
+            detail.getSuccess() &&
+                children.contains("\"serverprobe.e2e.parent\":true") &&
+                children.contains("\"serverprobe.e2e.parent.child\":true"),
+            detail,
+        )
+
+        validateServerOpsConfigUnset()
+        validateServerOpsWhitelistKicks()
+        validateServerOpsTemporaryBanProtection()
+        return mapOf(
+            "players" to (SERVEROPS_BOT_ONE + "," + SERVEROPS_BOT_TWO),
+            "pluginDetailChildren" to children,
+        )
+    }
+
+    /** config.unset 不能只删叶子还留下空父块；这里以磁盘最终内容为准。 */
+    private fun validateServerOpsConfigUnset() {
+        val key = "serverops-e2e.value"
+        val set = serverOpsDispatch(
+            "config.set",
+            mapOf("file" to "bukkit.yml", "key" to key, "value" to "real-server"),
+        )
+        serverOpsAssert("serverops-config-write", set.getSuccess() && set.getOutputJson().contains("\"backup\""), set)
+        val bukkit = File(System.getProperty("user.dir"), "bukkit.yml")
+        val written = bukkit.readText().contains("serverops-e2e:") && bukkit.readText().contains("value: real-server")
+        resultWriter?.assertTrue("serverops-config-write-on-disk", written, bukkit.path)
+        check(written) { "bukkit.yml 未写入 serverops-e2e.value" }
+
+        val unset = serverOpsDispatch("config.unset", mapOf("file" to "bukkit.yml", "key" to key))
+        serverOpsAssert("serverops-config-unset", unset.getSuccess(), unset)
+        val removed = !bukkit.readText().contains("serverops-e2e:")
+        resultWriter?.assertTrue("serverops-config-unset-on-disk", removed, bukkit.path)
+        check(removed) { "bukkit.yml 未删除 serverops-e2e 块" }
+    }
+
+    /** 先注入真实临时封禁，再经生产动作重复封禁；原到期时间必须仍在状态所有者一侧存在。 */
+    private fun validateServerOpsTemporaryBanProtection() {
+        val player = SERVEROPS_BOT_ONE
+        val expiresAt = Date(System.currentTimeMillis() + SERVEROPS_TEMP_BAN_DURATION_MS)
+        serverOpsDispatch("player.action", mapOf("action" to "pardon", "player" to player))
+        callMainThread {
+            val banList = Bukkit.getBanList<org.bukkit.BanList<*>>(org.bukkit.BanList.Type.NAME) as org.bukkit.ban.ProfileBanList
+            val profile = serverOpsBanProfile(player)
+            banList.addBan<org.bukkit.BanEntry<com.destroystokyo.paper.profile.PlayerProfile>>(profile, "预设临时封禁", expiresAt, null)
+            true
+        }
+
+        val duplicate = serverOpsDispatch(
+            "player.action",
+            mapOf("action" to "ban", "player" to player, "reason" to "重复封禁不应覆盖"),
+        )
+        serverOpsAssert(
+            "serverops-ban-duplicate-noop",
+            duplicate.getSuccess() && duplicate.getOutputJson().contains("\"changed\":false"),
+            duplicate,
+        )
+
+        val preserved = callMainThread {
+            val banList = Bukkit.getBanList<org.bukkit.BanList<*>>(org.bukkit.BanList.Type.NAME) as org.bukkit.ban.ProfileBanList
+            val expiration = banList.getBanEntry<org.bukkit.BanEntry<com.destroystokyo.paper.profile.PlayerProfile>>(serverOpsBanProfile(player))?.expiration
+            val kept = expiration != null && expiration.time >= expiresAt.time
+            kept
+        }
+        serverOpsDispatch("player.action", mapOf("action" to "pardon", "player" to player))
+        resultWriter?.assertTrue("serverops-ban-expiration-preserved", preserved, player)
+        check(preserved) { "重复封禁覆盖了原临时封禁到期时间" }
+    }
+
+    /** 两个 bot 一个入白名单一个不入：enable 踢后者，remove 再踢前者，回执与在线状态双重核对。 */
+    private fun validateServerOpsWhitelistKicks() {
+        resetServerOpsWhitelist()
+        val add = serverOpsDispatch("whitelist.update", mapOf("action" to "add", "player" to SERVEROPS_BOT_ONE))
+        serverOpsAssert("serverops-whitelist-add", add.getSuccess(), add)
+
+        val enable = serverOpsDispatch("whitelist.update", mapOf("action" to "enable"))
+        serverOpsAssert(
+            "serverops-whitelist-enable-kicks-unlisted",
+            enable.getSuccess() && enable.getOutputJson().contains("\"kicked\":[\"" + SERVEROPS_BOT_TWO + "\"]"),
+            enable,
+        )
+        assertPlayerOffline(SERVEROPS_BOT_TWO, "serverops-whitelist-enable-offline")
+        val firstStillOnline = callMainThread { Bukkit.getPlayerExact(SERVEROPS_BOT_ONE) != null }
+        resultWriter?.assertTrue("serverops-whitelist-keeps-listed-player", firstStillOnline, SERVEROPS_BOT_ONE)
+        check(firstStillOnline) { "已入白名单的玩家被误踢" }
+
+        val remove = serverOpsDispatch("whitelist.update", mapOf("action" to "remove", "player" to SERVEROPS_BOT_ONE))
+        serverOpsAssert(
+            "serverops-whitelist-remove-kicks-revoked",
+            remove.getSuccess() && remove.getOutputJson().contains("\"kicked\":[\"" + SERVEROPS_BOT_ONE + "\"]"),
+            remove,
+        )
+        assertPlayerOffline(SERVEROPS_BOT_ONE, "serverops-whitelist-remove-offline")
+
+        val disable = serverOpsDispatch("whitelist.update", mapOf("action" to "disable"))
+        serverOpsAssert("serverops-whitelist-cleanup-disable", disable.getSuccess(), disable)
+    }
+
+    /** 场景目录可能被上次失败复用；先把白名单开关与名单回到干净基线。 */
+    private fun resetServerOpsWhitelist() {
+        callMainThread {
+            Bukkit.setWhitelist(false)
+            Bukkit.getWhitelistedPlayers().toList().forEach { it.setWhitelisted(false) }
+            true
+        }
+    }
+
+    private fun awaitServerOpsPlayers() {
+        val deadline = System.currentTimeMillis() + SERVEROPS_PLAYER_WAIT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (serverOpsPlayers.contains(SERVEROPS_BOT_ONE) && serverOpsPlayers.contains(SERVEROPS_BOT_TWO)) return
+            Thread.sleep(SERVEROPS_POLL_MS)
+        }
+        error("serverops 场景未等到两个真实 bot 入服：" + serverOpsPlayers.joinToString(","))
+    }
+
+    private fun assertPlayerOffline(player: String, assertion: String) {
+        val deadline = System.currentTimeMillis() + SERVEROPS_ACTION_WAIT_MS
+        var offline = false
+        while (System.currentTimeMillis() < deadline) {
+            if (!callMainThread { Bukkit.getPlayerExact(player) != null }) {
+                offline = true
+                break
+            }
+            Thread.sleep(SERVEROPS_POLL_MS)
+        }
+        resultWriter?.assertTrue(assertion, offline, player)
+        check(offline) { player + " 被撤销白名单后仍在线" }
+    }
+
+    /** 在主线程读写 Bukkit 状态，并等待返回值；serverops 派发线程不得直接碰状态所有者。 */
+    private fun <T : Any> callMainThread(action: () -> T): T {
+        if (Bukkit.isPrimaryThread()) return action()
+        val latch = CountDownLatch(1)
+        val value = AtomicReference<T?>(null)
+        val failure = AtomicReference<Throwable?>(null)
+        runSync {
+            runCatching { value.set(action()) }.onFailure { failure.set(it) }
+            latch.countDown()
+        }
+        check(latch.await(SERVEROPS_ACTION_WAIT_MS, TimeUnit.MILLISECONDS)) { "主线程状态读取超时" }
+        failure.get()?.let { throw it }
+        return requireNotNull(value.get()) { "主线程状态读取未返回值" }
+    }
+
+    private fun serverOpsBanProfile(player: String): org.bukkit.profile.PlayerProfile {
+        val offline = Bukkit.getOfflinePlayer(player)
+        return Bukkit.createPlayerProfile(offline.uniqueId, offline.name ?: player)
+    }
+
+    /** `children` 的值是平铺布尔对象，取到第一个右括号即可；失败时返回空串让主断言给出原始回执。 */
+    private fun childrenObjectOf(output: String): String {
+        val start = output.indexOf("\"children\":{")
+        if (start < 0) return ""
+        val end = output.indexOf('}', start)
+        return if (end < 0) "" else output.substring(start, end + 1)
+    }
+
+    private fun serverOpsDispatch(action: String, payload: Map<String, Any> = emptyMap()): ActionResult =
+        ServerProbeAPI.businessHost().dispatch(
+            ActionRequest.of("serverops", action, payload, "serverops-realtime-" + action, null),
+        )
+
+    /** 登记机器断言后再硬失败，结果文件里既有一行断言也有可读回执。 */
+    private fun serverOpsAssert(name: String, passed: Boolean, result: ActionResult) {
+        val evidence = "success=" + result.getSuccess() +
+            " code=" + result.getErrorCode() +
+            " message=" + result.getErrorMessage() +
+            " output=" + result.getOutputJson().take(SERVEROPS_EVIDENCE_CHARS)
+        resultWriter?.assertTrue(name, passed, evidence)
+        check(passed) { name + " 未通过：" + evidence }
+    }
 
     /** 注册仅测试的 e2e Provider，再由回环 fixture 走真实桥协议下发命令。 */
     private fun startBridgeScenario() {
@@ -1396,6 +1613,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         MANAGED_CONFIG_BUNGEE("managed-config-bungee"),
         MANAGED_CONFIG_VELOCITY("managed-config-velocity"),
         NETWORK_FORENSICS_BUNGEE("network-forensics-bungee"),
+        SERVEROPS_REALTIME("serverops-realtime"),
         FOLIA_OBSERVED_REGIONS("folia-observed-regions"),
         MCP_DIAGNOSTICS_PAPER("mcp-diagnostics-paper"),
         MATRIX_SMOKE("matrix-smoke"),
@@ -1546,6 +1764,15 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         private const val WATCH_TARGET_VALUE = "mcp-watch-once"
         private const val OVERWORLD_DIMENSION = "minecraft:overworld"
         private const val NETHER_DIMENSION = "minecraft:the_nether"
+        private const val SERVEROPS_HARNESS_PLUGIN = "ServerProbeE2eHarness"
+        private const val SERVEROPS_BOT_ONE = "ServerOpsProbe1"
+        private const val SERVEROPS_BOT_TWO = "ServerOpsProbe2"
+        private const val SERVEROPS_PROVIDER_SETTLE_MS = 1_500L
+        private const val SERVEROPS_PLAYER_WAIT_MS = 30_000L
+        private const val SERVEROPS_ACTION_WAIT_MS = 10_000L
+        private const val SERVEROPS_TEMP_BAN_DURATION_MS = 600_000L
+        private const val SERVEROPS_POLL_MS = 200L
+        private const val SERVEROPS_EVIDENCE_CHARS = 360
     }
 }
 

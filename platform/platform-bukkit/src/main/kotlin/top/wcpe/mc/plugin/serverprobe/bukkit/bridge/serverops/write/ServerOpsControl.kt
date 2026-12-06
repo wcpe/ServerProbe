@@ -121,6 +121,7 @@ internal object ServerOpsControl {
         val action: String,
         val enabled: Boolean,
         val players: List<String>,
+        val kicked: List<String>,
     )
 
     /**
@@ -131,22 +132,51 @@ internal object ServerOpsControl {
      * 「服务端命令解析永远按预期分词」上，而 API 调用根本不经过字符串解析层。
      */
     fun updateWhitelist(action: String, player: String?): WhitelistReceipt {
-        when (action.lowercase()) {
+        val verb = action.lowercase()
+        when (verb) {
             "enable" -> Bukkit.setWhitelist(true)
             "disable" -> Bukkit.setWhitelist(false)
             "add", "remove" -> {
                 val name = requirePlayer(player)
                 val target = Bukkit.getOfflinePlayer(name)
-                target.setWhitelisted(action.lowercase() == "add")
+                target.setWhitelisted(verb == "add")
             }
             else -> throw ServerOpsFailure.invalid("未知白名单动作：" + action)
         }
+        val whitelistEnabled = runCatching { Bukkit.hasWhitelist() }.getOrDefault(false)
+        val kicked = if (whitelistEnabled && (verb == "enable" || verb == "remove")) {
+            kickUnwhitelistedOnlinePlayers()
+        } else {
+            emptyList()
+        }
         return WhitelistReceipt(
             action = action,
-            enabled = runCatching { Bukkit.hasWhitelist() }.getOrDefault(false),
+            enabled = whitelistEnabled,
             players = runCatching { Bukkit.getWhitelistedPlayers().map { it.name.orEmpty() }.filter { it.isNotEmpty() } }
                 .getOrDefault(emptyList()),
+            kicked = kicked,
         )
+    }
+
+    /*
+     * 白名单只拦新登录，不会自动处理已在线连接。启用白名单或移除玩家后必须把
+     * 已不再符合条件的在线玩家踢出，否则撤销访问要等玩家自己断线才生效。
+     * `enforce-whitelist=false` 时 OP 按原版语义可绕过。该开关在编译期 API 中存在，
+     * 老内核可能缺方法；直接调用并用运行期守卫退回严格模式，不为版本差异引入反射。
+     */
+    private fun kickUnwhitelistedOnlinePlayers(): List<String> {
+        val enforceOperators = runCatching { Bukkit.getServer().isWhitelistEnforced }.getOrDefault(true)
+        return Bukkit.getOnlinePlayers().mapNotNull { player ->
+            val shouldKick = !player.isWhitelisted && (enforceOperators || !player.isOp)
+            if (!shouldKick) {
+                null
+            } else {
+                runCatching {
+                    player.kickPlayer("你不在服务器白名单中")
+                    player.name
+                }.getOrNull()
+            }
+        }
     }
 
     /** 玩家治理回执。 */
@@ -154,6 +184,8 @@ internal object ServerOpsControl {
         val player: String,
         val action: String,
         val ok: Boolean,
+        val changed: Boolean,
+        val note: String,
     )
 
     /**
@@ -182,20 +214,10 @@ internal object ServerOpsControl {
                 val target = Bukkit.getOfflinePlayer(name)
                 target.setOp(verb == "op")
             }
-            "ban" -> {
-                val banList = Bukkit.getBanList<org.bukkit.BanList<*>>(org.bukkit.BanList.Type.NAME)
-                val effectiveReason = reason.ifBlank { "已被管理员封禁" }
-                banList.addBan(name, effectiveReason, null, null)
-                // 在线玩家立刻踢出；离线玩家下次登录时被封禁拦截。
-                runCatching { Bukkit.getPlayerExact(name)?.kickPlayer(effectiveReason) }
-            }
-            "pardon" -> {
-                val banList = Bukkit.getBanList<org.bukkit.BanList<*>>(org.bukkit.BanList.Type.NAME)
-                if (!banList.isBanned(name)) throw ServerOpsFailure("COMMAND_FAILED", "该玩家未被封禁：$name")
-                banList.pardon(name)
-            }
+            "ban" -> banPlayer(name, reason)?.let { return it }
+            "pardon" -> pardonPlayer(name)
         }
-        return PlayerActionReceipt(player = name, action = verb, ok = true)
+        return PlayerActionReceipt(player = name, action = verb, ok = true, changed = true, note = "")
     }
 
     private fun targetWorlds(worldName: String?): List<World> {
@@ -218,6 +240,58 @@ internal object ServerOpsControl {
             throw ServerOpsFailure.invalid("玩家名只接受 ASCII 字母/数字/下划线（最长 16）：$name")
         }
         return name
+    }
+
+    private fun banPlayer(name: String, reason: String): PlayerActionReceipt? {
+        val banList = Bukkit.getBanList<org.bukkit.BanList<Any>>(org.bukkit.BanList.Type.NAME)
+        val useProfileApi = runCatching { banList is org.bukkit.ban.ProfileBanList }.getOrDefault(false)
+        val profile = if (useProfileApi) banProfile(name) else null
+        val existing = if (useProfileApi && banList is org.bukkit.ban.ProfileBanList && profile != null) {
+            banList.getBanEntry(profile)
+        } else {
+            banList.getBanEntry(name)
+        }
+        val activeExistingBan = existing?.let { entry ->
+            val expires = entry.expiration
+            expires == null || expires.time > System.currentTimeMillis()
+        } == true
+        if (activeExistingBan) {
+            return PlayerActionReceipt(name, "ban", ok = true, changed = false, note = "已有有效封禁，未覆盖原到期时间")
+        }
+        val effectiveReason = reason.ifBlank { "已被管理员封禁" }
+        if (useProfileApi && banList is org.bukkit.ban.ProfileBanList && profile != null) {
+            banList.addBan(profile, effectiveReason, null as java.util.Date?, null)
+        } else {
+            banList.addBan(name, effectiveReason, null as java.util.Date?, null)
+        }
+        runCatching { Bukkit.getPlayerExact(name)?.kickPlayer(effectiveReason) }
+        return null
+    }
+
+    private fun pardonPlayer(name: String) {
+        val banList = Bukkit.getBanList<org.bukkit.BanList<Any>>(org.bukkit.BanList.Type.NAME)
+        val useProfileApi = runCatching { banList is org.bukkit.ban.ProfileBanList }.getOrDefault(false)
+        val profile = if (useProfileApi) banProfile(name) else null
+        val banned = if (useProfileApi && banList is org.bukkit.ban.ProfileBanList && profile != null) {
+            banList.isBanned(profile)
+        } else {
+            banList.isBanned(name)
+        }
+        if (!banned) throw ServerOpsFailure("COMMAND_FAILED", "该玩家未被封禁：$name")
+        if (useProfileApi && banList is org.bukkit.ban.ProfileBanList && profile != null) {
+            banList.pardon(profile)
+        } else {
+            banList.pardon(name)
+        }
+    }
+
+    /*
+     * Paper 1.20 的封禁列表运行态键是 PlayerProfile；把 String 传给泛型重载会在桥接方法里
+     * ClassCastException。统一经标准 Bukkit 档案对象写入，既不走 Paper 专有 API，也不碰字符串命令。
+     */
+    private fun banProfile(name: String): org.bukkit.profile.PlayerProfile {
+        val offline = Bukkit.getOfflinePlayer(name)
+        return Bukkit.createPlayerProfile(offline.uniqueId, offline.name ?: name)
     }
 
     private fun parseTime(raw: String): Long {

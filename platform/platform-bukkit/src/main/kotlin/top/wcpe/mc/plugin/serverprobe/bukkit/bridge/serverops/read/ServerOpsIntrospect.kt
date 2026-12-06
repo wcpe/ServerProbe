@@ -119,11 +119,8 @@ internal object ServerOpsIntrospect {
             org.bukkit.event.HandlerList.getRegisteredListeners(plugin).size
         }.getOrNull() ?: -1
         /*
-         * 权限 children 的键是子权限名（按惯例大量含 `.`，如 `foo.bar`）。嵌套在 data class 树内的
-         * Map 经 `Configuration.serialize` 序列化时，ObjectConverter 会把键里的 `.` 当层级分隔符分裂
-         * ——这是 core 序列化层（ConfigJsonCodec 的对象路径）的已知独立缺陷，与本域无关：
-         * 手工 Map 组装无法规避（分裂发生在 serialize 递归层而非组装层），故这里直接保留强类型，
-         * 把根治留给 core 的独立修复（serialize 对象路径字面键化，修复后全包受益）。
+         * 权限 children 的键是子权限名（常含点号）。采集结果仍保持强类型；
+         * 字面键保真由 ServerOpsJson 在编码边界完成，不能在这里重新退回手工 Map。
          */
         val permissions = runCatching {
             description.permissions?.map { permission ->
