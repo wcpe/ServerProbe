@@ -238,14 +238,17 @@ class ServerOpsBusinessProvider : BusinessProvider {
     private fun whitelistUpdate(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): ServerOpsControl.WhitelistReceipt {
         val action = ServerOpsPayload.requireString(payload, "action")
         val player = ServerOpsPayload.optionalString(payload, "player")
-        // 未缓存玩家的档案查询是阻塞网络 IO：先在业务线程完成解析，再进主线程变更，
-        // 否则运维添加白名单会卡住整个服务器刻循环直到 Mojang 查询返回。
-        val preResolved = if (player != null && action.lowercase() in listOf("add", "remove")) {
-            org.bukkit.Bukkit.getOfflinePlayer(player)
-        } else {
-            null
+        // 档案解析（可能阻塞网络 IO）与主线程变更作为一个整体被跟踪：
+        // 解析在工作线程完成不进主线程；总耗时超过等待预算时回执带操作号，
+        // 不会出现面板已失败、写入稍后仍落账却无法对账的状态。
+        return ServerOpsMainThread.trackedCall("调整白名单") {
+            val preResolved = if (player != null && action.lowercase() in listOf("add", "remove")) {
+                org.bukkit.Bukkit.getOfflinePlayer(player)
+            } else {
+                null
+            }
+            ServerOpsMainThread.call("调整白名单") { ServerOpsControl.updateWhitelist(action, player, preResolved) }
         }
-        return ServerOpsMainThread.call("调整白名单") { ServerOpsControl.updateWhitelist(action, player, preResolved) }
     }
 
     private fun playerAction(payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): ServerOpsControl.PlayerActionReceipt {

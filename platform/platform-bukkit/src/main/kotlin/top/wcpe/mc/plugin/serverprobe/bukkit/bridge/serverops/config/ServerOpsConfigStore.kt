@@ -291,7 +291,9 @@ internal object ServerOpsConfigStore {
         val unique = UUID.randomUUID().toString().substring(0, 8)
         val sequence = backupSequence.incrementAndGet().toString().padStart(12, '0')
         val target = File(file.parentFile, file.name + ".bak-" + LocalDateTime.now().format(STAMP) + "-" + sequence + "-" + unique)
-        Files.copy(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        // COPY_ATTRIBUTES 尽力保留属组/属主/权限位：只拷内容再套原权限位，
+        // 会在备份属组与原文件属组不一致时把凭据开放给错误的用户组。
+        Files.copy(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
         // 备份与原文件同为含凭据配置：自定义 ACL 与权限位一并复制，
         // 不能让共享主机上原本读不到原文件的账号从备份里读到。
         copyAcl(file, target)

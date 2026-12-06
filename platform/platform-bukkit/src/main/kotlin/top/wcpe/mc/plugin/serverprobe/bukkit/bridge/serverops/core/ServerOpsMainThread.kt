@@ -85,4 +85,46 @@ internal object ServerOpsMainThread {
 
     /** 查询跨超时边界的操作状态。 */
     fun operationStatus(id: String): ServerOpsOperations.StatusSnapshot = ServerOpsOperations.status(id)
+
+    /*
+     * 含业务线程阻塞段的动作（如白名单增删的档案查询）整体作为一个被跟踪操作执行：
+     * 动作提交到工作线程，业务调用方最多等 TIMEOUT_SECONDS；超时但动作仍在执行时
+     * 返回带操作号的 OPERATION_IN_PROGRESS——绝不出现「面板收到无操作号的失败回执，
+     * 而写入稍后仍然落账」的不可对账状态。工作线程内部可再用 call() 切主线程，
+     * 等待方向是「业务→工作→主」，不存在主线程等主线程的死锁。
+     */
+    private val trackedExecutor = java.util.concurrent.Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "serverops-tracked-op").apply { isDaemon = true }
+    }
+
+    /** 整体跟踪执行一个含阻塞段的动作；超时语义与 [call] 一致，操作号覆盖整个动作。 */
+    fun <T> trackedCall(description: String, block: () -> T): T {
+        if (Bukkit.isPrimaryThread()) return block()
+
+        val operationId = ServerOpsOperations.begin(description)
+        // 结果包进 Result 传递：工作线程的异常不借 ExecutionException 绕道，错误码原样保留。
+        val future = trackedExecutor.submit<Result<T>> {
+            ServerOpsOperations.running(operationId)
+            runCatching(block)
+                .onSuccess { ServerOpsOperations.success(operationId) }
+                .onFailure { ServerOpsOperations.failure(operationId, it.message ?: it.javaClass.simpleName) }
+        }
+        val waited = runCatching { future.get(TIMEOUT_SECONDS, TimeUnit.SECONDS) }
+        val outcome = waited.getOrElse { error -> throw waitFailure(description, operationId, error) }
+        return outcome.getOrElse { error ->
+            throw error as? ServerOpsFailure
+                ?: ServerOpsFailure("INTERNAL_ERROR", "$description 执行失败：" + (error.message ?: error.javaClass.simpleName))
+        }
+    }
+
+    private fun waitFailure(description: String, operationId: String, error: Throwable): ServerOpsFailure {
+        if (error is java.util.concurrent.TimeoutException) {
+            return ServerOpsFailure(
+                "OPERATION_IN_PROGRESS",
+                "$description 仍在执行，结果未定；可用 operation.status 查询操作 $operationId",
+                metadata = mapOf("operationId" to operationId),
+            )
+        }
+        return ServerOpsFailure("INTERNAL_ERROR", "$description 等待执行结果失败：" + (error.message ?: error.javaClass.simpleName))
+    }
 }
