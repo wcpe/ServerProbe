@@ -345,6 +345,15 @@ mcTestkit.apply {
     scenario("incision-startup") { backend = "paper-incision" }
     scenario("storage-spi") { backend = "paper" }
     scenario("bridge-fixture") { backend = "paper" }
+    // serverops 写动作回归：两个真实 bot 在线，一个入白名单一个不入，覆盖 enable/remove 的踢出语义。
+    scenario("serverops-realtime") {
+        backend = "paper"
+        bot {
+            username = "ServerOpsProbe"
+            action = "serverops-realtime"
+            count = 2
+        }
+    }
     scenario("chunk-fixture") { backend = "paper" }
     scenario("topic-fixture") { backend = "paper" }
     scenario("health-fixture") { backend = "paper" }
@@ -628,6 +637,25 @@ val prepareBridgeFixture by tasks.registering {
 }
 
 wireE2eDependency("e2eBridgeFixture", prepareBridgeFixture)
+
+// ── serverops 真机写动作场景 ──
+
+val prepareServeropsRealtime by tasks.registering {
+    group = "verification"
+    description = "为 serverops 真机写动作场景写入显式本机写门禁配置"
+    dependsOn("prepareE2eServeropsRealtime")
+    outputs.upToDateWhen { false }
+    val runDirectory = mcTestkit.backendRunDirectory("paper")
+    doLast {
+        installE2eConfig(
+            runDirectory.get().asFile,
+            "serverops-realtime",
+            "plugins/ServerProbe/config.yml",
+        )
+    }
+}
+
+wireE2eDependency("e2eServeropsRealtime", prepareServeropsRealtime)
 
 // ── 帧分片 fixture ──
 // 与同构：先由 prepareE2eChunkFixture 铺设运行目录，再写入一次性回环桥配置（含分片参数）。

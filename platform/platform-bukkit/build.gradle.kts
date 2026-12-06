@@ -32,6 +32,8 @@ dependencies {
     // universal 里的 org.bukkit 类在初始化时依赖 guava（NamespacedKey/Preconditions），
     // compileOnly 不进测试运行期，因此测试侧显式补齐。
     testImplementation("com.google.guava:guava:33.4.0-jre")
+    // 服务端运行期自带 SnakeYAML；单测 JVM 需要显式补齐才能用 Bukkit 同族解析器校验候选 YAML。
+    testImplementation("org.yaml:snakeyaml:2.2")
     // Folia region 与 Incision 单测直接使用 core 的纯逻辑辅助类。
     testImplementation(project(":project:core"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.4")

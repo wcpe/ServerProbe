@@ -174,8 +174,11 @@ enum class ConfigTier {
             .groupBy({ it.value }, { it.key })
             .mapValues { it.value.toSet() }
 
-        /** 整组禁止的根段:规格 §3.3 要求 `bridge` 整组结构性禁止,而非只堵三个叶子键。 */
-        private val FORBIDDEN_ROOTS: Set<String> = setOf("bridge")
+        /** serverops 写能力键：只允许实例本机 `config.yml` 显式开启，结构性禁止远程下发。 */
+        private val RESERVED_LOCAL_KEYS: Set<String> = setOf("serverops.write-enabled", "serverops.command-execute-enabled")
+
+        /** 整组禁止的根段：`bridge` 是结构面，`serverops` 是高危写能力，都只能本机配置。 */
+        private val FORBIDDEN_ROOTS: Set<String> = setOf("bridge", "serverops")
 
         /**
          * 数值物理边界。
@@ -264,6 +267,9 @@ enum class ConfigTier {
          * 与 [reservedKeys] 同样只承担"新键必须定档"的防漂移职责:被收录但仍不在 66 键权威表内。
          */
         fun reservedSafeKeys(): Set<String> = RESERVED_SAFE_KEYS
+
+        /** serverops 本机写能力键（禁止远程下发，不计入 66 键口径）。 */
+        fun reservedLocalKeys(): Set<String> = RESERVED_LOCAL_KEYS
 
         /** 某一档的全部键(66 键口径,不含预定档键)。 */
         fun keysOf(tier: ConfigTier): Set<String> = KEYS_BY_TIER[tier].orEmpty()

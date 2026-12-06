@@ -5,6 +5,8 @@
 | 规则 | 防什么漂移 |
 |---|---|
 | [architecture-invariants.md](architecture-invariants.md) | **架构漂移**：锁定的架构不变量，违反即漂移 |
+| [package-structure.md](package-structure.md) | **结构漂移**：按职责/子域分包，禁止根包平铺 |
+| [strong-typing.md](strong-typing.md) | **类型擦除漂移**：固定键结构必须 data class，禁 `Map<String, Any?>` 滥用 |
 | [scope-discipline.md](scope-discipline.md) | **范围漂移**：阶段边界，禁越界 / 禁镀金 |
 | [decision-alignment.md](decision-alignment.md) | **决策漂移**：动手前对齐 PRD/架构/ADR，不静默推翻 |
 | [doc-sync.md](doc-sync.md) | **文档漂移**：文档随代码同 PR 更新 |

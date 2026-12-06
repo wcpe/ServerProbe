@@ -1,0 +1,5 @@
+# serverops 真机写动作场景：只显式打开本场景需要验证的写门禁，不打开控制台命令。
+collect-period-ticks: 20
+serverops:
+  write-enabled: true
+  command-execute-enabled: false
