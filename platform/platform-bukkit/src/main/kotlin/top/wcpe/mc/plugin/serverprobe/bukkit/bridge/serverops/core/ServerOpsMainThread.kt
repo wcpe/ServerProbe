@@ -117,6 +117,30 @@ internal object ServerOpsMainThread {
         }
     }
 
+    /**
+     * 在 [trackedCall] 的工作线程**内部**切主线程：只负责调度与回传，不带自己的
+     * 超时和操作登记——整套动作的对账在外层操作号上。若这里再开一份独立计时，
+     * 外层超时后内层会把同一动作记成 FAILED，而主线程变更随后其实成功落账，
+     * 操作状态与事实自相矛盾。等待不设上限：主线程迟迟不调度时操作保持
+     * IN_PROGRESS 可查，是如实状态而非谎言。
+     */
+    fun <T> callWithinTracked(block: () -> T): T {
+        if (Bukkit.isPrimaryThread()) return block()
+
+        val result = AtomicReference<T>()
+        val failure = AtomicReference<Throwable?>()
+        val latch = CountDownLatch(1)
+        submit(async = false) {
+            runCatching(block)
+                .onSuccess { result.set(it) }
+                .onFailure { failure.set(it) }
+            latch.countDown()
+        }
+        latch.await()
+        failure.get()?.let { throw it }
+        return result.get()
+    }
+
     private fun waitFailure(description: String, operationId: String, error: Throwable): ServerOpsFailure {
         if (error is java.util.concurrent.TimeoutException) {
             return ServerOpsFailure(

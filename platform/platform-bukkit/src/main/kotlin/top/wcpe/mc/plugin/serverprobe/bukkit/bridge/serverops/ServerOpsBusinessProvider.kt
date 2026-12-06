@@ -247,7 +247,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
             } else {
                 null
             }
-            ServerOpsMainThread.call("调整白名单") { ServerOpsControl.updateWhitelist(action, player, preResolved) }
+            ServerOpsMainThread.callWithinTracked { ServerOpsControl.updateWhitelist(action, player, preResolved) }
         }
     }
 
