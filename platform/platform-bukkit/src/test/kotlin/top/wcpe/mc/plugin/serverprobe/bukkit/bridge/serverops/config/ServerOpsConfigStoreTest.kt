@@ -80,4 +80,40 @@ class ServerOpsConfigStoreTest {
         assertEquals(permissions, Files.getPosixFilePermissions(file.toPath()))
         assertTrue(file.readText().contains("first: true"))
     }
+
+    @Test
+    @DisplayName("UTF-8 保存的 server.properties 修改无关键后中文 MOTD 不乱码")
+    fun utf8PropertiesKeepChineseMotdWhenEditingOtherKeys() {
+        val directory = Files.createTempDirectory("serverops-store").toFile()
+        System.setProperty("user.dir", directory.absolutePath)
+        val file = File(directory, "server.properties")
+        // 新版服务端以 UTF-8 原样保存中文。
+        file.writeText("motd=世界\nmax-players=20\n", Charsets.UTF_8)
+
+        ServerOpsConfigStore.set("server.properties", "max-players", "32", true)
+
+        // 写回应为标准转义 ASCII；按新版服务端严格 UTF-8 读取方式解析必须还原中文。
+        val written = file.readBytes()
+        val props = java.util.Properties()
+        props.load(java.io.ByteArrayInputStream(written))
+        assertEquals("世界", props.getProperty("motd"), "编辑其他键不得写坏 UTF-8 原文里的中文 MOTD")
+        assertEquals("32", props.getProperty("max-players"))
+    }
+
+    @Test
+    @DisplayName("旧版转义格式的 server.properties 修改无关键后 MOTD 保持原值")
+    fun legacyEscapedPropertiesKeepMotdWhenEditingOtherKeys() {
+        val directory = Files.createTempDirectory("serverops-store").toFile()
+        System.setProperty("user.dir", directory.absolutePath)
+        val file = File(directory, "server.properties")
+        // 旧版服务端的标准转义格式（纯 ASCII）。
+        file.writeText("motd=\\u4e16\\u754c\nmax-players=20\n", Charsets.US_ASCII)
+
+        ServerOpsConfigStore.set("server.properties", "max-players", "32", true)
+
+        val props = java.util.Properties()
+        props.load(java.io.ByteArrayInputStream(file.readBytes()))
+        assertEquals("世界", props.getProperty("motd"))
+        assertEquals("32", props.getProperty("max-players"))
+    }
 }

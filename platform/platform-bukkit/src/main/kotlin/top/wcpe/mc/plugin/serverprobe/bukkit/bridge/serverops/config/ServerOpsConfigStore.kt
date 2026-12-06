@@ -211,12 +211,27 @@ internal object ServerOpsConfigStore {
 
     private fun loadText(file: File, format: Format): String {
         if (file.length() > MAX_BYTES) throw ServerOpsFailure.invalid("文件超过 2MB，拒绝在线编辑")
-        return String(Files.readAllBytes(file.toPath()), charsetOf(format))
+        val bytes = Files.readAllBytes(file.toPath())
+        if (format != Format.PROPERTIES) {
+            return String(bytes, StandardCharsets.UTF_8)
+        }
+        // 读入字符集与写出格式分开，对齐服务端自身的读取规则：新版服务端优先按严格
+        // UTF-8 解码 server.properties，失败才回退 ISO-8859-1；旧版只认 ISO-8859-1。
+        // 用错字符集读入再经 store 转义写回，会把未修改的中文 MOTD 永久写成乱码。
+        // 严格解码失败即存在非法 UTF-8 字节，按服务端规则回退 ISO-8859-1；不做部分解码。
+        return runCatching {
+            StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes))
+                .toString()
+        }.getOrElse { String(bytes, StandardCharsets.ISO_8859_1) }
     }
 
     /**
-     * 字节边界字符集：`.properties` 按规范是 ISO-8859-1（非 ASCII 走 `XXXX` 转义），
-     * YAML 是 UTF-8。properties 用错字符集会把管理员手写的转义或旧文件字节读写成乱码。
+     * 写出字符集：properties 编辑器经 `Properties.store(OutputStream)` 把非 ASCII
+     * 全部转义成 `\uXXXX`，产物是纯 ASCII，新版（UTF-8）与旧版（ISO-8859-1）
+     * 服务端都能正确读回；YAML 是 UTF-8。
      */
     private fun charsetOf(format: Format): java.nio.charset.Charset =
         if (format == Format.PROPERTIES) StandardCharsets.ISO_8859_1 else StandardCharsets.UTF_8
