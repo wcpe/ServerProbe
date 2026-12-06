@@ -49,6 +49,14 @@ public final class BusinessProtocol {
     public static final String FIELD_ERROR = "error";
 
     /**
+     * 命令回执帧 {@code data} 内的可选结构化诊断元数据（对象，键值均为字符串）。
+     *
+     * <p>仅在业务侧确实有附加诊断（如超时动作的 {@code operationId}）时出现；
+     * 没有元数据的回执不含此键，消费方按键存在性判空即可。</p>
+     */
+    public static final String FIELD_METADATA = "metadata";
+
+    /**
      * 业务事件帧<b>顶层</b>的去重键（字符串）。
      *
      * <p>与 {@link #FIELD_DOMAIN} 组成幂等键：面板按 {@code (domain, dedupKey)} 落库去重，

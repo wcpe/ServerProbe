@@ -47,12 +47,17 @@ class ConfigTierTest {
         val declared = declaredKeyNames()
         val reservedGuarded = ConfigTier.reservedKeys()
         val reservedSafe = ConfigTier.reservedSafeKeys()
+        val reservedLocal = ConfigTier.reservedLocalKeys()
         assertEquals(
             66,
-            declared.size - reservedGuarded.size - reservedSafe.size,
-            "除预定档键外,ProbeConfig 的 KEY_ 常量应为 66 个",
+            declared.size - reservedGuarded.size - reservedSafe.size - reservedLocal.size,
+            "除预定档与本机高危键外,ProbeConfig 的 KEY_ 常量应为 66 个",
         )
-        assertEquals(declared - reservedGuarded - reservedSafe, ConfigTier.keys(), "定档表与 ProbeConfig 键常量必须完全一致")
+        assertEquals(declared - reservedGuarded - reservedSafe - reservedLocal, ConfigTier.keys(), "定档表与 ProbeConfig 键常量必须完全一致")
+        reservedLocal.forEach { key ->
+            assertTrue(ConfigTier.isForbiddenPath(key), "serverops 本机高危键 $key 必须禁止远程下发")
+            assertTrue(key !in ConfigTier.keys(), "serverops 本机高危键 $key 不得混入 66 键定档表")
+        }
         reservedGuarded.forEach { key ->
             assertEquals(ConfigTier.GUARDED, ConfigTier.tierOf(key), "预定档键 $key 应按 GUARDED 校验")
             assertTrue(key !in ConfigTier.keys(), "预定档键 $key 不得混入 66 键定档表")

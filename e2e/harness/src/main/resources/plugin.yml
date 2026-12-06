@@ -14,3 +14,9 @@ folia-supported: true
 # 而契约类要到 ServerLoadEvent（所有插件已启用）时才首次解析，那时 ServerProbe 已就位。
 loadbefore:
   - ServerProbe
+# serverops 真机回归专用的权限形状：子权限键本身带点号，且与父键存在前缀重叠。
+permissions:
+  serverprobe.e2e.root:
+    children:
+      serverprobe.e2e.parent: true
+      serverprobe.e2e.parent.child: true

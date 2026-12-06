@@ -219,7 +219,12 @@ class BusinessDomainRoute(private val businessHost: () -> BusinessHost?) : Inbou
             } else {
                 // 错误码对人无用，但必须留痕：否则面板只能看到一句中文，按码分流的信息全丢。
                 // 这里把它拼进失败原因的前缀，格式固定为 `[CODE] message`，旧消费方不受影响。
-                BridgeCommandResult.fail(annotate(result))
+                // 结构化诊断（如超时动作的 operationId）走 metadata 通道一并透传给回执帧。
+                if (result.metadata.isEmpty()) {
+                    BridgeCommandResult.fail(annotate(result))
+                } else {
+                    BridgeCommandResult.fail(annotate(result), result.metadata)
+                }
             }
         }.getOrElse { BridgeCommandResult.fail("业务执行异常:${it.javaClass.simpleName}") }
     }

@@ -33,6 +33,7 @@ const observedProtocolStages = new Set()
 
 const NETWORK_FORENSICS_ACTION = 'network-forensics'
 const VELOCITY_MATRIX_ACTION = 'velocity-matrix'
+const SERVEROPS_REALTIME_ACTION = 'serverops-realtime'
 const receipt = createLifecycleReceipt(
   resolveLifecycleReceiptFile(process.env.MC_TESTKIT_E2E_BOT_RECEIPT_FILE, config.action, __dirname + '/..')
 )
@@ -93,6 +94,10 @@ function connect() {
     }
     if (config.action === VELOCITY_MATRIX_ACTION) {
       driveVelocityMatrix(activeBot)
+      return
+    }
+    if (config.action === SERVEROPS_REALTIME_ACTION) {
+      log(`已作为 ${config.username} 进入服务器，保持在线等待 serverops 白名单验收`)
       return
     }
     log(`已作为 ${config.username} 进入服务器，保持在线等待桩验收`)

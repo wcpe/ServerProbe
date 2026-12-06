@@ -322,12 +322,18 @@ class BridgeKernel(
             linkedMapOf(
                 "type" to OutboundFrame.TYPE_EVENT,
                 "event" to OutboundFrame.TYPE_COMMAND_RESULT,
-                "data" to linkedMapOf(
+                "data" to linkedMapOf<String, Any?>(
                     "requestId" to requestId,
                     "success" to result.success,
                     "output" to result.output,
                     "error" to result.error,
-                ),
+                ).apply {
+                    // 结构化诊断（如超时动作的 operationId）仅在有内容时附加，
+                    // 不带 metadata 的回执帧保持与旧版逐字节一致。
+                    if (result.metadata.isNotEmpty()) {
+                        put("metadata", result.metadata)
+                    }
+                },
             ),
         )
     }
