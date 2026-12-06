@@ -292,6 +292,10 @@ internal object ServerOpsConfigStore {
         val sequence = backupSequence.incrementAndGet().toString().padStart(12, '0')
         val target = File(file.parentFile, file.name + ".bak-" + LocalDateTime.now().format(STAMP) + "-" + sequence + "-" + unique)
         Files.copy(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        // 备份与原文件同为含凭据配置：自定义 ACL 与权限位一并复制，
+        // 不能让共享主机上原本读不到原文件的账号从备份里读到。
+        copyAcl(file, target)
+        copyPermissions(file, target)
         pruneBackups(file)
         return target
     }

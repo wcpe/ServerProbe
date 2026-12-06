@@ -110,10 +110,19 @@ internal object ServerOpsJson {
 
     fun encode(value: Any?): String = Json.encode(literalize(value))
 
-    private fun literalize(value: Any?): Any? = when (value) {
+    // org.bukkit.NamespacedKey 在 1.11 才加入 API：Spigot 1.8.8 上 is 检查会直接
+    // 触发 NoClassDefFoundError，连最普通的回执都编不出来。加载期一次性探测并缓存，
+    // 缺失时跳过该分支（1.8 上本来也不会产生这类值）。
+    private val namespacedKeyType: Class<*>? = runCatching { Class.forName("org.bukkit.NamespacedKey") }.getOrNull()
+
+    private fun literalize(value: Any?): Any? {
+        if (value != null && namespacedKeyType?.isInstance(value) == true) return value.toString()
+        return literalizeValue(value)
+    }
+
+    private fun literalizeValue(value: Any?): Any? = when (value) {
         null, is String, is Number, is Boolean -> value
         is Enum<*> -> value.name
-        is org.bukkit.NamespacedKey -> value.toString()
         is Map<*, *> -> {
             val result = LinkedHashMap<String, Any?>(value.size)
             for ((key, item) in value) result[key.toString()] = literalize(item)

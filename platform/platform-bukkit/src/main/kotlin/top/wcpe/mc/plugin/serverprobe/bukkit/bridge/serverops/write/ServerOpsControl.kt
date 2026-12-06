@@ -131,14 +131,16 @@ internal object ServerOpsControl {
      * **不拼控制台命令**——玩家名虽经字符集校验，但命令拼接把安全性寄托在
      * 「服务端命令解析永远按预期分词」上，而 API 调用根本不经过字符串解析层。
      */
-    fun updateWhitelist(action: String, player: String?): WhitelistReceipt {
+    fun updateWhitelist(action: String, player: String?, preResolved: org.bukkit.OfflinePlayer? = null): WhitelistReceipt {
         val verb = action.lowercase()
         when (verb) {
             "enable" -> Bukkit.setWhitelist(true)
             "disable" -> Bukkit.setWhitelist(false)
             "add", "remove" -> {
+                // 名称档案解析可能阻塞（未缓存账号要走网络查询）：调用方须在业务线程
+                // 预先解析传入，主线程只做内存态变更，绝不触发网络 IO。
                 val name = requirePlayer(player)
-                val target = Bukkit.getOfflinePlayer(name)
+                val target = preResolved ?: Bukkit.getOfflinePlayer(name)
                 target.setWhitelisted(verb == "add")
             }
             else -> throw ServerOpsFailure.invalid("未知白名单动作：" + action)
@@ -163,7 +165,7 @@ internal object ServerOpsControl {
      * 已不再符合条件的在线玩家踢出，否则撤销访问要等玩家自己断线才生效。
      * OP 在 Paper/原版语义中始终保有白名单访问资格，不能因未列名被误踢。
      */
-    private fun kickUnwhitelistedOnlinePlayers(): List<String> {
+    internal fun kickUnwhitelistedOnlinePlayers(): List<String> {
         return Bukkit.getOnlinePlayers().mapNotNull { player ->
             val shouldKick = !player.isWhitelisted && !player.isOp
             if (!shouldKick) {

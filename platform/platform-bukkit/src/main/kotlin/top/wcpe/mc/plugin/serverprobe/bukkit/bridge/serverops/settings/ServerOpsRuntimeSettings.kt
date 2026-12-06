@@ -4,6 +4,7 @@ import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFailure
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsReflect
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.write.ServerOpsControl
 
 /**
  * 运行中设置的读写（全部走 Bukkit/Paper API，改完立即生效）。
@@ -148,7 +149,13 @@ internal object ServerOpsRuntimeSettings {
     }
 
     private fun applyWhitelist(rawValue: String): Any {
-        Bukkit.setWhitelist(rawValue.toBooleanStrictOrNull() ?: throw ServerOpsFailure.invalid("whitelist 需要 true/false"))
+        val enabled = rawValue.toBooleanStrictOrNull() ?: throw ServerOpsFailure.invalid("whitelist 需要 true/false")
+        Bukkit.setWhitelist(enabled)
+        // 与白名单动作同等语义：开启必须当场清退已在线的名单外非 OP 玩家，
+        // 否则撤销访问要等玩家自己断线才生效（OP 保有访问资格，不误踢）。
+        if (enabled) {
+            ServerOpsControl.kickUnwhitelistedOnlinePlayers()
+        }
         return rawValue
     }
 

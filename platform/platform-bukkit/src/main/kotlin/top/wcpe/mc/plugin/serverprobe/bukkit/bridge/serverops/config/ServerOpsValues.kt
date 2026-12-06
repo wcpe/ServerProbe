@@ -33,6 +33,9 @@ internal object ServerOpsValues {
      * 看到与自己输入不一致的内容。直接报错、让调用方显式改用受支持的单行值更诚实。
      */
     fun yamlScalar(rawValue: Any?, raw: Boolean): String {
+        if (rawValue is Collection<*> || rawValue is Array<*>) {
+            return yamlFlowList(rawValue)
+        }
         val text = rawValue?.toString().orEmpty()
         // raw 只表示「不再加引号」，不等于「可以写多行」——换行检查对 raw 同样生效。
         rejectMultiline(text)
@@ -61,6 +64,29 @@ internal object ServerOpsValues {
      * 标准库路线下 properties 不再有 raw 语义差异。
      */
     fun propertiesValue(rawValue: Any?): String = rawValue?.toString().orEmpty()
+
+    /**
+     * 列表值交给 SnakeYAML 流式序列化：元素按需加引号、单行不换行。
+     * 绝不能走 `List.toString()`——那是无引号逗号拼接，含逗号的元素
+     * 重新解析时会被拆成两项，写回静默失真。
+     */
+    private fun yamlFlowList(rawValue: Any): String {
+        val list = when (rawValue) {
+            is Collection<*> -> rawValue.toList()
+            else -> (rawValue as Array<*>).toList()
+        }
+        list.forEach { element ->
+            val scalar = element == null || element is String || element is Number || element is Boolean
+            if (!scalar) {
+                throw ServerOpsFailure.invalid("配置列表只支持字符串/数字/布尔元素")
+            }
+            if (element is String) rejectMultiline(element)
+        }
+        val options = org.yaml.snakeyaml.DumperOptions()
+        options.defaultFlowStyle = org.yaml.snakeyaml.DumperOptions.FlowStyle.FLOW
+        options.splitLines = false
+        return org.yaml.snakeyaml.Yaml(options).dump(list).trim()
+    }
 
     /** 拒绝任何会跨行的值，杜绝往配置文件里注入额外配置行。 */
     private fun rejectMultiline(text: String) {

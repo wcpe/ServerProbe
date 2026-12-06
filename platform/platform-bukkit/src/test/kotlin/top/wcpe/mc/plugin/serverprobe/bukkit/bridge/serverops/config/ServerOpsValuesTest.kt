@@ -73,4 +73,28 @@ class ServerOpsValuesTest {
     fun quotesYamlScalarStartingWithAt() {
         assertEquals("\"@home\"", ServerOpsValues.yamlScalar("@home", raw = false))
     }
+
+    @Test
+    @DisplayName("含逗号元素的列表写入后重新解析不拆项")
+    fun listElementsWithCommasSurviveRoundtrip() {
+        val source = listOf("/say a,b", "/broadcast hello")
+        val encoded = ServerOpsValues.yamlScalar(source, raw = false)
+        assertTrue(encoded.startsWith("["), "列表必须编成流式单行：$encoded")
+        assertFalse(encoded.contains('\n'), "列表编码不允许换行")
+        val reparsed = org.yaml.snakeyaml.Yaml(
+            org.yaml.snakeyaml.constructor.SafeConstructor(org.yaml.snakeyaml.LoaderOptions())
+        ).load<List<*>>(encoded)
+        assertEquals(source, reparsed, "含逗号的元素不得被拆成两项")
+    }
+
+    @Test
+    @DisplayName("列表中的非标量元素与换行字符串被拒绝")
+    fun listRejectsNonScalarAndMultilineElements() {
+        assertThrows(ServerOpsFailure::class.java) {
+            ServerOpsValues.yamlScalar(listOf(mapOf("k" to "v")), raw = false)
+        }
+        assertThrows(ServerOpsFailure::class.java) {
+            ServerOpsValues.yamlScalar(listOf("a\nb"), raw = false)
+        }
+    }
 }
