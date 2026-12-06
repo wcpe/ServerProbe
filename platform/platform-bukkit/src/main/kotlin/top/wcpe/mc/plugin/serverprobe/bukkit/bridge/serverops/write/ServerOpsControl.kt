@@ -240,10 +240,18 @@ internal object ServerOpsControl {
         return name
     }
 
+    /*
+     * profile 封禁体系（1.20+）的类型引用全部隔离在 [ServerOpsModernBans]；
+     * 本类不出现那些类型，老内核加载/验证本类不会因缺类而 linkage 失败。
+     * 判断结果在进程内不变，缓存一次即可。
+     */
+    private val modernBanApiAvailable: Boolean by lazy { ServerOpsModernBans.apiPresent() }
+
+    private fun useModernBans(banList: Any): Boolean =
+        modernBanApiAvailable && ServerOpsModernBans.isProfileBanList(banList)
+
     private fun banPlayer(name: String, reason: String): PlayerActionReceipt? {
         val banList = Bukkit.getBanList<org.bukkit.BanList<Any>>(org.bukkit.BanList.Type.NAME)
-        val useProfileApi = runCatching { banList is org.bukkit.ban.ProfileBanList }.getOrDefault(false)
-        val profile = if (useProfileApi) banProfile(name) else null
         val activeExistingBan = banList.banEntries
             .filter { it.target.equals(name, ignoreCase = true) }
             .any { entry ->
@@ -254,8 +262,8 @@ internal object ServerOpsControl {
             return PlayerActionReceipt(name, "ban", ok = true, changed = false, note = "已有有效封禁，未覆盖原到期时间")
         }
         val effectiveReason = reason.ifBlank { "已被管理员封禁" }
-        if (useProfileApi && banList is org.bukkit.ban.ProfileBanList && profile != null) {
-            banList.addBan(profile, effectiveReason, null as java.util.Date?, null)
+        if (useModernBans(banList)) {
+            ServerOpsModernBans.ban(banList, name, effectiveReason)
         } else {
             banList.addBan(name, effectiveReason, null as java.util.Date?, null)
         }
@@ -269,21 +277,11 @@ internal object ServerOpsControl {
         if (matches.isEmpty()) throw ServerOpsFailure("COMMAND_FAILED", "该玩家未被封禁：$name")
         if (matches.size > 1) throw ServerOpsFailure("COMMAND_FAILED", "存在多个仅大小写不同的封禁条目，未执行解封：$name")
         val entry = matches.single()
-        val useProfileApi = runCatching { banList is org.bukkit.ban.ProfileBanList }.getOrDefault(false)
-        if (useProfileApi) {
-            entry.remove()
+        if (useModernBans(banList)) {
+            ServerOpsModernBans.removeEntry(entry)
         } else {
             banList.pardon(entry.target)
         }
-    }
-
-    /*
-     * Paper 1.20 的封禁列表运行态键是 PlayerProfile；把 String 传给泛型重载会在桥接方法里
-     * ClassCastException。统一经标准 Bukkit 档案对象写入，既不走 Paper 专有 API，也不碰字符串命令。
-     */
-    private fun banProfile(name: String): org.bukkit.profile.PlayerProfile {
-        val offline = Bukkit.getOfflinePlayer(name)
-        return Bukkit.createPlayerProfile(offline.uniqueId, offline.name ?: name)
     }
 
     private fun parseTime(raw: String): Long {

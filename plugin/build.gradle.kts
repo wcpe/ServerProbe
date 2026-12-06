@@ -67,6 +67,9 @@ dependencies {
     taboo(project(":diagnostics:diagnostics-arthas"))
     // SQLite 驱动随发行 Jar 内置，禁止运行期联网下载。
     taboo("org.xerial:sqlite-jdbc:${property("sqlite.jdbc.version")}")
+    // Gson 随发行 Jar 内置：core 的 JSON 编码走标准三方库，
+    // 不依赖各平台是否恰好暴露 gson（Velocity 等不保证），也禁止运行期联网下载。
+    taboo("com.google.code.gson:gson:2.10.1")
     // 启动期 agent 的字节码插桩依赖 ASM。用 taboo(...) 而非 compileOnly:
     // taboo 既加入编译类路径(agent 纯 Java 需编译期可见 ASM),又把 ASM 的 class 实打实合并进二合一 jar,
     // 随后由上方 relocate 规则改写到 agent 影子包,确保 system ClassLoader 能加载到 relocate 后的 ASM。

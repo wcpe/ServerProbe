@@ -54,19 +54,13 @@ internal object ServerOpsValues {
         text.isNotEmpty() && text.first() != '@' && text.all { it.isLetterOrDigit() || it in " ._-/@,+%" }
 
     /**
-     * `.properties` 值：转义反斜杠与换行（其余字符在值位置本来就合法）。
+     * `.properties` 值：原样返回文本。
      *
-     * `.properties` 规范里 `\n` 是合法的值内换行转义，故这里用转义而非拒绝；但 `raw=true`
-     * 表示「按调用方给的字节原样写」，此时换行会真的断行、产生新的配置项，必须拒绝。
+     * 写出由 `java.util.Properties.store` 完成——转义（反斜杠/换行/Unicode）是标准库的
+     * 职责，这里不再手写任何转义；值内换行由库写成 `\n` 转义，不会产生注入行，
+     * 标准库路线下 properties 不再有 raw 语义差异。
      */
-    fun propertiesValue(rawValue: Any?, raw: Boolean): String {
-        val text = rawValue?.toString().orEmpty()
-        if (raw) {
-            rejectMultiline(text)
-            return text
-        }
-        return text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
-    }
+    fun propertiesValue(rawValue: Any?): String = rawValue?.toString().orEmpty()
 
     /** 拒绝任何会跨行的值，杜绝往配置文件里注入额外配置行。 */
     private fun rejectMultiline(text: String) {

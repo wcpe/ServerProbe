@@ -30,9 +30,10 @@ internal object ServerOpsMainThread {
      *
      * 线程模型说明：传统 Bukkit/Paper 上 `Bukkit.isPrimaryThread()` 为真时直接执行，
      * 避免「主线程等主线程」死锁。Folia 没有全局主线程（`isPrimaryThread` 恒 false），
-     * 此时 `submit(async=false)` 经 TabooLib 适配为 region 调度——语义仍然正确
-     * （任务落到正确的 region 线程），只是「已在主线程」这个分支永远不会命中，
-     * 不要据此误判 Folia 路径失效。
+     * `submit(async=false)` 经 TabooLib 落到 **global region 线程**——它只适合访问
+     * 服务器全局状态，不是任何 region 私有状态（世界/实体）的合法上下文。
+     * 因此 Folia 上能否走这条路径由 [ServerOpsFoliaPolicy] 在分派入口裁决，
+     * 本类不提供 region 归属调度，调用方不得假设「切过来就一定合法」。
      */
     fun <T> call(description: String, block: () -> T): T {
         if (Bukkit.isPrimaryThread()) return block()
@@ -77,6 +78,7 @@ internal object ServerOpsMainThread {
             throw ServerOpsFailure(
                 "OPERATION_IN_PROGRESS",
                 "$description 仍在执行，结果未定；可用 operation.status 查询操作 $operationId",
+                metadata = mapOf("operationId" to operationId),
             )
         }
     }

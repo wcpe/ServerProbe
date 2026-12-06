@@ -45,22 +45,13 @@ class ServerOpsValuesTest {
         }
     }
 
-    /** `properties` 非 raw 模式走转义（`.properties` 规范里 `\n` 是合法值内换行）。 */
+    /** `properties` 值原样传递——转义是 `java.util.Properties.store` 的职责，不再手写。 */
     @Test
-    @DisplayName("properties 非 raw 模式转义换行而不拒绝")
-    fun escapesPropertiesValueWithNewline() {
-        val encoded = ServerOpsValues.propertiesValue("a\nb", raw = false)
-        assertEquals("a\\nb", encoded)
-        assertFalse(encoded.contains("\n"), "编码结果不得含真实换行")
-    }
-
-    /** `properties` raw 模式原样写字节，换行会真的断行——必须拒绝。 */
-    @Test
-    @DisplayName("properties raw 模式拒绝换行")
-    fun rejectsPropertiesRawValueWithNewline() {
-        assertThrows(ServerOpsFailure::class.java) {
-            ServerOpsValues.propertiesValue("a\nb", raw = true)
-        }
+    @DisplayName("properties 值原样传递由标准库负责转义")
+    fun passesPropertiesValueThrough() {
+        assertEquals("a\nb", ServerOpsValues.propertiesValue("a\nb"))
+        assertEquals("a\\b", ServerOpsValues.propertiesValue("a\\b"))
+        assertEquals("a\nb", ServerOpsValues.propertiesValue("a\nb"))
     }
 
     /** 常规单行值不受影响：数字、布尔、普通字符串仍按原规则编码。 */
@@ -73,7 +64,7 @@ class ServerOpsValuesTest {
         // 纯字母/空格命中「无需引号」分支，原样返回；含特殊字符才加引号。
         assertEquals("含 中文", ServerOpsValues.yamlScalar("含 中文", raw = false))
         assertEquals("\"a: b\"", ServerOpsValues.yamlScalar("a: b", raw = false))
-        assertEquals("1.5", ServerOpsValues.propertiesValue(1.5, raw = false))
+        assertEquals("1.5", ServerOpsValues.propertiesValue(1.5))
         assertTrue(ServerOpsValues.yamlScalar("[1, 2]", raw = false).startsWith("["))
     }
 

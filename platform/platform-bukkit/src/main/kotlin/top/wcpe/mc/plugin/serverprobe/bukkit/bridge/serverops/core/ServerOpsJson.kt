@@ -234,7 +234,6 @@ internal object ServerOpsJson {
         T::class.java to { value -> writer(value as T) }
 
     private fun wireConfigCatalogResult(value: ConfigCatalogResult): Map<String, Any?> = linkedMapOf(
-            "root" to literalize(value.root),
             "files" to literalize(value.files),
     )
     private fun wireConfigEntry(value: ConfigEntry): Map<String, Any?> = linkedMapOf(

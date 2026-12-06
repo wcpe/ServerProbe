@@ -81,7 +81,6 @@ internal object ServerOpsConfigStore {
 
     /** 清单总览：每个文件的存在性、大小与修改时间。 */
     fun catalog(): ConfigCatalogResult = ConfigCatalogResult(
-        root = root().path,
         files = FILES.map { describe(it) },
     )
 
@@ -91,6 +90,9 @@ internal object ServerOpsConfigStore {
         val file = resolve(managed)
         if (!file.isFile) throw ServerOpsFailure.missing(managed.relative + " 不存在")
         val entries = ServerOpsValues.entries(managed.format, loadText(file), MAX_ENTRIES)
+            .map { entry ->
+                if (ServerOpsRedaction.isSensitive(entry.path)) entry.copy(value = ServerOpsRedaction.MASK) else entry
+            }
         return ConfigReadResult(
             file = managed.id,
             label = managed.label,
@@ -125,7 +127,7 @@ internal object ServerOpsConfigStore {
             }
             Format.PROPERTIES -> {
                 val editor = PropertiesTextEditor(text)
-                stored = ServerOpsValues.propertiesValue(rawValue, raw)
+                stored = ServerOpsValues.propertiesValue(rawValue)
                 created = editor.set(key.trim(), stored)
                 editor.render()
             }
@@ -136,7 +138,7 @@ internal object ServerOpsConfigStore {
         return ConfigSetResult(
             file = managed.id,
             key = key,
-            value = stored,
+            value = ServerOpsRedaction.redact(key, stored),
             created = created,
             applies = managed.applies,
             backup = backup.name,

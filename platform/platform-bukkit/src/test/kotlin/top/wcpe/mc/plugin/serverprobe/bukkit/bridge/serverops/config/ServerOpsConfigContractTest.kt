@@ -22,7 +22,7 @@ class ServerOpsConfigContractTest {
 
     @Test
     @DisplayName("config.catalog 返回键集合")
-    fun catalogResultKeys() = assertKeys(ConfigCatalogResult::class, "root", "files")
+    fun catalogResultKeys() = assertKeys(ConfigCatalogResult::class, "files")
 
     @Test
     @DisplayName("config.read 返回键集合")

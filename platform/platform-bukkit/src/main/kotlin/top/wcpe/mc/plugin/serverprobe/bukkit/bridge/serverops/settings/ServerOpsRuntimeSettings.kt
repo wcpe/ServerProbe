@@ -21,8 +21,8 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsRefl
  *
  * ## 返回载体
  *
- * 全部回执为 data class（键集合编译期固定）；`Json.encode` 对 data class 走
- * `Configuration.serialize` 逐字段反射，产出与旧 `linkedMapOf` 相同的 JSON 字节。
+ * 全部回执为 data class（键集合编译期固定）；编码由 `ServerOpsJson` 的显式 writer
+ * 逐字段展开成字面键 Map，不经过 `Configuration` 的路径语义与对象反射。
  */
 internal object ServerOpsRuntimeSettings {
 
@@ -77,18 +77,18 @@ internal object ServerOpsRuntimeSettings {
                 ServerOpsReflect.supports("setMaxPlayers", 1)),
             ServerOpsSettingEntry("server.viewDistance", "视距", runCatching { server.viewDistance }.getOrDefault(-1), "number",
                 ServerOpsReflect.supports("setViewDistance", 1), "单位：区块"),
-            ServerOpsSettingEntry("server.simulationDistance", "模拟距离", numberOr(ServerOpsReflect.call("getSimulationDistance")), "number",
+            ServerOpsSettingEntry("server.simulationDistance", "模拟距离", runCatching { server.simulationDistance }.getOrDefault(-1), "number",
                 ServerOpsReflect.supports("setSimulationDistance", 1), "单位：区块；Paper 专有"),
             ServerOpsSettingEntry("server.whitelist", "白名单", runCatching { server.hasWhitelist() }.getOrDefault(false), "boolean", true),
             ServerOpsSettingEntry("server.defaultGamemode", "默认游戏模式",
                 runCatching { server.defaultGameMode.name }.getOrDefault(""), "select",
                 true, options = listOf("SURVIVAL", "CREATIVE", "ADVENTURE", "SPECTATOR")),
-            ServerOpsSettingEntry("server.idleTimeout", "挂机踢出（分）", numberOr(ServerOpsReflect.call("getIdleTimeout")), "number",
+            ServerOpsSettingEntry("server.idleTimeout", "挂机踢出（分）", runCatching { server.idleTimeout }.getOrDefault(-1), "number",
                 ServerOpsReflect.supports("setIdleTimeout", 1), "0 = 不踢；Bukkit 标准接口，运行期可改"),
             ServerOpsSettingEntry("server.spawnRadius", "出生点保护半径", runCatching { Bukkit.getSpawnRadius() }.getOrDefault(-1), "number",
                 true, "单位：方块；Bukkit 静态方法 Bukkit.setSpawnRadius，非 Server 实例方法"),
             ServerOpsSettingEntry("server.connectionThrottle", "连接限流（毫秒）",
-                numberOr(ServerOpsReflect.call("getConnectionThrottle")), "number",
+                runCatching { server.connectionThrottle.toInt() }.getOrDefault(-1), "number",
                 ServerOpsReflect.supports("setConnectionThrottle", 1), "同一 IP 两次连接的最小间隔；-1 = 不限"),
             ServerOpsSettingEntry("server.allowNether", "允许下界", runCatching { server.allowNether }.getOrDefault(false), "boolean", false),
             ServerOpsSettingEntry("server.allowEnd", "允许末地", runCatching { server.allowEnd }.getOrDefault(false), "boolean", false),
@@ -101,13 +101,13 @@ internal object ServerOpsRuntimeSettings {
 
     private fun setServer(name: String, rawValue: String): SetReceipt {
         val applied: Any = when (name) {
-            "motd" -> callString("setMotd", rawValue)
-            "maxPlayers" -> callInt("setMaxPlayers", rawValue)
+            "motd" -> applyDirect("setMotd") { server -> server.motd = rawValue; rawValue }
+            "maxPlayers" -> applyIntDirect("setMaxPlayers", rawValue) { server, value -> server.maxPlayers = value }
             "viewDistance" -> callInt("setViewDistance", rawValue)
             "simulationDistance" -> callInt("setSimulationDistance", rawValue)
             "whitelist" -> applyWhitelist(rawValue)
             "defaultGamemode" -> applyDefaultGamemode(rawValue)
-            "idleTimeout" -> callInt("setIdleTimeout", rawValue)
+            "idleTimeout" -> applyIntDirect("setIdleTimeout", rawValue) { server, value -> server.idleTimeout = value }
             "spawnRadius" -> applySpawnRadius(rawValue)
             "connectionThrottle" -> callInt("setConnectionThrottle", rawValue)
             else -> throw ServerOpsFailure("SETTING_NOT_EDITABLE", "运行中不可改：server.$name")
@@ -159,12 +159,32 @@ internal object ServerOpsRuntimeSettings {
         return mode.name
     }
 
-    private fun callString(method: String, value: String): Any {
-        requireSetter(method)
-        ServerOpsReflect.call(method, value)
+    /*
+     * 编译期可见的 setter（setMotd/setMaxPlayers/setIdleTimeout 在 universal 接口上就有）
+     * 必须直接静态调用，不为它们走反射。老内核缺实现时抛出的是链接期错误
+     * （NoSuchMethodError/AbstractMethodError），统一映射为可读的 UNSUPPORTED。
+     */
+    private fun applyDirect(method: String, block: (org.bukkit.Server) -> Any): Any =
+        runCatching { block(Bukkit.getServer()) }.getOrElse { throw asUnsupported(method, it) }
+
+    private fun applyIntDirect(method: String, raw: String, block: (org.bukkit.Server, Int) -> Unit): Any {
+        val value = raw.toIntOrNull() ?: throw ServerOpsFailure.invalid("$method 需要整数，收到：$raw")
+        applyDirect(method) { server -> block(server, value); value }
         return value
     }
 
+    private fun asUnsupported(method: String, error: Throwable): ServerOpsFailure =
+        if (error is NoSuchMethodError || error is AbstractMethodError) {
+            ServerOpsFailure.unsupported("当前服务端不支持 $method（内核版本过旧）")
+        } else {
+            ServerOpsFailure("COMMAND_FAILED", "$method 执行失败：" + (error.message ?: error.javaClass.simpleName))
+        }
+
+    /*
+     * setViewDistance/setSimulationDistance/setConnectionThrottle 三个 setter 在编译期 universal
+     * 接口上不存在（get 有、set 无，属真正的版本/API 差异），反射调用是唯一表达——保留走
+     * ServerOpsReflect 的缓存反射边界。
+     */
     private fun callInt(method: String, raw: String): Any {
         val value = raw.toIntOrNull() ?: throw ServerOpsFailure.invalid("$method 需要整数，收到：$raw")
         requireSetter(method)
@@ -182,6 +202,4 @@ internal object ServerOpsRuntimeSettings {
             throw ServerOpsFailure.unsupported("当前服务端不支持 $method（非 Paper？）")
         }
     }
-
-    private fun numberOr(value: Any?): Int = (value as? Number)?.toInt() ?: -1
 }

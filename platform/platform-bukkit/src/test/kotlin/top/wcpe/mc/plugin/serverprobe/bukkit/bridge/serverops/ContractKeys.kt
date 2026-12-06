@@ -8,11 +8,10 @@ import kotlin.reflect.KClass
  *
  * ## 为什么用反射核验字段名，而不是跑 `Json.encode` 比对字节
  *
- * 序列化后端 `Configuration.serialize` 依赖运行期 relocate 后的 nightconfig，
- * 裸单测类路径里不存在（见 core 模块 JsonFacadeTest 的既有结论），encode 的正确性
- * 由真机联调验证。但**键名兼容**这一半可以在单测里锁死：data class 序列化按字段名产出键，
- * 字段名就是键名——只要字段集合与契约键集合一致，字节键集合就一致。
- * 本工具断言的正是「字段名 == 契约键名」，防止重构时重命名字段无意间破坏面板。
+ * 线上键由 ServerOpsJson 显式 writer 逐字段展开产出；生产编码器路径（Gson）的字节键
+ * 正确性由 ServerOpsJsonTest 与真机联调验证。本工具锁死 writer 的**输入侧**：
+ * data class 字段名集合与契约键集合一致，writer 才能逐字段写出契约键——
+ * 防止重构时重命名/增删字段无意间破坏面板，或新增字段后忘记登记 writer。
  *
  * 实现上用 Java 反射 `declaredFields` 而非 `kotlin-reflect`：
  * 项目对新增依赖逐个确认，为零依赖不引入 kotlin-reflect；data class 的主构造器

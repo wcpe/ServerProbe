@@ -108,8 +108,7 @@ internal object ServerOpsMessaging {
 
         // 2) bungee：Spigot 系（Paper 1.18+ 已移除）。
         val bungee = runCatching {
-            val typeClass = Class.forName("net.md_5.bungee.api.ChatMessageType")
-            val actionBar = java.lang.Enum.valueOf(typeClass as Class<out Enum<*>>, "ACTION_BAR")
+            val actionBar = bungeeActionBarType ?: return@runCatching "无 bungee ChatMessageType（Paper 1.18+ 已移除）"
             val component = ServerOpsReflect.callStatic("net.md_5.bungee.api.chat.TextComponent", "fromLegacyText", message)
             val base = player.spigot() ?: return@runCatching "spigot() 为 null"
             if (ServerOpsReflect.callOn(base, "sendMessage", actionBar, component) == null) {
@@ -133,5 +132,17 @@ internal object ServerOpsMessaging {
         if (target == null) return Bukkit.getOnlinePlayers().toList()
         val player = Bukkit.getPlayerExact(target) ?: throw ServerOpsFailure.noKey("$target 不在本服在线")
         return listOf(player)
+    }
+
+    /*
+     * bungee 的 ChatMessageType.ACTION_BAR 枚举常量缓存：类只存在与否在进程内不变，
+     * 每条消息都 Class.forName 一次是热路径浪费；查不到就永久 null（Paper 1.18+ 已移除该类）。
+     */
+    private val bungeeActionBarType: Any? by lazy {
+        runCatching {
+            @Suppress("UNCHECKED_CAST")
+            val typeClass = Class.forName("net.md_5.bungee.api.ChatMessageType") as Class<out Enum<*>>
+            java.lang.Enum.valueOf(typeClass, "ACTION_BAR")
+        }.getOrNull()
     }
 }

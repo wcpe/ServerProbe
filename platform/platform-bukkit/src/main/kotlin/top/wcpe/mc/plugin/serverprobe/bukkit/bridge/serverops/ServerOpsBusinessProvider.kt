@@ -18,6 +18,7 @@ import top.wcpe.taboolib.ioc.annotation.Service
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config.ConfigSetResult
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config.ServerOpsConfigStore
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFailure
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFoliaPolicy
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsMainThread
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsPayload
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsJson
@@ -89,6 +90,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
             "configScope" to ServerOpsConfigStore.FILES.joinToString(",") { it.id },
             "writeApplies" to "server.properties/spigot.yml/bukkit.yml/paper-*.yml 重启生效；gamerule/world/whitelist/player 立即生效",
             "writeGate" to "写动作默认关闭；须在本机 config.yml 显式开启 serverops.write-enabled，控制台执行另需 serverops.command-execute-enabled",
+            "foliaSupport" to "Folia 上仅开放全局状态与文件类动作；访问 region 私有状态的动作返回 UNSUPPORTED（region 调度未适配）",
         ),
     )
 
@@ -97,7 +99,8 @@ class ServerOpsBusinessProvider : BusinessProvider {
     override fun dispatch(request: ActionRequest): ActionResult = try {
         ActionResult.ok(ServerOpsJson.encode(handle(request.action, request.payloadJson)))
     } catch (failure: ServerOpsFailure) {
-        ActionResult.fail(failure.code, failure.message)
+        // 结构化诊断（如超时回执里的 operationId）走 metadata 通道，面板不必解析中文文本。
+        ActionResult(false, "", failure.code, failure.message, failure.metadata)
     } catch (error: Throwable) {
         // 桥会把异常兜成失败回执，但那会丢掉可读原因；这里先自己转成失败。
         ActionResult.fail("INTERNAL_ERROR", error.message ?: error.javaClass.simpleName)
@@ -109,8 +112,14 @@ class ServerOpsBusinessProvider : BusinessProvider {
     private fun handle(action: String, payloadJson: String): Any? {
         val payload = ServerOpsPayload.parse(payloadJson)
         return when {
-            READ_ACTIONS.contains(action) -> readAction(action, payload)
-            WRITE_ACTIONS.contains(action) -> writeAction(action, payload)
+            READ_ACTIONS.contains(action) -> {
+                ServerOpsFoliaPolicy.checkRead(action)
+                readAction(action, payload)
+            }
+            WRITE_ACTIONS.contains(action) -> {
+                ServerOpsFoliaPolicy.checkWrite(action)
+                writeAction(action, payload)
+            }
             else -> throw ServerOpsFailure.invalid("未知动作：$action")
         }
     }

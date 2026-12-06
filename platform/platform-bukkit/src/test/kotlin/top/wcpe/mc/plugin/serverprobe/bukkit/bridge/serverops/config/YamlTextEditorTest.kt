@@ -8,7 +8,7 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFailure
 
-/** [YamlTextEditor] 的纯文本行为：改一行不碰其余字节。 */
+/** [YamlTextEditor] 的标准库（SnakeYAML）读写行为：语义正确优先，排版规范化。 */
 class YamlTextEditorTest {
 
     private val sample = listOf(
@@ -37,15 +37,26 @@ class YamlTextEditorTest {
     }
 
     @Test
-    @DisplayName("修改已有键只改那一行并保留注释")
-    fun updatesExistingLineAndKeepsComment() {
+    @DisplayName("修改已有键后值正确且其余键保持")
+    fun updatesExistingKeyAndKeepsOtherEntries() {
         val editor = YamlTextEditor(sample)
         val created = editor.set(listOf("settings", "bungeecord"), "true")
         assertFalse(created)
-        val text = editor.render()
-        assertTrue(text.contains("  bungeecord: true  # 行尾注释"))
-        assertTrue(text.contains("# 顶部注释"))
-        assertTrue(text.contains("  nether:"))
+        val entries = YamlTextEditor(editor.render()).entries(100).associate { it.path to it.value }
+        assertEquals("true", entries["settings.bungeecord"])
+        assertEquals("true", entries["settings.save-user-cache-on-stop-only"])
+        assertEquals("short", entries["world-settings.nether.view-distance"])
+    }
+
+    @Test
+    @DisplayName("标准库写回不保留注释但 YAML 语义完整")
+    fun rewriteNormalizesFormattingButKeepsSemantics() {
+        val editor = YamlTextEditor(sample)
+        editor.set(listOf("settings", "bungeecord"), "true")
+        val rendered = editor.render()
+        assertFalse(rendered.contains("# 顶部注释"), "标准库路线不保留注释，须如实固化该语义")
+        val reparsed = YamlTextEditor(rendered).entries(100)
+        assertEquals(reparsed.size, YamlTextEditor(sample).entries(100).size)
     }
 
     @Test
@@ -57,6 +68,19 @@ class YamlTextEditorTest {
         val entries = YamlTextEditor(editor.render()).entries(100).associate { it.path to it.value }
         assertEquals("2048", entries["settings.attribute.max-health"])
         assertEquals("false", entries["settings.bungeecord"])
+    }
+
+    @Test
+    @DisplayName("类型化标量按 YAML 语义解析")
+    fun scalarValuesParseToTypedYaml() {
+        val editor = YamlTextEditor("root: {}")
+        editor.set(listOf("root", "flag"), "true")
+        editor.set(listOf("root", "count"), "42")
+        editor.set(listOf("root", "name"), "\"a: b\"")
+        val entries = YamlTextEditor(editor.render()).entries(100).associate { it.path to it.value }
+        assertEquals("true", entries["root.flag"])
+        assertEquals("42", entries["root.count"])
+        assertEquals("a: b", entries["root.name"])
     }
 
     @Test
@@ -77,8 +101,8 @@ class YamlTextEditorTest {
     }
 
     @Test
-    @DisplayName("同缩进 YAML 列表能作为完整列表读取")
-    fun readsSameIndentBlockList() {
+    @DisplayName("块列表作为完整列表读取")
+    fun readsBlockList() {
         val editor = YamlTextEditor("aliases:\n- /say hello\n- /broadcast hello\nother: true")
         val entries = editor.entries(100).associate { it.path to it.value }
         assertEquals("[/say hello, /broadcast hello]", entries["aliases"])
@@ -86,22 +110,13 @@ class YamlTextEditorTest {
     }
 
     @Test
-    @DisplayName("删除同缩进列表时连同列表项移除")
-    fun removesSameIndentBlockListItems() {
+    @DisplayName("删除列表键时连同列表项移除")
+    fun removesBlockListItems() {
         val editor = YamlTextEditor("aliases:\n- /say hello\n- /broadcast hello\nother: true")
         assertTrue(editor.remove(listOf("aliases")))
         val entries = YamlTextEditor(editor.render()).entries(100).associate { it.path to it.value }
         assertFalse(entries.containsKey("aliases"))
         assertEquals("true", entries["other"])
-    }
-
-    @Test
-    @DisplayName("拒绝用标量覆盖块列表且不产生半行 YAML")
-    fun rejectsScalarOverwriteOfBlockList() {
-        val original = "aliases:\n- /say hello\nother: true"
-        val editor = YamlTextEditor(original)
-        assertThrows(ServerOpsFailure::class.java) { editor.set(listOf("aliases"), "[/say changed]") }
-        assertEquals(original, editor.render())
     }
 
     @Test
@@ -117,54 +132,22 @@ class YamlTextEditorTest {
     @Test
     @DisplayName("非空标量父级拒绝追加子键")
     fun rejectsChildUnderScalarParent() {
-        val original = "settings: false\nother: true"
-        val editor = YamlTextEditor(original)
+        val editor = YamlTextEditor("settings: false\nother: true")
         assertThrows(ServerOpsFailure::class.java) { editor.set(listOf("settings", "attribute"), "1") }
-        assertEquals(original, editor.render())
-    }
-
-    @Test
-    @DisplayName("读取块列表时跳过注释后的后续条目")
-    fun readsListItemsAfterComments() {
-        val editor = YamlTextEditor("aliases:\n- one\n# 分组注释\n- two\nother: true")
-        val entries = editor.entries(100).associate { it.path to it.value }
-        assertEquals("[one, two]", entries["aliases"])
-        assertEquals("true", entries["other"])
-    }
-
-    @Test
-    @DisplayName("删除同缩进列表时注释后的剩余项不会并入前一列表")
-    fun removesListItemsAfterComments() {
-        val text = "first:\n- one\nsecond:\n- two\n# 分组注释\n- three\nother: true"
-        val editor = YamlTextEditor(text)
-        assertTrue(editor.remove(listOf("second")))
-        val entries = YamlTextEditor(editor.render()).entries(100).associate { it.path to it.value }
-        assertEquals("[one]", entries["first"])
-        assertFalse(entries.containsKey("second"))
-        assertEquals("true", entries["other"])
     }
 
     @Test
     @DisplayName("列表父级拒绝追加映射子键")
     fun rejectsChildUnderBlockListParent() {
-        val original = "profiles:\n- name: default\n  limit: 10\nother: true"
-        val editor = YamlTextEditor(original)
+        val editor = YamlTextEditor("profiles:\n- name: default\n  limit: 10\nother: true")
         assertThrows(ServerOpsFailure::class.java) { editor.set(listOf("profiles", "enabled"), "true") }
-        assertEquals(original, editor.render())
     }
 
     @Test
-    @DisplayName("删除列表块时保留外层文件级注释")
-    fun keepsOuterCommentWhileRemovingListBlock() {
-        val text = "legacy:\n- version\n# 此文件由部署脚本同步\n- help\nother: true"
-        val editor = YamlTextEditor(text)
-
-        assertTrue(editor.remove(listOf("legacy")))
-        val rendered = editor.render()
-
-        assertTrue(rendered.contains("# 此文件由部署脚本同步"))
-        assertTrue(rendered.contains("other: true"))
-        assertFalse(YamlTextEditor(rendered).entries(100).any { it.path == "legacy" })
+    @DisplayName("非空映射分组拒绝被标量覆盖")
+    fun rejectsScalarOverwriteOfNonEmptyGroup() {
+        val editor = YamlTextEditor("settings:\n  bungeecord: false\nother: true")
+        assertThrows(ServerOpsFailure::class.java) { editor.set(listOf("settings"), "false") }
     }
 
     @Test
@@ -175,7 +158,19 @@ class YamlTextEditorTest {
         assertTrue(editor.remove(listOf("serverops-e2e", "value")))
         val rendered = editor.render()
 
-        assertFalse(rendered.contains("serverops-e2e:"))
-        assertTrue(rendered.contains("other: true"))
+        assertFalse(rendered.contains("serverops-e2e"))
+        assertTrue(YamlTextEditor(rendered).entries(100).any { it.path == "other" })
+    }
+
+    @Test
+    @DisplayName("写回结果可被 SnakeYAML 重新解析")
+    fun renderedOutputIsValidYaml() {
+        val editor = YamlTextEditor(sample)
+        editor.set(listOf("world-settings", "default", "view-distance"), "8")
+        editor.remove(listOf("world-settings", "nether"))
+        val entries = YamlTextEditor(editor.render()).entries(100).associate { it.path to it.value }
+        assertEquals("8", entries["world-settings.default.view-distance"])
+        assertFalse(entries.containsKey("world-settings.nether.view-distance"))
+        assertEquals("false", entries["settings.bungeecord"])
     }
 }

@@ -14,6 +14,7 @@ internal class ServerOpsFailure(
     val code: String,
     override val message: String,
     cause: Throwable? = null,
+    val metadata: Map<String, String> = emptyMap(),
 ) : RuntimeException(message, cause) {
 
     companion object {

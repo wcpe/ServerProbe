@@ -11,7 +11,7 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings
  *
  * ## 字段与 JSON 键逐字一致
  *
- * 字段名即线上契约键名（camelCase → 同名 JSON 键），`Configuration.serialize` 逐字段反射
+ * 字段名即线上契约键名（camelCase → 同名 JSON 键），由 ServerOpsJson 的显式 writer 逐字段展开
  * 产出的字节与旧 `linkedMapOf` 完全一致；重命名字段会编译失败而不是静默改键。
  *
  * [value] 是真实的多态值位（String/Int/Boolean/Long 都可能），保留 `Any?`——

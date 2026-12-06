@@ -20,9 +20,13 @@ internal data class ConfigFileInfo(
     val modifiedAt: Long,
 )
 
-/** `config.catalog` 的返回：根目录路径 + 各托管文件描述。 */
+/**
+ * `config.catalog` 的返回：各托管文件描述。
+ *
+ * 刻意不携带服务端根目录的绝对路径——宿主机路径会泄露真实机器用户名与目录布局，
+ * 而面板定位文件只需要 [ConfigFileInfo.relative] 相对路径。
+ */
 internal data class ConfigCatalogResult(
-    val root: String,
     val files: List<ConfigFileInfo>,
 )
 
