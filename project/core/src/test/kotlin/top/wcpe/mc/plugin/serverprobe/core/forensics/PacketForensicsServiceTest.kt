@@ -25,8 +25,7 @@ class PacketForensicsServiceTest {
         )
         try {
             val now = System.currentTimeMillis()
-            val enabled = service.enable()
-            assertTrue(enabled.available, enabled.unavailableReason)
+            assertTrue(awaitEnabled(service), service.status().unavailableReason)
             assertTrue(service.enqueue(observation(now - 2)), "开启后应接收写入")
             assertTrue(service.enqueue(observation(now - 1)), "开启后应接收写入")
 
@@ -52,11 +51,11 @@ class PacketForensicsServiceTest {
         )
         try {
             val now = System.currentTimeMillis()
-            assertTrue(service.enable().available)
+            assertTrue(awaitEnabled(service))
             assertTrue(service.enqueue(observation(now - 2)))
             service.disable()
 
-            assertTrue(service.enable().available, "关闭后应能重新开启")
+            assertTrue(awaitEnabled(service), "关闭后应能重新开启")
             assertTrue(service.enqueue(observation(now - 1)))
             service.disable()
 
@@ -74,7 +73,7 @@ class PacketForensicsServiceTest {
         val now = System.currentTimeMillis()
         val first = PacketForensicsService(db, 7, 16L * 1_024L * 1_024L)
         try {
-            assertTrue(first.enable().available)
+            assertTrue(awaitEnabled(first))
             assertTrue(first.enqueue(observation(now - 1)))
             first.disable()
         } finally {
@@ -101,7 +100,7 @@ class PacketForensicsServiceTest {
         val expired = now - 8L * 24L * 60L * 60L * 1000L
         val first = PacketForensicsService(db, 30, 16L * 1_024L * 1_024L)
         try {
-            assertTrue(first.enable().available)
+            assertTrue(awaitEnabled(first))
             assertTrue(first.enqueue(observation(expired)))
             first.disable()
         } finally {
@@ -140,7 +139,7 @@ class PacketForensicsServiceTest {
             ProbeConfig.conf = testConfiguration(mapOf("network-forensics.enabled" to false))
             service.start()
             assertFalse(service.isActive())
-            assertTrue(service.enable().available, service.status().unavailableReason)
+            assertTrue(awaitEnabled(service), service.status().unavailableReason)
             assertEquals(2, queryAutoVacuum(db), "重新开启后应补齐 incremental auto-vacuum 迁移")
         } finally {
             service.stop()
@@ -156,6 +155,26 @@ class PacketForensicsServiceTest {
                 }
             }
         }
+
+    /**
+     * 轮询等待取证服务就绪。
+     *
+     * `enable()` 内部只确认 2 秒窗口（`READY_CONFIRM_TIMEOUT_MILLIS`）；存量大库迁移或磁盘繁忙时
+     * 整理会超过该窗口，此时 `enable()` 如实返回 preparing——这是设计行为，不是失败。测试需要给足
+     * 预算并轮询，否则在 CI/机械盘上会假红。
+     */
+    private fun awaitEnabled(
+        service: PacketForensicsService,
+        timeoutMillis: Long = 30_000,
+    ): Boolean {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        var ready = service.enable().available
+        while (!ready && System.nanoTime() < deadline) {
+            Thread.sleep(50)
+            ready = service.enable().available
+        }
+        return ready
+    }
 
     private fun observation(capturedAtMs: Long): PacketForensicsObservation {
         val payload = ByteArray(8) { 'a'.code.toByte() }
