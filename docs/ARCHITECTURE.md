@@ -229,6 +229,7 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 | ADR-25 | Arthas 按 JVM 选择双运行时闭包 | 已接受 | [0025](adr/0025-arthas-dual-runtime-compatibility.md) |
 | ADR-26 | Velocity 采用共享源码与双实际兼容编译门 | 已接受 | [0026](adr/0026-velocity-shared-source-dual-compile-gates.md) |
 | ADR-27 | SQLite JDBC 驱动改为发行 jar 内嵌闭包 | 已接受 | [0027](adr/0027-sqlite-jdbc-embedded-runtime-closure.md) |
+| ADR-32 | Kotlin 运行时环境内嵌发行 jar | 已接受 | [0032](adr/0032-kotlin-runtime-embedded.md) |
 
 > ADR-11 的详细**技术论证**见下文 §13(架构叙述视角);其**决策记录**见 [ADR-11](adr/0011-optional-premain-startup-agent.md)。
 

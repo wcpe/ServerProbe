@@ -11,6 +11,11 @@ plugins {
 
 taboolib {
     subproject = false
+    version {
+        // Kotlin 运行时已随发行 Jar 内嵌（下方 taboo kotlin-stdlib/协程依赖），
+        // 写入独立键 skip-kotlin-download=true 使 RuntimeEnv 跳过 Kotlin 环境下载（2.0.39-wcpe.6 起与重定向命名空间解耦）。
+        skipKotlin = true
+    }
     description {
         name(rootProject.name)
         desc("服务器探针")
@@ -79,6 +84,14 @@ dependencies {
     // 启动期 agent 的字节码插桩依赖 ASM。用 taboo(...) 而非 compileOnly:
     // taboo 既加入编译类路径(agent 纯 Java 需编译期可见 ASM),又把 ASM 的 class 实打实合并进二合一 jar,
     // 随后由上方 relocate 规则改写到 agent 影子包,确保 system ClassLoader 能加载到 relocate 后的 ASM。
+    // Kotlin 运行时随发行 Jar 内置：stdlib 与协程经 taboolibMainTask 自动重定位到
+    // kotlin<版本数字> 命名空间（version.properties 记录版本，框架按此探测运行环境），
+    // 首启不再联网下载 Kotlin 环境。taboo 不拉传递依赖，coroutines 的 JVM 实现类在
+    // core-jvm、stdlib 的 jetbrains annotations 同理，须逐一显式声明。
+    taboo("org.jetbrains.kotlin:kotlin-stdlib:2.1.0")
+    taboo("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3")
+    taboo("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.7.3")
+    taboo("org.jetbrains:annotations:23.0.0")
     taboo("org.ow2.asm:asm:9.11.1")
     taboo("org.ow2.asm:asm-commons:9.11.1")
     // plugin 模块的测试覆盖命令层纯函数（ProbeFormat 的单位换算与区域无关性）。
