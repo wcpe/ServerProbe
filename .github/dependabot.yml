@@ -36,6 +36,10 @@ updates:
       # （ADR-3 锁定）硬冲突，解析期即失败。只忽略主版本，5.x 内的小版本仍会提示。
       - dependency-name: "org.junit.jupiter:junit-jupiter"
         update-types: ["version-update:semver-major"]
+      # junit-platform-launcher 与 junit-jupiter 同属 JUnit 发布列车：6.x 同样要求
+      # Java 17+，单独升级 launcher 会与 5.x 的 jupiter 错位，须一并忽略主版本。
+      - dependency-name: "org.junit.platform:junit-platform-launcher"
+        update-types: ["version-update:semver-major"]
 
 
       # Kotlin 插件主版本：架构规则锁定 Kotlin 2.1.0 / TabooLib 6.3.0（architecture-invariants
