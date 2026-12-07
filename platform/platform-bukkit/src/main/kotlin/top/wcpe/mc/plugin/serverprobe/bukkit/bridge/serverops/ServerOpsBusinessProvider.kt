@@ -28,6 +28,7 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsRunt
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsStatusReader
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsRuntimeSettings
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.SetOutcome
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsWorldDistance
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsWorldSettings
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.write.ServerOpsControl
 
@@ -124,44 +125,69 @@ class ServerOpsBusinessProvider : BusinessProvider {
         }
     }
 
-    private fun readAction(action: String, payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Any? =
-        when (action) {
-            ACTION_STATUS -> ServerOpsMainThread.call("读取服务器状态") { ServerOpsStatusReader.status() }
-            ACTION_STATE -> ServerOpsMainThread.call("读取全量运行态") { ServerOpsRuntimeReader.state() }
-            ACTION_SETTINGS -> ServerOpsMainThread.call("读取运行中设置") { ServerOpsRuntimeSettings.list() }
-            ACTION_PLAYER_DETAIL -> ServerOpsMainThread.call("读取玩家详情") {
-                ServerOpsRuntimeReader.playerDetail(ServerOpsPayload.requireString(payload, "player"))
-            }
-            ACTION_PLAYERS -> ServerOpsMainThread.call("读取在线玩家") { ServerOpsStatusReader.players() }
-            ACTION_GAMERULES -> ServerOpsMainThread.call("读取游戏规则") { ServerOpsStatusReader.gamerules() }
-            ACTION_WHITELIST -> ServerOpsMainThread.call("读取白名单") { ServerOpsStatusReader.whitelist() }
-            ACTION_CONFIG_CATALOG -> ServerOpsConfigStore.catalog()
-            ACTION_CONFIG_READ -> ServerOpsConfigStore.read(ServerOpsPayload.requireString(payload, "file"))
-            ACTION_CHUNK_HEAT -> ServerOpsMainThread.call("统计区块实体密度") {
-                ServerOpsExtras.chunkHeat(
+    /*
+     * 读动作分派表：动作名 → 执行体。表驱动替代长 when 链（issue #74），
+     * 每个执行体只关心自己的参数提取与调用，新增动作在此登记一行即可。
+     * 无参读动作忽略 payload 形参；表在首次分派时构建一次，执行体本身无状态。
+     */
+    private val readActions: Map<String, (top.wcpe.mc.plugin.serverprobe.core.json.JsonObject) -> Any?> by lazy {
+        mapOf(
+            ACTION_STATUS to { ServerOpsMainThread.call("读取服务器状态") { ServerOpsStatusReader.status() } },
+            ACTION_STATE to { ServerOpsMainThread.call("读取全量运行态") { ServerOpsRuntimeReader.state() } },
+            ACTION_SETTINGS to { ServerOpsMainThread.call("读取运行中设置") { ServerOpsRuntimeSettings.list() } },
+            ACTION_PLAYER_DETAIL to { payload ->
+                ServerOpsMainThread.call("读取玩家详情") {
+                    ServerOpsRuntimeReader.playerDetail(ServerOpsPayload.requireString(payload, "player"))
+                }
+            },
+            ACTION_PLAYERS to { ServerOpsMainThread.call("读取在线玩家") { ServerOpsStatusReader.players() } },
+            ACTION_GAMERULES to { ServerOpsMainThread.call("读取游戏规则") { ServerOpsStatusReader.gamerules() } },
+            ACTION_WHITELIST to { ServerOpsMainThread.call("读取白名单") { ServerOpsStatusReader.whitelist() } },
+            ACTION_CONFIG_CATALOG to { ServerOpsConfigStore.catalog() },
+            ACTION_CONFIG_READ to { payload ->
+                ServerOpsConfigStore.read(ServerOpsPayload.requireString(payload, "file"))
+            },
+            ACTION_CHUNK_HEAT to { payload ->
+                ServerOpsMainThread.call("统计区块实体密度") {
+                    ServerOpsExtras.chunkHeat(
+                        ServerOpsPayload.optionalString(payload, "world"),
+                        ServerOpsPayload.optionalInt(payload, "limit", 1, 5000) ?: 50,
+                    )
+                }
+            },
+            ACTION_TICK_SAMPLES to { payload ->
+                ServerOpsMainThread.call("读取 tick 耗时采样") {
+                    ServerOpsExtras.tickSamples(ServerOpsPayload.optionalInt(payload, "limit", 1, 2400) ?: 200)
+                }
+            },
+            ACTION_SCOREBOARD to { ServerOpsIntrospect.scoreboard() },
+            ACTION_SCHEDULER_TASKS to { ServerOpsIntrospect.schedulerTasks() },
+            ACTION_PLUGIN_DETAIL to { payload ->
+                ServerOpsIntrospect.pluginDetail(ServerOpsPayload.requireString(payload, "plugin"))
+            },
+            ACTION_WORLD_DETAIL to { payload ->
+                ServerOpsIntrospect.worldDetail(ServerOpsPayload.requireString(payload, "world"))
+            },
+            ACTION_ENTITY_DETAIL to { payload ->
+                ServerOpsIntrospect.entityDetail(
                     ServerOpsPayload.optionalString(payload, "world"),
-                    ServerOpsPayload.optionalInt(payload, "limit", 1, 5000) ?: 50,
+                    ServerOpsPayload.optionalString(payload, "type"),
+                    ServerOpsPayload.optionalInt(payload, "chunkX", -30_000_000, 30_000_000),
+                    ServerOpsPayload.optionalInt(payload, "chunkZ", -30_000_000, 30_000_000),
+                    ServerOpsPayload.optionalInt(payload, "limit", 1, 200) ?: 40,
                 )
-            }
-            ACTION_TICK_SAMPLES -> ServerOpsMainThread.call("读取 tick 耗时采样") {
-                ServerOpsExtras.tickSamples(ServerOpsPayload.optionalInt(payload, "limit", 1, 2400) ?: 200)
-            }
-            ACTION_SCOREBOARD -> ServerOpsIntrospect.scoreboard()
-            ACTION_SCHEDULER_TASKS -> ServerOpsIntrospect.schedulerTasks()
-            ACTION_PLUGIN_DETAIL -> ServerOpsIntrospect.pluginDetail(ServerOpsPayload.requireString(payload, "plugin"))
-            ACTION_WORLD_DETAIL -> ServerOpsIntrospect.worldDetail(ServerOpsPayload.requireString(payload, "world"))
-            ACTION_ENTITY_DETAIL -> ServerOpsIntrospect.entityDetail(
-                ServerOpsPayload.optionalString(payload, "world"),
-                ServerOpsPayload.optionalString(payload, "type"),
-                ServerOpsPayload.optionalInt(payload, "chunkX", -30_000_000, 30_000_000),
-                ServerOpsPayload.optionalInt(payload, "chunkZ", -30_000_000, 30_000_000),
-                ServerOpsPayload.optionalInt(payload, "limit", 1, 200) ?: 40,
-            )
-            ACTION_PLUGIN_HEALTH -> ServerOpsIntrospect.pluginHealth()
-            ACTION_OPERATION_STATUS -> ServerOpsMainThread.operationStatus(ServerOpsPayload.requireString(payload, "id"))
-            else -> ServerOpsAdminDispatch.read(action)
-                ?: throw ServerOpsFailure.invalid("未知读动作：$action")
-        }
+            },
+            ACTION_PLUGIN_HEALTH to { ServerOpsIntrospect.pluginHealth() },
+            ACTION_OPERATION_STATUS to { payload ->
+                ServerOpsMainThread.operationStatus(ServerOpsPayload.requireString(payload, "id"))
+            },
+        )
+    }
+
+    private fun readAction(action: String, payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Any? =
+        readActions[action]?.invoke(payload)
+            ?: ServerOpsAdminDispatch.read(action)
+            ?: throw ServerOpsFailure.invalid("未知读动作：$action")
 
     private fun writeAction(action: String, payload: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject): Any? {
         if (!ProbeConfig.serverOpsWriteEnabled()) {
@@ -185,7 +211,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
             ACTION_WORLD_UPDATE -> worldUpdate(payload)
             ACTION_WHITELIST_UPDATE -> whitelistUpdate(payload)
             ACTION_PLAYER_ACTION -> playerAction(payload)
-            ACTION_WORLD_VIEWDISTANCE -> ServerOpsWorldSettings.setViewDistanceAction(
+            ACTION_WORLD_VIEWDISTANCE -> ServerOpsWorldDistance.setViewDistanceAction(
                 ServerOpsPayload.requireString(payload, "world"),
                 ServerOpsPayload.optionalInt(payload, "distance", 2, 32)
                     ?: throw ServerOpsFailure.invalid("缺少参数 distance"),

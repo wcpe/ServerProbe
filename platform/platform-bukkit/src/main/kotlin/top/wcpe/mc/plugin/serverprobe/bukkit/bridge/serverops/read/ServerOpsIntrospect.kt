@@ -285,86 +285,14 @@ internal object ServerOpsIntrospect {
         val serverVersion = runCatching { Bukkit.getBukkitVersion().substringBefore('-') }.getOrDefault("")
         val serverMajor = serverVersion.split('.').take(2).joinToString(".")
 
-        val issues = mutableListOf<PluginHealthIssue>()
-        val rows = plugins.map { plugin ->
-            val description = runCatching { plugin.description }.getOrNull()
-            val depends = runCatching { description?.depend?.toList() }.getOrNull() ?: emptyList()
-            val softDepends = runCatching { description?.softDepend?.toList() }.getOrNull() ?: emptyList()
-            val missingDepends = depends.filter { manager.getPlugin(it) == null }
-            val missingSoftDepends = softDepends.filter { manager.getPlugin(it) == null }
-            val apiVersion = runCatching { description?.apiVersion }.getOrNull().orEmpty()
-            val listeners = runCatching {
-                org.bukkit.event.HandlerList.getRegisteredListeners(plugin).size
-            }.getOrNull() ?: -1
-            val enabled = plugin.isEnabled
-
-            if (missingDepends.isNotEmpty()) {
-                issues += PluginHealthIssue(
-                    plugin = plugin.name,
-                    kind = "missing-depend",
-                    severity = "error",
-                    detail = "缺少硬依赖：${missingDepends.joinToString("、")}",
-                    suggestion = "装回这些插件，否则 ${plugin.name} 无法加载",
-                )
-            }
-            if (missingSoftDepends.isNotEmpty()) {
-                issues += PluginHealthIssue(
-                    plugin = plugin.name,
-                    kind = "missing-soft-depend",
-                    severity = "warning",
-                    detail = "缺少软依赖：${missingSoftDepends.joinToString("、")}",
-                    suggestion = "相关联动功能会静默不可用",
-                )
-            }
-            if (!enabled) {
-                issues += PluginHealthIssue(
-                    plugin = plugin.name,
-                    kind = "disabled",
-                    severity = "warning",
-                    detail = "插件当前处于禁用状态",
-                    suggestion = "如果是误禁可在「业务插件」页启用",
-                )
-            }
-            // apiVersion 超前：只在两边都能解析出 x.y 时判断，避免把 1.13 误报成超前。
-            if (apiVersion.isNotEmpty() && serverMajor.isNotEmpty()) {
-                val pluginMajor = apiVersion.split('.').take(2).joinToString(".")
-                val pluginParts = pluginMajor.split('.')
-                val serverParts = serverMajor.split('.')
-                if (pluginParts.size == 2 && serverParts.size == 2) {
-                    val ahead = (pluginParts[0].toIntOrNull() ?: 0) > (serverParts[0].toIntOrNull() ?: 0) ||
-                        ((pluginParts[0].toIntOrNull() ?: 0) == (serverParts[0].toIntOrNull() ?: 0) &&
-                            (pluginParts[1].toIntOrNull() ?: 0) > (serverParts[1].toIntOrNull() ?: 0))
-                    if (ahead) {
-                        issues += PluginHealthIssue(
-                            plugin = plugin.name,
-                            kind = "api-version",
-                            severity = "error",
-                            detail = "apiVersion $apiVersion 高于内核 $serverVersion",
-                            suggestion = "该插件在本内核上不会被加载",
-                        )
-                    }
-                }
-            }
-            if (listeners > 40) {
-                issues += PluginHealthIssue(
-                    plugin = plugin.name,
-                    kind = "many-listeners",
-                    severity = "warning",
-                    detail = "挂了 $listeners 个监听器",
-                    suggestion = "每事件多监听器会拉长主线程事件分发耗时",
-                )
-            }
-            PluginHealthRow(
-                name = plugin.name,
-                version = runCatching { description?.version }.getOrNull().orEmpty(),
-                enabled = enabled,
-                apiVersion = apiVersion,
-                listeners = listeners,
-                depends = depends,
-                missingDepends = missingDepends,
-                missingSoftDepends = missingSoftDepends,
+        val probes = plugins.map { probePlugin(manager, it) }
+        val issues = probes.flatMap { probe ->
+            dependencyIssues(probe) + listOfNotNull(
+                apiVersionIssue(probe, serverVersion, serverMajor),
+                listenerIssue(probe),
             )
-        }.sortedWith(
+        }
+        val rows = probes.map(::rowOf).sortedWith(
             // 强类型化后直接读字段比较——原先 compareByDescending<Map> + `it["missingDepends"] as? List<*>`
             // 三处键反读全部消除，类型错误现在编译期就会暴露。
             compareByDescending<PluginHealthRow> { it.missingDepends.isNotEmpty() }
@@ -380,6 +308,127 @@ internal object ServerOpsIntrospect {
             plugins = rows,
         )
     }
+
+    /** 单个插件的体检事实采集：只读数据、不做判断，判断全在各检查函数里。 */
+    private data class PluginProbe(
+        val name: String,
+        val version: String,
+        val enabled: Boolean,
+        val apiVersion: String,
+        val listeners: Int,
+        val depends: List<String>,
+        val missingDepends: List<String>,
+        val missingSoftDepends: List<String>,
+    )
+
+    /** 采集一个插件的描述/依赖/监听器事实；描述读取失败按空 facts 降级，不错过其余插件。 */
+    private fun probePlugin(manager: org.bukkit.plugin.PluginManager, plugin: org.bukkit.plugin.Plugin): PluginProbe {
+        val description = runCatching { plugin.description }.getOrNull()
+        val depends = runCatching { description?.depend?.toList() }.getOrNull() ?: emptyList()
+        val softDepends = runCatching { description?.softDepend?.toList() }.getOrNull() ?: emptyList()
+        return PluginProbe(
+            name = plugin.name,
+            version = runCatching { description?.version }.getOrNull().orEmpty(),
+            enabled = plugin.isEnabled,
+            apiVersion = runCatching { description?.apiVersion }.getOrNull().orEmpty(),
+            listeners = runCatching {
+                org.bukkit.event.HandlerList.getRegisteredListeners(plugin).size
+            }.getOrNull() ?: -1,
+            depends = depends,
+            missingDepends = depends.filter { manager.getPlugin(it) == null },
+            missingSoftDepends = softDepends.filter { manager.getPlugin(it) == null },
+        )
+    }
+
+    /** 依赖与启用状态类问题：缺硬依赖 error、缺软依赖与禁用 warning。 */
+    private fun dependencyIssues(probe: PluginProbe): List<PluginHealthIssue> = listOfNotNull(
+        if (probe.missingDepends.isNotEmpty()) {
+            PluginHealthIssue(
+                plugin = probe.name,
+                kind = "missing-depend",
+                severity = "error",
+                detail = "缺少硬依赖：${probe.missingDepends.joinToString("、")}",
+                suggestion = "装回这些插件，否则 ${probe.name} 无法加载",
+            )
+        } else {
+            null
+        },
+        if (probe.missingSoftDepends.isNotEmpty()) {
+            PluginHealthIssue(
+                plugin = probe.name,
+                kind = "missing-soft-depend",
+                severity = "warning",
+                detail = "缺少软依赖：${probe.missingSoftDepends.joinToString("、")}",
+                suggestion = "相关联动功能会静默不可用",
+            )
+        } else {
+            null
+        },
+        if (!probe.enabled) {
+            PluginHealthIssue(
+                plugin = probe.name,
+                kind = "disabled",
+                severity = "warning",
+                detail = "插件当前处于禁用状态",
+                suggestion = "如果是误禁可在「业务插件」页启用",
+            )
+        } else {
+            null
+        },
+    )
+
+    /** apiVersion 超前检查：只在两边都能解析出 x.y 时判断，避免把 1.13 误报成超前。 */
+    private fun apiVersionIssue(probe: PluginProbe, serverVersion: String, serverMajor: String): PluginHealthIssue? {
+        if (probe.apiVersion.isEmpty() || serverMajor.isEmpty()) return null
+        if (!apiAheadOfServer(probe.apiVersion, serverMajor)) return null
+        return PluginHealthIssue(
+            plugin = probe.name,
+            kind = "api-version",
+            severity = "error",
+            detail = "apiVersion ${probe.apiVersion} 高于内核 $serverVersion",
+            suggestion = "该插件在本内核上不会被加载",
+        )
+    }
+
+    /*
+     * 比较 x.y 主版本号：插件 apiVersion 是否高于内核。
+     * 段数不足 x.y 时不判（返回 false）；段内非数字按 0 处理——与原实现逐语义一致，
+     * 重构不改行为（issue #74 纪律）。
+     */
+    private fun apiAheadOfServer(apiVersion: String, serverMajor: String): Boolean {
+        val pluginParts = apiVersion.split('.').take(2)
+        val serverParts = serverMajor.split('.')
+        if (pluginParts.size != 2 || serverParts.size < 2) return false
+        val pluginMajor = pluginParts[0].toIntOrNull() ?: 0
+        val pluginMinor = pluginParts[1].toIntOrNull() ?: 0
+        val serverMajorNum = serverParts[0].toIntOrNull() ?: 0
+        val serverMinor = serverParts[1].toIntOrNull() ?: 0
+        return pluginMajor > serverMajorNum || (pluginMajor == serverMajorNum && pluginMinor > serverMinor)
+    }
+
+    /** 监听器过多检查（>40）：单插件每事件挂几十个处理器是卡顿来源。 */
+    private fun listenerIssue(probe: PluginProbe): PluginHealthIssue? {
+        if (probe.listeners <= 40) return null
+        return PluginHealthIssue(
+            plugin = probe.name,
+            kind = "many-listeners",
+            severity = "warning",
+            detail = "挂了 ${probe.listeners} 个监听器",
+            suggestion = "每事件多监听器会拉长主线程事件分发耗时",
+        )
+    }
+
+    /** 事实 → 表格行。 */
+    private fun rowOf(probe: PluginProbe): PluginHealthRow = PluginHealthRow(
+        name = probe.name,
+        version = probe.version,
+        enabled = probe.enabled,
+        apiVersion = probe.apiVersion,
+        listeners = probe.listeners,
+        depends = probe.depends,
+        missingDepends = probe.missingDepends,
+        missingSoftDepends = probe.missingSoftDepends,
+    )
 
     private fun numberOr(value: Any?): Int? = (value as? Number)?.toInt()
 }
