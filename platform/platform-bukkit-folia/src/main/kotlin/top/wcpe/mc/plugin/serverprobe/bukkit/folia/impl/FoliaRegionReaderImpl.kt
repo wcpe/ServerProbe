@@ -8,12 +8,16 @@ import org.bukkit.World
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaRegionReader
 
 /**
- * [FoliaRegionReader] 的 Folia 实现——**编译期直调**服务端内部类型，零反射。
+ * [FoliaRegionReader] 的 Folia 实现——**编译期直调**服务端内部类型，零反射，**Java 8 字节码**。
  *
- * ## 为什么能直调
+ * ## 为什么能直调且仍是 Java 8
  *
- * 本模块以 `compileOnly` 引入 `cn.allinmc:folia-server`，且用 **Java 21** 编译
- * （`TickData` 的嵌套类型是 `record`，Java 8 编译器无法引用）。运行期这些类型由服务端自身提供。
+ * 这些内部类型不在任何公开 API 产物里，且 `TickData` 的嵌套类型是 `record`（Java 16+）——
+ * Java 8 编译器无法引用其父类 `java.lang.Record`。故本模块的 `src/stub/java` 提供了
+ * **同名同签名的编译期桩**（普通类，非 record）：编译通过、产物 major 52，
+ * 运行期由 Folia 真类按相同描述符解析。
+ *
+ * 桩只参与编译，**不打包**（见 build.gradle.kts 的 stub source set 说明）。
  *
  * ## 线程安全性（均经 Folia 源码核实）
  *

@@ -1,73 +1,83 @@
 /**
- * Folia region 采集实现（Java 17 编译）。
+ * Folia region 采集与线程调度实现（**Java 8 字节码**）。
  *
- * ## 为什么单独成模块且不套 serverprobe.base
+ * ## 为什么单独成模块
  *
- * Folia 1.20.1 的 `TickData` 用 `record` 声明嵌套类型（Java 16+），Java 8 编译器无法引用。
- * 而主模块 `platform-bukkit` 必须保持 Java 8 字节码（发行物要兼容 1.8–1.21 全矩阵服务端）。
- * 故把这段实现拆出来单独编译，产物由 `plugin` 模块合入发行 jar。
+ * 本模块引用 Folia 服务端内部类型（`ThreadedRegionizer` / `TickRegions` / `TickData` /
+ * `TickRegionScheduler`），它们在 Paper/Spigot 上不存在，链接即失败。故与主模块隔离：
+ * 主模块只持有 Java 8 可见的接口，运行时按 `Folia.isFolia` 装配本模块的实现类。
  *
- * 架构规范：Java 8 核心绝不反向依赖高版本模块产物——主模块只依赖 `FoliaRegionReader`
- * 接口（Java 8 可见），运行时经 `FoliaRegionReaderLoader` 按名装配本模块的实现类。
+ * ## 为什么用编译期桩而不是直接依赖服务端 jar
  *
- * ## 为什么是 Java 17 而不是 21
- *
- * TabooLib 在运行期会用**服务端自带的 ASM** 改写插件类（relocate 与代理装配）。Folia 1.20.1
- * 服务端内置 asm-9.4，它最高只认到 Java 20（major 64）——本模块若用 Java 21 编译
- * （major 65），服务端加载时会抛：
+ * Folia 的 `TickData.TickReportData` 等是 **record**（Java 16+），其父类 `java.lang.Record`
+ * 在 Java 8 不存在，Java 8 编译器**直接拒绝**引用：
  *
  * ```
- * IllegalArgumentException: Unsupported class file major version 65
- *   at org.objectweb.asm.ClassReader.<init>(ClassReader.java:199) ~[asm-9.4.jar:9.4]
+ * Cannot access 'java.lang.Record' which is a supertype of 'TickData.TickReportData'
  * ```
  *
- * 而 `record` 从 **Java 16** 就已支持，Java 17（major 61）完全够用且远低于 asm-9.4 的上限。
- * 注意这与项目自身依赖的 ASM 版本无关：项目里升级到 9.11.1 的 asm 只在构建期与 agent
- * 内部使用（且已 relocate 到 `agent.shadow.asm`），管不到服务端的这次转换。
+ * 解决办法是 `src/stub/java` 下的**编译期桩**：同名同签名的普通类（非 record），
+ * 只镜像被引用到的成员。Java 8 字节码里对这些成员的调用只记录「类名+方法名+描述符」，
+ * 运行期由 Folia 真类按同样签名解析——record 的访问器是实例方法，与普通类方法在
+ * invokevirtual 上完全等价。
+ *
+ * **桩源码只参与编译，绝不打包**：`sourceSets` 里声明为独立 source set 且不加入
+ * jar 的 from；打包清单由 `serverprobe.bundle` 按 `build/classes/{java,kotlin}/main` 收集，
+ * 本模块的 stub 输出目录不在其中。
+ *
+ * ## 为什么不再依赖 cn.allinmc:folia-server
+ *
+ * 依赖服务端产物会引入 record 类型，回到上面的编译期死路。改用桩后只需 `folia-api`
+ * （提供 `org.bukkit.*` 与 scheduler 子包）。
  *
  * ## 平台隔离
  *
- * 本模块的 class 在 Paper/Spigot 上**不会被加载**（装配点在 `Folia.isFolia` 为 false 时直接返回），
- * 因此其中的 Folia 类型引用不会触发 `NoClassDefFoundError`。
+ * 本模块的 class 在 Paper/Spigot 上**不会被加载**（装配点在 `Folia.isFolia` 为 false 时
+ * 直接返回），因此其中的 Folia 类型引用不会触发 `NoClassDefFoundError`。
  */
 plugins {
     kotlin("jvm")
 }
 
+/** 桩源码目录：仅编译期可见，不打包、不发布。 */
+val stub: SourceSet = sourceSets.create("stub") {
+    java.srcDir("src/stub/java")
+}
+
 dependencies {
     // 只依赖主模块的接口（Java 8 产物），不依赖其实现
     compileOnly(project(":platform:platform-bukkit"))
-    // Folia 服务端内部类型：ThreadedRegionizer / TickRegions / TickData
-    compileOnly("cn.allinmc:folia-server:${property("folia.server.version")}:mojang-mapped")
-    // Folia 公开 API：scheduler 子包（RegionScheduler / EntityScheduler / GlobalRegionScheduler）。
-    // 服务端产物含实现类但不含这套 API 的编译期签名，故两者都要。
-    compileOnly("cn.allinmc:folia-api:${property("folia.api.version")}")
-    // Bukkit API（World 等）：由 NMS 包提供
+    // Bukkit API（World / Location / Bukkit）：与主模块同一来源。
+    // 不再需要 folia-api——scheduler 子包已由 taboolib 的 FoliaExecutor 间接使用，
+    // 内部实现类由 src/stub/java 的编译期桩提供。
     compileOnly("ink.ptms.core:v12004:12004:universal")
     // taboolib 的 Folia 调度器封装（FoliaExecutor / BukkitPlugin）：与主模块同一版本来源。
-    // 版本取自根 gradle.properties 的 taboolib.version——本模块不套 serverprobe.base
-    // （需 Java 17 编译），无法继承约定里的 version{taboolib=...}，只能引用同一变量。
+    // 版本取自根 gradle.properties 的 taboolib.version——本模块不套 serverprobe.base，
+    // 无法继承约定里的 version{taboolib=...}，只能引用同一变量。
     compileOnly("io.izzel.taboolib:common-platform-api:${property("taboolib.version")}")
     compileOnly("io.izzel.taboolib:platform-bukkit:${property("taboolib.version")}")
+    // 主源码编译期可见桩；桩本身不进任何产物
+    compileOnly(stub.output)
+    // 桩自身也要编译：RegionScheduler 桩引用 org.bukkit.*
+    "stubCompileOnly"("ink.ptms.core:v12004:12004:universal")
 }
 
-// 与主模块不同：本模块用 Java 17 编译（record 需要 16+，服务端 asm-9.4 只认到 major 64）
+// 与主模块一致：Java 8 字节码（发行物要能放进 Java 8 服务器而不被扫描器拒绝）
 configure<JavaPluginExtension> {
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(17))
+        languageVersion.set(JavaLanguageVersion.of(8))
     }
 }
 
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
-    // 产出 Java 17 字节码（major 61）：在 asm-9.4 上限（major 64）之内
-    sourceCompatibility = "17"
-    targetCompatibility = "17"
+    sourceCompatibility = "1.8"
+    targetCompatibility = "1.8"
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8)
         freeCompilerArgs.add("-Xjvm-default=all")
     }
 }

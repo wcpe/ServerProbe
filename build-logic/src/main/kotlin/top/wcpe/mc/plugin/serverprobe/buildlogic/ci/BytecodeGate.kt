@@ -30,6 +30,8 @@ object BytecodeGate {
         "api",
         "plugin",
         "platform/platform-bukkit",
+        // Folia 实现模块：经编译期桩编译为 Java 8 字节码，与其余模块同受上限约束
+        "platform/platform-bukkit-folia",
         "platform/platform-bungee",
         "platform/platform-velocity",
         "diagnostics/diagnostics-arthas",
@@ -41,29 +43,16 @@ object BytecodeGate {
     /**
      * 发行 jar 内的豁免项。
      *
-     * 这些条目来自随 jar 内置的三方依赖（sqlite-jdbc 等）或**只在 Folia 上加载**的实现，
-     * Java 8 JVM 不会加载它们，因此不构成「探针要求 Java 9+」：
+     * 这些条目来自随 jar 内置的三方依赖（sqlite-jdbc 等），Java 8 JVM 不会加载它们，
+     * 因此不构成「探针要求 Java 9+」：
      * - `META-INF/versions/` 目录：multi-release jar 的高版本变体目录；
-     * - `module-info.class`：模块描述符，不是运行时加载的类；
-     * - `top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/`：Folia region 采集实现，
-     *   用 Java 21 编译（`TickData` 的嵌套类型是 `record`，Java 8 编译器无法引用）。
-     *   它只在 `Folia.isFolia` 为 true 时经 `FoliaRegionReaderLoader` 按名装配加载，
-     *   Paper/Spigot（JDK 8 起）的类加载器**绝不会触碰**这个包——装配点在平台判断后即返回。
-     *   这是「Java 8 核心 + 高版本实现经接口装配」架构的必然产物，不是探针本体抬高了 JDK 要求。
-     */
-    private val JAR_EXEMPT_PREFIXES = listOf(
-        "META-INF/versions/",
-        "top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/",
-    )
-    private val JAR_EXEMPT_SUFFIXES = listOf("module-info.class")
-
-    /**
-     * 受检模块中**豁免 Java 8 上限**的模块（相对仓库根）。
+     * - `module-info.class`：模块描述符，不是运行时加载的类。
      *
-     * 目前只有 Folia 实现模块：它必须用 Java 21 编译才能引用 `record` 类型，
-     * 且只在 Folia 上加载（见上方 jar 豁免说明）。其余模块一律保持 Java 8。
+     * 注意：Folia 实现（`bukkit/folia/impl/`）**不在此列**——它经编译期桩编译为 Java 8 字节码，
+     * 与其余代码受同一上限约束。
      */
-    private val MODULE_EXEMPTIONS = setOf("platform/platform-bukkit-folia")
+    private val JAR_EXEMPT_PREFIXES = listOf("META-INF/versions/")
+    private val JAR_EXEMPT_SUFFIXES = listOf("module-info.class")
 
     /** class 文件头里 major version 的字节偏移（第 7~8 字节，big-endian）。 */
     private const val MAJOR_HEADER_BYTES = 8
@@ -105,10 +94,9 @@ object BytecodeGate {
     ): Outcome {
         // 目标缺失必须报错：否则模块改名/构建失败会让门禁静默变绿、失去意义。
         // 按**模块**而非按目录判定：同一模块的 Kotlin/Java 输出目录天然可能有一个不存在（无相应源码）。
-        // 模块级豁免（如 Java 21 编译的 Folia 实现）不参与 major 上限判定。
+        // 所有模块一律受 Java 8 上限约束（Folia 实现经编译期桩编译，不例外）。
         val entries = classRoots
             .sortedBy { it.invariantSeparatorsPath }
-            .filterNot { dir -> MODULE_EXEMPTIONS.any { dir.relativePath(root).startsWith("$it/") } }
             .flatMap { dir -> classEntries(dir, root) }
         val missing = requiredModules
             .filterNot { module -> entries.any { it.displayPath.startsWith("$module/build/classes/") } }
