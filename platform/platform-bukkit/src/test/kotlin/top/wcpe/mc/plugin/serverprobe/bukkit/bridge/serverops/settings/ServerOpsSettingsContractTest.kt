@@ -35,5 +35,5 @@ class ServerOpsSettingsContractTest {
     @Test
     @DisplayName("world.viewdistance 回执键集合")
     fun viewDistanceKeys() =
-        assertKeys(ServerOpsWorldSettings.ViewDistanceReceipt::class, "world", "requested", "viewDistance", "applied", "note")
+        assertKeys(ServerOpsWorldDistance.ViewDistanceReceipt::class, "world", "requested", "viewDistance", "applied", "note")
 }

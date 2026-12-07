@@ -66,7 +66,7 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.GameruleR
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsRuntimeSettings.RuntimeSettingsReport
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsRuntimeSettings.WorldSettingsGroup
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsSettingEntry
-import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsWorldSettings.ViewDistanceReceipt
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.ServerOpsWorldDistance.ViewDistanceReceipt
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.settings.SetReceipt
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.write.ServerOpsCommandCenter.CommandDescription
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.write.ServerOpsCommandCenter.CommandListSnapshot

@@ -86,7 +86,7 @@ internal object ServerOpsMessaging {
      * | 路径 | 适用 | 为何会失败 |
      * |---|---|---|
      * | Adventure `player.sendActionBar(Component)` | Paper 1.16.5+ | 需构造 `Component`，且方法在接口上 |
-     * | `spigot().sendMessage(ChatMessageType.ACTION_BAR, BaseComponent)` | Spigot 1.12+ | Paper 1.18+ **移除了 bungee 的 ChatMessageType**，反射直接 ClassNotFound |
+     * | `spigot().sendMessage(ACTION_BAR, BaseComponent)` | Spigot 1.12+ | Paper 1.18+ 移除 bungee ChatMessageType，反射 ClassNotFound |
      * | 反射 `sendActionBar(String)` | 少数分支 | 签名各异 |
      *
      * 真机上就是第三条与第二条都失败（Paper 1.20.1），所以补上 Adventure 这条主路。
