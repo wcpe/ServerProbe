@@ -4,6 +4,7 @@ import org.bukkit.Bukkit
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.platform.Folia
+import top.wcpe.mc.plugin.serverprobe.bukkit.thread.PlatformTaskSchedulerLoader
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
@@ -52,7 +53,13 @@ class FoliaObservedRegionService {
     /** 启动周期枚举采样（仅 Folia）。 */
     @PostConstruct
     fun start() {
-        if (Platform.CURRENT != Platform.BUKKIT || !Folia.isFolia) {
+        if (Platform.CURRENT != Platform.BUKKIT) {
+            return
+        }
+        // 线程调度器装配：与本服务是否为 Folia 无关（普通 Bukkit 也装一个主线程实现）。
+        // 放在这里是因为本服务最早装配，早于世界采集器的首次采样调用。
+        PlatformTaskSchedulerLoader.load(Folia.isFolia)
+        if (!Folia.isFolia) {
             return
         }
         buffer = FoliaRegionTickBuffer(

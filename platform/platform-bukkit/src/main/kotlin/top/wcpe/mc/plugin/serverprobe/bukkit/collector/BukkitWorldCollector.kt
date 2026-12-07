@@ -7,6 +7,7 @@ import taboolib.common.platform.function.submit
 import taboolib.common.platform.service.PlatformExecutor
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.WorldMetrics
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaObservedRegionService
+import top.wcpe.mc.plugin.serverprobe.bukkit.thread.PlatformThreadBridge
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.registry.ProbeRegistry
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
@@ -113,24 +114,31 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
      * Folia:仅已加载区块数,实体/方块实体数置 -1(N/A)、类型分布置 null(详见类 KDoc)。
      */
     private fun sampleWorlds() {
-        // Folia 下实体/方块实体逐区块 callRegion 统计成本高;实体/玩家/区块数改由
+        // Folia 下实体/方块实体逐区块统计成本高;实体/玩家/区块数改由
         // FoliaObservedRegionService 的 RegionStats 按 region 汇总(async-safe,官方口径),
         // 方块实体与类型分布在 Folia 下无公开来源,仍为 N/A。
         val folia = taboolib.platform.Folia.isFolia
         val withTypes = ProbeConfig.worldEntityTypes()
         cache = Bukkit.getWorlds().map { world ->
-            val loadedChunks = world.loadedChunks
             if (folia) {
+                // Folia:loadedChunks 是 region 私有状态,必须在该世界自己的 region 线程上读。
+                // 采样任务本身跑在 global region 线程,直接读会抛 IllegalStateException。
+                val chunkCount = runCatching {
+                    PlatformThreadBridge.callRegion(world, "世界采样-区块数") { world.loadedChunks.size }
+                }.onFailure { error ->
+                    ProbeLogger.warn("世界 ${world.name} 区块数读取失败（已跳过）：${error.javaClass.simpleName}: ${error.message}")
+                }.getOrNull()
                 val regionStats = worldRegionStatsProvider?.invoke(world.name)
                 WorldMetrics.builder()
                     .name(world.name)
                     // 区块数优先采用 RegionStats 汇总(逐 region 权威计数);无数据时回退已加载区块列表长度
-                    .loadedChunks(regionStats?.chunkCount ?: loadedChunks.size)
+                    .loadedChunks(regionStats?.chunkCount ?: chunkCount ?: N_A)
                     .entityCount(regionStats?.entityCount ?: N_A)
                     .tileEntityCount(N_A)
                     .entitiesByType(null)
                     .build()
             } else {
+                val loadedChunks = world.loadedChunks
                 val entities = world.entities
                 WorldMetrics.builder()
                     .name(world.name)
