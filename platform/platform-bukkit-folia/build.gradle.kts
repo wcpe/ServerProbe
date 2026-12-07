@@ -44,9 +44,11 @@ dependencies {
     compileOnly("cn.allinmc:folia-api:${property("folia.api.version")}")
     // Bukkit API（World 等）：由 NMS 包提供
     compileOnly("ink.ptms.core:v12004:12004:universal")
-    // taboolib 的 Folia 调度器封装（FoliaExecutor / BukkitPlugin）：与主模块同一版本来源
-    compileOnly("io.izzel.taboolib:common-platform-api:6.3.0-wcpe.8")
-    compileOnly("io.izzel.taboolib:platform-bukkit:6.3.0-wcpe.8")
+    // taboolib 的 Folia 调度器封装（FoliaExecutor / BukkitPlugin）：与主模块同一版本来源。
+    // 版本取自根 gradle.properties 的 taboolib.version——本模块不套 serverprobe.base
+    // （需 Java 17 编译），无法继承约定里的 version{taboolib=...}，只能引用同一变量。
+    compileOnly("io.izzel.taboolib:common-platform-api:${property("taboolib.version")}")
+    compileOnly("io.izzel.taboolib:platform-bukkit:${property("taboolib.version")}")
 }
 
 // 与主模块不同：本模块用 Java 17 编译（record 需要 16+，服务端 asm-9.4 只认到 major 64）
