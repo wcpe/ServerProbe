@@ -1,6 +1,5 @@
 package top.wcpe.mc.plugin.serverprobe.core.json
 
-import com.google.gson.Gson
 import taboolib.library.configuration.ConfigurationSection
 import taboolib.module.configuration.Configuration
 import taboolib.module.configuration.Type
@@ -23,18 +22,30 @@ import taboolib.module.configuration.Type
  * ## 路径分工
  *
  * - Map / 集合 / 数组（含任意嵌套）→ `gson.toJson`：字面键、标准转义；
- * - 纯数据类（无 Map/集合语义）→ `Configuration.serialize`：与既有指标帧/启动画像
- *   落盘格式同字节（`schemaVersion` 兼容自然保持，ADR-14）。
+ * - 数据类对象 → `gsonDataObject.toJson`。Gson 反射序列化时对象**内部任意深度的嵌套
+ *   Map 都按字面键写出**，这正是 issue #73 的修复点：此前 `Configuration.serialize`
+ *   递归到对象内部 Map 字段时会把键里的 `.` 当层级分隔符分裂（`{"foo.bar": true}`
+ *   写成 `{"foo": {"bar": true}}`），而手工路径只能在顶层拦截、进入 serialize 即失控。
+ *
+ * 数据类路径用**未开 serializeNulls 的独立实例**：nightconfig 的 ObjectConverter 对 null
+ * 字段一律省略不写，落盘模型（`MetricSnapshot.proxy` 等，见字段注释）的向后兼容契约
+ * 就是「为 null 则字段缺席」；两处实例除此项外行为一致，Gson 实例线程安全可共享。
+ *
+ * 编码路径由此整体脱离 nightconfig：裸单测类路径不再有 `NoClassDefFoundError`，
+ * 序列化正确性可直接由单元测试守住。
  */
 object ConfigJsonCodec : JsonCodec {
 
-    /** Gson 实例线程安全（无状态序列化），全局共享一个。 */
+    /** 顶层 Map/集合/数组路径：保留显式 null（serverops 回执契约要求字段出席）。 */
     private val gson = com.google.gson.GsonBuilder().serializeNulls().create()
+
+    /** 数据类对象路径：省略 null 字段，与既有落盘格式（nightconfig 语义）保持一致。 */
+    private val gsonDataObject = com.google.gson.GsonBuilder().create()
 
     override fun encode(value: Any?): String = when (value) {
         null -> "null"
         is Map<*, *>, is Collection<*>, is Array<*> -> gson.toJson(value)
-        else -> Configuration.serialize(value, Type.JSON_MINIMAL).toString()
+        else -> gsonDataObject.toJson(value)
     }
 
     override fun parse(json: String): JsonObject =

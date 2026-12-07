@@ -26,9 +26,9 @@ import java.security.MessageDigest
  *    这类**嵌套 JSON 文本**只去掉首尾空白后原样参与（理由见下）。
  *
  * ## 为什么自己拼 JSON 而不用序列化库
- * 两个理由：其一，core 的单测类路径没有 nightconfig（`Json.encode` 会 `NoClassDefFoundError`），
- * 而指纹逻辑必须能被单测直接覆盖；其二，**键序必须由本类唯一决定**，
- * 交给序列化库意味着键序跟着库的实现走，换库就换指纹。
+ 两个理由：其一，指纹键序必须**由本类唯一决定**——交给序列化库意味着键序跟着库的
+ * 实现走，换库就换指纹；其二，规范化要求「集合按字典序重排、数组保持顺序」这类
+ * 语义级重写，通用序列化库不提供该入口，必须逐层自控。
  *
  * ## 为什么不解析 inputSchema/outputSchema
  * 它们是 Provider 给的 JSON Schema 文本，探针只透传（见 `BusinessProvider` 的说明）。

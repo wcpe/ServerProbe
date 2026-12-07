@@ -8,8 +8,9 @@ import org.junit.jupiter.api.Test
 /**
  * [Json] 门面的可换性单测（ADR-14）。
  *
- * 默认实现 [ConfigJsonCodec] 依赖运行期 nightconfig（重定位后不在裸单测类路径），其 encode/parse 的正确性
- * 由真机验证（插件桥连接 + 治理命令往返）；本测只覆盖不依赖 nightconfig 的纯逻辑——
+ * 默认实现 [ConfigJsonCodec] 的 encode 已走纯 Gson（可裸单测，见 ConfigJsonCodecEncodeTest），
+ * parse 仍依赖运行期 nightconfig（重定位后不在裸单测类路径），其正确性由真机验证；
+ * 本测只覆盖不依赖 nightconfig 的纯逻辑——
  * **换 [Json.codec] 后 encode/parse 改走新实现、调用点不变**，即"随时换"这一核心设计能力。
  */
 class JsonFacadeTest {
