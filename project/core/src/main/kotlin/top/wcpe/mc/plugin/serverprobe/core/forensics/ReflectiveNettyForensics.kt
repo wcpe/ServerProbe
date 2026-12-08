@@ -169,6 +169,12 @@ class ReflectiveNettyForensicsRegistry(
      * 反射转发在热路径上每包都要查方法、比类型、复制参数数组，开销可观。
      */
     private val handlerFactory: NettyForensicsHandlerFactory? = null,
+    /**
+     * 字节读取器；为空时退回 [ReflectiveNettyByteBufReader]（优化后的反射路径）。
+     *
+     * 平台模块可注入直连 `ByteBuf` 的实现，省掉每包三次 `Method.invoke`。
+     */
+    private val byteBufReader: NettyByteBufReader? = null,
 ) {
 
     private val attached = ConcurrentHashMap<Any, AttachedChannel>()
@@ -244,7 +250,15 @@ class ReflectiveNettyForensicsRegistry(
     }
 
     private fun read(message: Any, direction: PacketDirection): NettyRawPacketCapture? =
-        runCatching { ReflectiveNettyByteBufReader.read(message, platformId, direction, maxPayloadBytes) }.getOrNull()
+        runCatching {
+            // 平台模块注入直连读取器时零反射；未注入时退回 core 内的反射实现（已优化缓存）
+            val reader = byteBufReader
+            if (reader != null) {
+                reader.read(message, platformId, direction, maxPayloadBytes)
+            } else {
+                ReflectiveNettyByteBufReader.read(message, platformId, direction, maxPayloadBytes)
+            }
+        }.getOrNull()
 
     /** 每条连接使用唯一名称，避免与旧实例或其他插件发生冲突。 */
     private data class HandlerNames(private val id: Long) {

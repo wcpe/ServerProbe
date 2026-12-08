@@ -52,6 +52,7 @@ class VelocityNettyForensicsService : PacketTrafficSource, VelocityNettyForensic
             debug = NettyForensicsDebugLogger({ ProbeLogger.debugEnabled }, ProbeLogger::debug),
             // 直连 Netty：代理端承载全部玩家流量，逐包反射转发的固定开销随在线人数线性放大
             handlerFactory = VelocityForensicsHandlerFactory,
+            byteBufReader = VelocityByteBufReader,
         )
         for (player in server<ProxyServer>().allPlayers) attach(player)
         traffic.register(this)
