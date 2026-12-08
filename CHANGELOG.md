@@ -5,12 +5,11 @@
 本文件格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/),
 版本号遵循 [语义化版本(SemVer)](https://semver.org/lang/zh-CN/)。
 
-> 最新版本 **0.7.2(2026-09-22)** 已正式发布；推送版本标签后由 GitHub Actions 构建并附加发行 jar。
-> 开发中版本 **0.8.0-SNAPSHOT**（未发布，仅供联调）：功能尚未完成全量真机验收，以下条目随时可能调整。
+> 最新版本 **0.8.0(2026-12-09)** 已正式发布；推送版本标签后由 GitHub Actions 构建并附加发行 jar。
 
 ---
 
-## [0.8.0-SNAPSHOT] - 未发布
+## [0.8.0] - 2026-12-09
 
 ### 新增
 
@@ -35,11 +34,11 @@
 
 ### 变更
 
-- 版本号进入 `0.8.0-SNAPSHOT`（**未发布**）。
 - 指标上行改为**只在托管模式**启用：独立模式的桥不推 `metric_snapshot`、hello 也不再声明 `metric_push` 能力位（能力位必须与真实能力一致），旧 Worker 会按协议回退到 HTTP 拉取 `/metrics`——独立模式下该端点语义不变。
 - CI 辅助判定全部改为 Gradle 任务（`verifyBytecodeGate` / `generateOsvScanInput` / `coverageSummary` / `verifyE2eResults`，在 `build-logic`）：四者均为类型化任务并声明了输入输出——受检产物/覆盖率报告/E2E 结果目录作为输入、OSV 清单作为输出，Gradle 自行推导任务依赖与增量，因此每个任务都可单独运行且可命中 UP-TO-DATE；字节码门禁不再需要 workflow 先跑一次 build。字节码门禁、依赖清单转换、覆盖率汇总与 E2E 结果断言不再依赖额外运行时，仓库不再携带任何外置校验脚本；判定阈值与失败口径不变。
 - 治理：需求编号不再进入代码与配置；厂商标识只作为数据，不成为代码分支。
 - **数据包取证默认关闭，改为按需临时开启**：实测 500 玩家规模下每秒约 1.5 万行、每天约 500 GB，11 分钟即可写满 4 GiB 上限，其中约 88% 是 `EntityHeadRotation`/`EntityVelocity`/`RelEntityMove` 这类高频状态广播，而载荷默认不记录（实测 76.7 万行全部 `payload_captured=0`），SHA-256 在没有原包时无法比对，复盘价值很低。生产实例长期存下的数 GB 数据实际全部是压测机器人流水（IP 均为 `127.0.0.1`）。故 `network-forensics.enabled` 默认改为 `false`，新增控制台指令 `/probe forensics on|off|status` 支持运行期临时开关（仅控制台/RCON，与 `/probe mcp` 同口径，因为会把玩家 IP/UUID 落库）；`retention-days` 默认 60→7、`max-total-gib` 默认 4→1（按主库有效数据计）。流量聚合指标（PPS/带宽/包类型 Top-N）是纯内存的，不受影响。
+- **Kotlin 运行时改为内嵌发行 jar，首启不再联网下载**：`kotlin-stdlib` 2.1.0、`kotlinx-coroutines-core(-jvm)` 1.7.3 与 `org.jetbrains:annotations` 23.0.0 经 `taboo(...)` 打进发行 jar，并用框架既定机制重定位到 `kotlin210`（协程 `kotlin210x.coroutines173`）；`version { skipKotlin }` 写入独立键 `skip-kotlin-download` 关闭运行时下载门。此前首启依赖外网拉取 Kotlin 运行时，离线/弱网环境会直接加载失败。真机验证：抹空 TabooLib 缓存冷启动后 `libraries/` 目录零新增 Kotlin 构件。代价是发行 jar 由约 41MB 增至约 44MB（见 ADR-0032）。
 
 ### 修复
 
@@ -64,6 +63,7 @@
 - **写侧 watchdog 失效（真机 E2E 发现）**：`writeFrameWithTimeout` 走非阻塞路径，`writingSinceMs` 从未置位，`checkWriteDeadline()` 恒返回 `false`，写阻塞时连接永远不会被回收。已把置位/清零下沉到两条写路径共用的 `writeFrameLocked`，且置位包住真正的阻塞点 `flush()`。
 - **`ServerProbeAPI` 代理漏覆写 `historySnapshots`（真机 E2E 发现）**：`read()` 返回的稳定代理未实现该新方法，于是落到接口 `default` 实现——每次查询返回空列表，不抛异常、不打日志。已补齐转发并在 KDoc 写明“必须显式覆写”。
 - **Folia 分区隔离 E2E 验收的三处缺陷**：region 身份判定与生产侧不一致（生产用 `internalId+worldName+centerChunkX+centerChunkZ` 四元组，测试只用 id 取 `firstOrNull`，撞到未被加载的 chunk）；协议 bot 窒息死亡后 `playerCount` 归零，该 region 走 `pause()` 分支不再产生样本；隔离判据用纵向“加压前 vs 加压后”，而目标 region 的 MSPT 在开局几十秒内本身就在陡降（实测 102.84ms → 45.45ms → 20.65ms），下降幅度远大于负载能造成的抬升。已分别改为坐标匹配、先清空玩家身体两格再垫落脚点并给抗性保底、改用横向判据（`targetP95 - controlP95`）。
+- **嵌套 Map 键里的点号被当层级分隔符**：`core` 序列化层的 `else` 分支走 nightconfig `Configuration.serialize`，任意深度嵌套 Map 的键会被拆成多级路径（如 `a.b` 变成 `a` 下的 `b`），与回执/落盘的字面键语义相反。现数据类改由未开 `serializeNulls` 的独立 Gson 实例写出，键按字面输出，`null` 字段省略不写（与既有落盘格式语义一致），读取侧路径不变；整条编码路径脱离 nightconfig，并补八项字节级单测守住字面键与 `null` 契约。
 
 ### 变更（破坏性）
 
@@ -72,9 +72,13 @@
 
 ### 依赖升级
 
-- **taboolib** `6.3.0-wcpe.1` → `wcpe.3`：修 `isKotlinEnvironment()` 只查未重定位的 `kotlin.Lazy`，导致 Kotlin 写的 TabooLib 模块组件不被实例化。
-- **taboolib gradle 插件** `2.0.37-fix` → `2.0.38-wcpe.3`：修运行期模块被整包重定位，`@Surgeon`/`@Lead`/`@Trail` 被改写到不存在的命名空间。
+- **taboolib** `6.3.0-wcpe.1` → `6.3.0-wcpe.11`：修 `isKotlinEnvironment()` 只查未重定位的 `kotlin.Lazy`，导致 Kotlin 写的 TabooLib 模块组件不被实例化；wcpe.11 起「不下载 Kotlin」由独立键 `skip-kotlin-download` 表达、与重定向命名空间解耦（旧 `skipKotlin` 会把 `kotlin=null` 写进 `version.properties`，把框架模块重定向到不存在的 `kotlinnull` 包而启动崩溃），Kotlin 运行时内嵌路线由此成立。
+- **taboolib gradle 插件** `2.0.37-fix` → `2.0.39-wcpe.6`：修运行期模块被整包重定位，`@Surgeon`/`@Lead`/`@Trail` 被改写到不存在的命名空间；并配合 `skip-kotlin-download` 解耦改造。
 - **mc-testkit** `0.8.0` → `0.16.0`：paperclip 前缀匹配修复（1.8.8 矩阵必需），并适配其每后端独立运行目录。
+- **asm / asm-commons** `9.x` → `9.11.1`：启动期 agent 的字节码插桩依赖，随发行 jar relocate 隔离。
+- **netty-transport** → `4.2.19.Final`（仅测试依赖，用于取证链路的真实 Netty 类型构造）。
+- **SnakeYAML** `2.2`（新增，`taboo(...)` 内嵌并 relocate 到 `...agent.shadow.snakeyaml`）：serverops 在线编辑 YAML 用。
+- **Gradle wrapper** `9.7.1` → `9.8.1`（构建工具，不影响产物字节码）。
 
 ### 测试
 
