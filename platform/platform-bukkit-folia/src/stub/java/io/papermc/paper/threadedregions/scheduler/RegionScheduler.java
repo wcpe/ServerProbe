@@ -13,6 +13,15 @@ import org.bukkit.plugin.Plugin;
  */
 public interface RegionScheduler {
 
-    /** 在位置所属 region 的线程执行任务；返回 null 表示调度器拒绝（插件已禁用等）。 */
-    Object run(Plugin plugin, Location location, java.util.function.Consumer<Object> task);
+    /**
+     * 在位置所属 region 的线程执行任务。
+     *
+     * <p><b>签名必须与 Folia 完全一致</b>：返回类型 {@link ScheduledTask} 与泛型参数
+     * {@code Consumer<ScheduledTask>} 都不能替换成 {@code Object}。
+     * 返回类型会写进字节码描述符且不参与泛型擦除，写成 {@code Object} 会让调用点变成
+     * {@code (Plugin, Location, Consumer)Ljava/lang/Object;}，
+     * 与运行时的 {@code (Plugin, Location, Consumer)LScheduledTask;} 不匹配 →
+     * {@code NoSuchMethodError}（曾表现为「世界区块数读取失败」每 tick 刷警告）。
+     */
+    ScheduledTask run(Plugin plugin, Location location, java.util.function.Consumer<ScheduledTask> task);
 }
