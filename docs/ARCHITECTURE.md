@@ -290,7 +290,7 @@ bootstrap CL 通道的边界很窄,真机踩过两个坑,记录以备后人:
 - **BungeeCord**:推迟,本阶段不做。
 - **真机覆盖(诚实边界)**:仅 **1.21.4 Paper 单端**全通——`Done` 正常、逐插件精确耗时正确、栈采样正常、无 `IllegalAccessError`/`NoClassDefFound`、不破坏启动;**其他端(1.8 / Folia / BungeeCord)未逐一真机**。
 
-## 14. 托管模式（0.8.0-SNAPSHOT，开发中）
+## 14. 托管模式（0.8.0 起）
 
 > 需求：FR-42~FR-47；规格：`docs/specs/managed-mode.md`（行为）与 `docs/specs/mcp-over-bridge.md`（对接）。
 

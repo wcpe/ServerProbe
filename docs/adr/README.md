@@ -37,7 +37,8 @@
 | ADR-29 | 业务桥契约下沉 `api` 模块，以静态门面供第三方自注册 | 已接受 | [0029](0029-bridge-contract-into-api-module.md) |
 | ADR-30 | 移除内置业务集成模块，改由插件自注册 | 已接受 | [0030](0030-remove-built-in-business-integrations.md) |
 | ADR-31 | 配置重载用「通知-认领」模型：探针只通知声明方并收集自报结果，不推断生效 | 已接受 | [0031](0031-config-reload-notification-model.md) |
+| ADR-32 | Kotlin 运行时（stdlib / 协程 / annotations）内嵌发行 jar，首启不再联网下载 | 已接受 | [0032](0032-kotlin-runtime-embedded.md) |
 
-> 下一个 ADR 取号 **ADR-32**（编号 = 现有最大 + 1，永不复用、不补洞；现有最大看本目录，别硬记某个数）。新建复制 [`_template.md`](_template.md)。
+> 下一个 ADR 取号 **ADR-33**（编号 = 现有最大 + 1，永不复用、不补洞；现有最大看本目录，别硬记某个数）。新建复制 [`_template.md`](_template.md)。
 
 > **别慌通读**：ADR 有意稀少（只为重大决策写），理解现状看 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)，ADR 只按需查"为什么"；被取代的归档不打扰，当前架构 = 未取代的活跃集。增长过快是滥写信号——日常变更归 PRD 状态列 + CHANGELOG。

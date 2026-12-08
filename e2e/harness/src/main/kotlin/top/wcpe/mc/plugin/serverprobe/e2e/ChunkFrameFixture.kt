@@ -184,14 +184,14 @@ class ChunkFrameFixture private constructor(
                 "groupId" to currentGroupId,
                 "groupIdChars" to currentGroupId.length.toString(),
                 "chunks" to total.toString(),
-                "seqContinuous" to "true",
-                "totalOnEveryChunk" to "true",
-                "dataBase64Only" to "true",
+                ASSERT_PREFIX + "seqContinuous" to "true",
+                ASSERT_PREFIX + "totalOnEveryChunk" to "true",
+                ASSERT_PREFIX + "dataBase64Only" to "true",
                 "chunkMaxBytes" to maxFrameBytes.toString(),
                 "reassembledBytes" to decoded.size.toString(),
                 "payloadBytes" to expected.size.toString(),
-                "byteIdentical" to "true",
-                "decodeModesEqual" to "true",
+                ASSERT_PREFIX + "byteIdentical" to "true",
+                ASSERT_PREFIX + "decodeModesEqual" to "true",
             ),
         )
     }
@@ -243,6 +243,9 @@ class ChunkFrameFixture private constructor(
             ChunkFrameFixture(openFixtureEndpoint(pluginsDirectory, ""), maxFrameBytes)
 
         /** 分片帧的 `event` 子类型（规格 §3.1）。 */
+        /** 逐项断言在证据表里的键前缀；须与 harness 侧登记断言时用的前缀一致（默认 `assert.`）。 */
+        private const val ASSERT_PREFIX = "assert."
+
         private const val EVENT_CHUNK = "chunk"
 
         /** 帧类型：事件（与 `OutboundFrame.TYPE_EVENT` 一致）。 */

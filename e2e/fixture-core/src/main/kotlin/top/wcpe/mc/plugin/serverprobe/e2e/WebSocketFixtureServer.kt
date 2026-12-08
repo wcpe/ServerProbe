@@ -571,6 +571,9 @@ object WsFixtureProtocol {
  * @param pluginDataDir 探针插件的数据目录名（Bukkit/Bungee 为 `ServerProbe`，Velocity 为 `serverprobe`）。
  * @param scenario 场景名（仅用于失败提示）。
  */
+/** 探针配置里桥段的段名；`enabled` / `url` / `instance` / `token` 都挂在这一段之下。 */
+private const val BRIDGE_SECTION = "bridge"
+
 fun openFixtureEndpoint(
     pluginsDirectory: File,
     scenario: String,
@@ -578,10 +581,15 @@ fun openFixtureEndpoint(
 ): FixtureEndpoint {
     val config = File(pluginsDirectory, "$pluginDataDir/config.yml")
     val values = config.readText()
-    check(probeConfigValue(values, "enabled") == "true") { "$scenario 测试桥未启用" }
-    check(probeConfigValue(values, "instance") == WsFixtureProtocol.INSTANCE_ID) { "$scenario 测试实例标识错误" }
-    val token = probeConfigValue(values, "token")
-    val endpoint = URI(probeConfigValue(values, "url"))
+    // 四个键都在 `bridge` 段下：共享解析器把 section=null 定义为「只读顶层键」，
+    // 这里必须显式给段名。旧实现的正则容忍任意缩进，换成带段语义的解析器后漏传段名，
+    // 会让所有经 openFixtureEndpoint 的场景在 onLoad 阶段直接失败（v0.8.0 的 E2E 红即此因）。
+    check(probeConfigValue(values, "enabled", BRIDGE_SECTION) == "true") { "$scenario 测试桥未启用" }
+    check(probeConfigValue(values, "instance", BRIDGE_SECTION) == WsFixtureProtocol.INSTANCE_ID) {
+        "$scenario 测试实例标识错误"
+    }
+    val token = probeConfigValue(values, "token", BRIDGE_SECTION)
+    val endpoint = URI(probeConfigValue(values, "url", BRIDGE_SECTION))
     check(endpoint.scheme == "ws" && endpoint.host == "127.0.0.1") { "$scenario 测试桥地址必须为本机 WS" }
     check(endpoint.port in 1..WsFixtureProtocol.MAX_PORT && endpoint.path == WsFixtureProtocol.BRIDGE_PATH) {
         "$scenario 测试桥地址无效"

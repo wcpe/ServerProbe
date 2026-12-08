@@ -247,18 +247,18 @@ class TopicFrameFixture private constructor(
         }
         completeEvidence(
             mapOf(
-                "subscribeSuccess" to "true",
+                ASSERT_PREFIX + "subscribeSuccess" to "true",
                 "topicsExpressions" to (subscribedOutput ?: ""),
                 "topicsCount" to TOPICS_EXPECTED_COUNT.toString(),
                 "hitTopic" to TopicFixturePayload.HIT_TOPIC,
                 "hitEvents" to hitEvents.size.toString(),
-                "topicSameAsPayload" to "true",
+                ASSERT_PREFIX + "topicSameAsPayload" to "true",
                 "missTopic" to TopicFixturePayload.MISS_TOPIC,
                 "missEvents" to missEvents.toString(),
                 "quietWindowMs" to QUIET_WINDOW_MS.toString(),
                 "filteredOut" to "1",
                 "reliableRejected" to "0",
-                "untopicedPassed" to "true",
+                ASSERT_PREFIX + "untopicedPassed" to "true",
                 "commandResults" to receivedRequests.size.toString(),
             ),
         )
@@ -314,6 +314,9 @@ class TopicFrameFixture private constructor(
             TopicFrameFixture(openFixtureEndpoint(pluginsDirectory, ""))
 
         /** 帧类型：事件（与 `OutboundFrame.TYPE_EVENT` 一致）。 */
+        /** 逐项断言在证据表里的键前缀；须与 harness 侧登记断言时用的前缀一致（默认 `assert.`）。 */
+        private const val ASSERT_PREFIX = "assert."
+
         private const val EVENT_COMMAND_RESULT = "command_result"
 
         /** 治理域与动作名（规格 §3.7）。 */

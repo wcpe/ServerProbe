@@ -439,6 +439,78 @@ economy	7
 
 ---
 
+### 7.8 `serverops` 业务域运维动作集(FR-48,仅 Bukkit 系)
+
+域:`serverops`　·　实现:`platform-bukkit`(`ServerOpsBusinessProvider`)　·　风险面:**写动作默认全部关闭**
+
+探针在 Bukkit 系平台(含 Folia)上自带的业务域,把服务器/玩家/世界/插件/配置的运维面经业务桥暴露给控制面。
+它不依赖任何第三方插件,注册进的就是 §7 的同一套 `BusinessProvider` 契约。
+
+#### 开关与门禁
+
+| 配置键 | 默认 | 作用 |
+| --- | --- | --- |
+| `serverops.write-enabled` | `false` | 写动作总闸。**为 false 时能力清单照常声明全部动作,但运行期任何写调用一律拒绝**(`OPERATION_DISABLED`),读动作不受影响。 |
+| `serverops.command-execute-enabled` | `false` | 额外放开 `command.execute`(以控制台身份执行任意命令)。**只有 `write-enabled=true` 时生效**;单独打开无效。 |
+
+> 两类键都是**禁止远程下发**档(见托管模式):只能由实例本机 `config.yml` 打开,控制面无法远程开启。
+> 开启前须确认控制面自身已做好操作者鉴权与审计——写动作直接作用于线上玩家与世界。
+
+#### 读动作(`RiskLevel.READ`,不受写闸限制)
+
+| 动作 | 内容 |
+| --- | --- |
+| `status` | 服务器总览:版本、在线、TPS/MSPT、内存、世界、插件 |
+| `state` | 全量运行态:服务器/世界/玩家/插件/调度器/监听器/JVM |
+| `players` | 本服在线玩家明细(位置、模式、血量、延迟) |
+| `player.detail` | 单个在线玩家完整详情(坐标/背包/效果/网络) |
+| `settings.runtime` | 运行中设置的内存生效值(含可编辑标记) |
+| `config.catalog` | 可管理的配置文件清单与生效时机 |
+| `config.read` | 读取某个配置文件的全部键值 |
+| `gamerules` | 各世界游戏规则 |
+| `whitelist` | 白名单开关与名单 |
+| `commands` / `help` | 已注册命令(描述/用法/别名/权限/所属插件) / 服务端帮助主题 |
+| `bans` / `ops` | 玩家与 IP 封禁名单 / 管理员(OP)名单 |
+| `chunk.heat` | 区块实体密度:每世界最忙的 N 片区块 |
+| `tick.samples` | 近期 tick 耗时采样与 p50/p95/p99(依赖 Paper `getTickTimes`) |
+| `scoreboard.read` | 计分板全貌 + 队伍成员 |
+| `scheduler.tasks` | 按插件聚合的待执行任务数(sync/async)+ 任务样本 |
+| `plugin.detail` / `plugin.health` | 插件依赖图/权限/监听器/命令;一次扫描全部插件的体检 |
+| `world.detail` / `entity.detail` | 世界生成参数/强制加载区块/结构表;实体按世界/类型/区块统计 |
+| `operation.status` | 查询超时后仍在执行的运维操作的最终状态 |
+
+#### 写动作(`RiskLevel.WRITE`)
+
+`setting.set`(运行中设置) · `config.set` / `config.unset`(写盘,重启生效) · `gamerule.set` ·
+`world.update`(难度/PVP/自动保存/时间/天气) · `world.save` · `world.spawn` · `world.border` ·
+`world.viewdistance`(2..32,Paper 扩展) · `whitelist.update` · `player.action`(踢出/OP/封禁/解封) ·
+`server.broadcast` · `server.save` · `server.title` · `server.actionbar`
+
+#### 高危动作(`RiskLevel.DESTRUCTIVE`)
+
+`command.execute`(任意控制台命令) · `player.admin`(治疗/喂食/杀/清背包/模式/飞行/无敌/传送/私聊/发物品/经验/速度) ·
+`world.create` / `world.unload` · `plugin.toggle`(不能操作探针自己)
+
+> 业务桥只**如实标注**风险级别,二次确认由面板侧实现;探针不会替控制面做确认。
+
+#### 超时与操作追踪
+
+- 动作在主线程执行;超时后**尚未开始的会取消**,**已开始的**返回 `OPERATION_IN_PROGRESS` 与 `operationId`,后续用 `operation.status` 查最终结果。
+- `metadata` 经业务路由与桥回执端到端透传,面板可据此展示耗时与子步骤。
+- Folia 上依赖 region 私有状态的动作(如 `chunk.heat` 类)显式拒绝,不做跨 region 聚合。
+
+#### 配置在线编辑的落盘保证
+
+`config.set` / `config.unset` 走标准库读写:YAML 经内嵌重定位的 SnakeYAML 2.x(`SafeConstructor`、分组覆盖防护、空父级清理、列表流式单行),properties 经 `java.util.Properties` 并按新版服务端字符集规则读写。
+**保留注释、权限与备份**:写前校验,坏 YAML 拒绝落盘,备份继承 ACL 与属主属组,原子替换。
+
+#### 兼容性
+
+1.8–1.21:可选 API(`NamespacedKey` 等)**加载期探测**,现代封禁体系隔离为独立适配器,Paper 各版本 tick 样本布局分别处理。
+动作名与回执结构不随版本变化,不支持的能力以明确错误码拒绝而非静默降级。
+
+---
+
 ## 8. 配置重载 API:ConfigReloadRegistry(FR-32)
 
 接口:`top.wcpe.mc.plugin.serverprobe.api.reload.ConfigReloadRegistry`

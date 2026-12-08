@@ -181,12 +181,14 @@ class ProtocolWorkerFixture private constructor(
     private fun verifyFollowUp(text: String) {
         checkCommand(text, REQUEST_FOLLOW_UP, true)
         check(jsonString(text, "output") == ECHO_PAYLOAD) { "超时后的 echo 回执不匹配" }
+        // 这四个布尔项就是本场景的断言：必须带 ASSERT_PREFIX，
+        // 否则会被当成交付证据塞进 details，断言计数为 0 → 撞上「零断言即 FAIL」守卫。
         completeEvidence(
             mapOf(
-                "hello" to helloSeen.get().toString(),
-                "pong" to pongSeen.get().toString(),
-                "event" to eventSeen.get().toString(),
-                "timeoutRecovered" to "true",
+                ASSERT_PREFIX + "hello" to helloSeen.get().toString(),
+                ASSERT_PREFIX + "pong" to pongSeen.get().toString(),
+                ASSERT_PREFIX + "event" to eventSeen.get().toString(),
+                ASSERT_PREFIX + "timeoutRecovered" to "true",
             ),
         )
     }
@@ -250,6 +252,9 @@ class ProtocolWorkerFixture private constructor(
         /** 从启动前生成的测试配置读取一次性凭据，并在指定回环端口启动 Worker fixture。 */
         fun startFromProbeConfiguration(pluginsDirectory: File): ProtocolWorkerFixture =
             ProtocolWorkerFixture(openFixtureEndpoint(pluginsDirectory, ""))
+
+        /** 逐项断言在证据表里的键前缀；须与 harness 侧登记断言时用的前缀一致（默认 `assert.`）。 */
+        private const val ASSERT_PREFIX = "assert."
 
         private const val E2E_DOMAIN = "e2e"
 
