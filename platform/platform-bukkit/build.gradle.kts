@@ -27,6 +27,13 @@ dependencies {
     compileOnly("ink.ptms.core:v12004:12004:universal")
     // SnakeYAML：serverops 配置编辑的标准 YAML 库；运行期由服务端自带提供，编译期显式可见。
     compileOnly("org.yaml:snakeyaml:2.2")
+    // Netty：取证 handler 直接继承 ChannelDuplexHandler，避免逐包反射转发。
+    // 仅编译期可见，运行期由服务端自带（Paper 1.20.1 为 4.1.82）。
+    // 选 4.1.82 是因为 ChannelDuplexHandler / ChannelHandlerContext / ByteBuf 的
+    // 这几个签名自 Netty 4.0 起未变，编译期绑定后可在 4.1/4.2 全系运行。
+    compileOnly("io.netty:netty-transport:4.1.82.Final")
+    compileOnly("io.netty:netty-buffer:4.1.82.Final")
+    compileOnly("io.netty:netty-common:4.1.82.Final")
     // MsptHistogram 等纯逻辑单测(不依赖 Bukkit/NMS)
     testImplementation(project(":api"))
     // 平台事件监听的测试要构造真实 Bukkit 事件对象交给监听器（不用反射碰私有字段）。
