@@ -1,5 +1,5 @@
 # E2E 真机验收：在 mc-testkit 拉起的真实服务端（Paper/Spigot/BungeeCord/Velocity）上执行断言。
-# Spigot 冷启动明显偏慢，CI 全新环境建议先跑一次 scope=batch1 预热服务端缓存（见第 2 批步骤注释）。
+# Spigot 冷启动明显偏慢，已单列成一步并在失败时自动重试一次（见该步骤注释），无需人工预热。
 #
 # 与 ci.yml 分开的原因：触发条件与代价不同。本工作流只做手动触发与推送 v* 标签时运行——
 # 单次要下载多个服务端 jar 并逐个启动真实服务器，耗时数十分钟且受网络波动影响，
@@ -113,21 +113,46 @@ jobs:
       # mc-testkit 对每个场景都无条件注册直连任务 e2e<Key>（见 McTestkitTasks 的 verify 注册），
       # 直连变体不起代理进程，而 prepare 却已按 via 把后端切成代理转发模式（online-mode=false +
       # forwarding secret），代理侧断言桩也不会加载——跑出来既不代表代理路径通过，还会因转发校验失败。
-      # e2eMcpDiagnosticsSpigot 冷启动明显偏慢：本机实测首次运行会卡在“Loaded 7 recipes”
-      # 数据包装载阶段、mc-testkit 的 600s 结果等待超时内未产出结果；但世界与 bundler 库
-      # 就绪后重跑仅用 46s 即 Done 并通过。故 CI 全新环境（缓存为空）大概率首轮超时，
-      # 建议先用 scope=batch1 手动跑一轮预热 mc-testkit-jars 缓存再跑全量。
       - name: 第 2 批场景
         if: inputs.scope != 'batch1'
         run: >-
           ./gradlew
           e2eMcpDiagnosticsPaper
           e2eMcpDiagnosticsPaperJava21
-          e2eMcpDiagnosticsSpigot
           e2eMcpDiagnosticsBungeeViaBungeeMcp
           e2eMcpDiagnosticsVelocityViaVelocityMcp
           --no-daemon --console=plain
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
+
+      # Spigot 冷启动明显偏慢：本机实测首次运行会卡在“Loaded 7 recipes”数据包装载阶段，
+      # mc-testkit 的 600s 结果等待超时内不产出结果；世界与 bundler 库就绪后重跑仅 46s 即 Done。
+      # 故它从第 2 批单列出来并**失败重试一次**——原先只有一句“建议先跑 batch1 预热缓存”的注释，
+      # 那个建议依赖人工先手动跑一轮，CI 全新环境（缓存为空）没人执行就必然红。
+      #
+      # 重试是安全的：结果文件按**场景名**独立命名（build/mc-testkit/results/<场景>.properties），
+      # 重跑本场景只会重写它自己的结果文件，不会冲掉其它批次已产出的文件
+      #（上一轮实测 3 次独立 gradle 调用后结果目录累积 11 个文件）。
+      - name: 第 2 批场景（Spigot · 冷启动偏慢，失败重试一次）
+        if: inputs.scope != 'batch1'
+        shell: bash
+        run: |
+          set -uo pipefail
+          run_spigot() {
+            ./gradlew e2eMcpDiagnosticsSpigot --no-daemon --console=plain \
+              -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
+          }
+          for attempt in 1 2; do
+            echo "::group::Spigot 场景第 ${attempt}/2 次尝试"
+            if run_spigot; then
+              echo "::endgroup::"
+              echo "Spigot 场景第 ${attempt} 次尝试通过"
+              exit 0
+            fi
+            echo "::endgroup::"
+            echo "::warning::Spigot 场景第 ${attempt} 次尝试失败（冷启动超时属已知现象，重试一次）"
+          done
+          echo "::error::Spigot 场景连续 2 次失败，不再重试"
+          exit 1
 
       # 第 3 批：托管模式·代理端（身份文件与模拟控制面都在代理进程内，无外部依赖）。
       # 两条必须**分两次 gradle 调用**：它们共用 build/mc-testkit/run-proxy，同一次调用内后一条铺代理模板
