@@ -19,6 +19,11 @@ dependencies {
     compileOnly(project(":project:core"))
     // BungeeCord 服务端 API(ProxyServer / ServerInfo 等),代理端采集 totalOnline 与各子服在线
     compileOnly("net.md-5:bungeecord-api:1.20-R0.2")
+    // Netty：取证 handler 直接继承 ChannelDuplexHandler，避免逐包反射转发。
+    // BungeeCord 本身由 Netty 承载，运行期必然存在；编译期绑定与 Bukkit 端同一口径。
+    compileOnly("io.netty:netty-transport:4.1.82.Final")
+    compileOnly("io.netty:netty-buffer:4.1.82.Final")
+    compileOnly("io.netty:netty-common:4.1.82.Final")
     testImplementation("net.md-5:bungeecord-api:1.20-R0.2")
     // 测试需解析 LogPathProvider 父接口（日志路径适配器单测），取证服务的行为测试还要实例化
     // BungeeNettyForensicsService——其父类型与协作方都在 core/api 里，compileOnly 不进测试运行期，

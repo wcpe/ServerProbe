@@ -33,6 +33,11 @@ dependencies {
     compileOnly(project(":project:core"))
     compileOnly("top.wcpe.taboolib.ioc:taboolib-ioc-annotation:${property("taboolib.ioc.version")}")
     compileOnly("com.velocitypowered:velocity-api:${velocityApiVersion.get()}")
+    // Netty：取证 handler 直接继承 ChannelDuplexHandler，避免逐包反射转发。
+    // Velocity 本身由 Netty 承载，运行期必然存在；编译期绑定与 Bukkit 端同一口径。
+    compileOnly("io.netty:netty-transport:4.1.82.Final")
+    compileOnly("io.netty:netty-buffer:4.1.82.Final")
+    compileOnly("io.netty:netty-common:4.1.82.Final")
 
     testImplementation(project(":api"))
     testImplementation(project(":project:core"))

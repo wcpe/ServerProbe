@@ -132,6 +132,27 @@ class NettyPacketPairing(
 }
 
 /** 以受限 getter 链接入代理内部 Channel，失败时仅跳过该连接。 */
+/**
+ * 取证处理器工厂：把「创建 Channel 处理器」这一步从反射里解耦出来。
+ *
+ * 平台模块（各自 `compileOnly` Netty）可实现为直连 `ChannelDuplexHandler`，
+ * 让每个数据包的处理走静态派发而非反射转发。
+ *
+ * 未提供时 [ReflectiveNettyForensicsRegistry] 退回 Proxy + 反射（历史行为）。
+ */
+fun interface NettyForensicsHandlerFactory {
+
+    /**
+     * 创建一个取证处理器实例。
+     *
+     * @param inbound 入站消息回调。
+     * @param outbound 出站消息回调。
+     * @param onRemoved 处理器被移除时的回调（可为 null）。
+     */
+    fun create(inbound: (Any) -> Unit, outbound: (Any) -> Unit, onRemoved: (() -> Unit)?): Any?
+}
+
+@Suppress("LongParameterList") // 构造参数是平台装配的配置项；收进对象反而让调用方更难对照
 class ReflectiveNettyForensicsRegistry(
     private val platformId: String,
     private val channelGetterPath: List<String>,
@@ -140,6 +161,14 @@ class ReflectiveNettyForensicsRegistry(
     private val recorder: NettyPacketForensicsRecorder,
     private val maxPayloadBytes: Int,
     private val debug: NettyForensicsDebugLogger? = null,
+    /**
+     * 处理器工厂；为空时退回 Proxy + 反射转发（历史行为）。
+     *
+     * 平台模块（Bukkit/Bungee/Velocity）可注入**直连 Netty** 的实现：直接继承
+     * `ChannelDuplexHandler`，`super.channelRead/ write` 由 JIT 内联。
+     * 反射转发在热路径上每包都要查方法、比类型、复制参数数组，开销可观。
+     */
+    private val handlerFactory: NettyForensicsHandlerFactory? = null,
 ) {
 
     private val attached = ConcurrentHashMap<Any, AttachedChannel>()
@@ -181,22 +210,27 @@ class ReflectiveNettyForensicsRegistry(
         connectionDebug.pipeline(pipeline)
         val pairing = NettyPacketPairing(identity, platformId, recorder)
         val names = HandlerNames(sequence.incrementAndGet())
-        val decoded = pipeline.createHandler(pairing::onInboundPacket, pairing::onOutboundPacket, null) ?: return null
-        val inboundRaw = pipeline.createHandler(
-            inbound = { message ->
+        // 有直连工厂时优先用它：反射转发每包都要查方法比类型，是热路径上的固定开销。
+        val make: (inbound: (Any) -> Unit, outbound: (Any) -> Unit, onRemoved: (() -> Unit)?) -> Any? =
+            handlerFactory?.let { factory ->
+                { inbound, outbound, onRemoved -> factory.create(inbound, outbound, onRemoved) }
+            } ?: { inbound, outbound, onRemoved -> pipeline.createHandler(inbound, outbound, onRemoved) }
+        val decoded = make(pairing::onInboundPacket, pairing::onOutboundPacket, null) ?: return null
+        val inboundRaw = make(
+            { message ->
                 connectionDebug.inbound(message, pipeline, names)
                 read(message, PacketDirection.INGRESS)?.let(pairing::onInboundRaw)
             },
-            outbound = {},
-            onRemoved = pairing::flush,
+            {},
+            pairing::flush,
         ) ?: return null
-        val outboundRaw = pipeline.createHandler(
-            inbound = {},
-            outbound = { message ->
+        val outboundRaw = make(
+            {},
+            { message ->
                 connectionDebug.outbound(message, pipeline, names)
                 read(message, PacketDirection.EGRESS)?.let(pairing::onOutboundRaw)
             },
-            onRemoved = null,
+            null,
         ) ?: return null
         // 解码处理器必须位于编码器之后：入站可收到解码包，出站则先于编码器收到原始包对象。
         pairing.decodedHandlerAvailable = pipeline.addAfter(encoderHandlerName, names.decoded, decoded)
