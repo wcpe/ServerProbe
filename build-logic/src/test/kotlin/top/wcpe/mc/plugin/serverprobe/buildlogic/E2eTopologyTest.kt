@@ -1,6 +1,7 @@
 package top.wcpe.mc.plugin.serverprobe.buildlogic
 
 import org.gradle.testkit.runner.GradleRunner
+import org.gradle.testkit.runner.UnexpectedBuildFailure
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -30,16 +31,46 @@ class E2eTopologyTest {
     /** 根项目目录（build-logic 的测试从它自己的项目目录起步）。 */
     private val rootDir: File = File(System.getProperty("user.dir")).parentFile
 
-    private fun taskNames(): Set<String> = GradleRunner.create()
-        .withProjectDir(rootDir)
-        .withArguments("tasks", "--all", "--console=plain", "-q")
-        .build()
-        .output
+    private fun taskNames(): Set<String> = tasksOutput()
         .lineSequence()
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .map { it.substringBefore(' ') }
         .toSet()
+
+    /**
+     * 取一次 `gradle tasks --all` 的输出。
+     *
+     * <p>TestKit 会在测试进程里**再起一个完整的 Gradle 子构建**。这个子构建可能因为与被测拓扑
+     * 毫无关系的环境原因整体失败（依赖解析抖动、内存不足、残留 daemon、runner 磁盘慢）。
+     * 把它直接算成本用例失败，红的是环境而不是代码；更糟的是 CI 日志里只有一句
+     * `UnexpectedBuildFailure at E2eTopologyTest.kt:36`，子构建到底为什么炸完全看不到。</p>
+     *
+     * <p>故：<b>失败重试一次</b>，两次都失败才判失败，并把子构建的完整输出一并抛出。
+     * 只对 [UnexpectedBuildFailure] 重试——断言不成立是确定性的，重试没有意义。</p>
+     */
+    private fun tasksOutput(): String {
+        var lastFailure: UnexpectedBuildFailure? = null
+        for (attempt in 1..TASK_GRAPH_ATTEMPTS) {
+            try {
+                return gradleRunner().build().output
+            } catch (failure: UnexpectedBuildFailure) {
+                lastFailure = failure
+                val hint = if (attempt < TASK_GRAPH_ATTEMPTS) "重试一次" else "不再重试"
+                println("任务图子构建第 $attempt/$TASK_GRAPH_ATTEMPTS 次失败（$hint）：${failure.message}")
+            }
+        }
+        throw IllegalStateException(
+            "任务图子构建连续 $TASK_GRAPH_ATTEMPTS 次失败。这只说明子构建起不来（多为环境原因），" +
+                "不等同于拓扑声明有问题——先看下面的子构建输出定位：\n" +
+                lastFailure?.buildResult?.output.orEmpty(),
+            lastFailure,
+        )
+    }
+
+    private fun gradleRunner(): GradleRunner = GradleRunner.create()
+        .withProjectDir(rootDir)
+        .withArguments("tasks", "--all", "--console=plain", "-q")
 
     @Test
     @DisplayName("网络取证场景按五个平台分别声明")
@@ -100,5 +131,15 @@ class E2eTopologyTest {
         )
         val missing = expected.filterNot { it in tasks }
         assertTrue(missing.isEmpty(), "桥专项场景任务缺失：${missing}")
+    }
+
+    private companion object {
+        /**
+         * 任务图子构建的尝试次数。
+         *
+         * <p>上限刻意保持为 2：重试只用来吸收一次性的环境抖动，不能用来掩盖稳定的构建失败——
+         * 真正的拓扑或构建脚本错误会在两次尝试里稳定复现，仍然会红。</p>
+         */
+        const val TASK_GRAPH_ATTEMPTS = 2
     }
 }
