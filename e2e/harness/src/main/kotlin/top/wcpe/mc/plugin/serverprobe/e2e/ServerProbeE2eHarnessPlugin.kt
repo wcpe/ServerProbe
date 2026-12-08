@@ -152,7 +152,15 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             runLater { awaitFoliaPlayers(FOLIA_PLAYER_ATTEMPTS) }
         }
         if (scenario == E2eScenario.MCP_DIAGNOSTICS_PAPER) {
-            Thread({ runCatching { verifyMcp() }.onSuccess { pass("MCP Paper 端到端验收通过", it) }.onFailure { fail("MCP 验收失败:${it.message}") } }, "serverprobe-e2e-mcp").apply { isDaemon = true; start() }
+            // 本场景的证据表只有任务 id 之类的观测值，逐项判定全在 verifyMcp 的 check() 里
+            // （任一不满足即抛异常走 fail），不登记逐条断言——与 read-api / storage-spi /
+            // incision / folia 同款，故要求零断言守卫放行。漏传会让「零断言即 FAIL」把它判红。
+            Thread({ runCatching { verifyMcp() }
+                .onSuccess { pass("MCP Paper 端到端验收通过", it, requireAssertions = false) }
+                .onFailure { fail("MCP 验收失败:${it.message}") } }, "serverprobe-e2e-mcp").apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
