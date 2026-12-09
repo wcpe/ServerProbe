@@ -1,28 +1,41 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.forensics
 
+import io.netty.buffer.ByteBuf
 import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
-import java.lang.reflect.Method
 import java.security.MessageDigest
 
-/** 以反射分块读取服务端 Netty ByteBuf，不把 ByteBuf 或整包移出 EventLoop。 */
+/**
+ * 分块读取服务端 Netty ByteBuf，不把 ByteBuf 或整包移出 EventLoop。
+ *
+ * 本模块编译期 `compileOnly` 引用 netty-buffer（运行期由服务端自带），
+ * `readableBytes/readerIndex/getBytes(int, byte[])` 签名自 Netty 4.0 起未变，
+ * 直接静态调用;此前的反射分派属编译期可见 API 的误用,且每包三次全方法表扫描无缓存。
+ */
 internal object BukkitNettyByteBufReader {
 
     /** 读取摘要和至多 [maxPayloadBytes] 的前缀；非 ByteBuf 消息返回 null。 */
     fun read(message: Any, direction: PacketDirection, maxPayloadBytes: Int): RawPacketCapture? {
-        val access = ByteBufAccess.create(message) ?: return null
-        val length = access.readableBytes().coerceAtLeast(0)
+        if (message !is ByteBuf) return null
+        val length = message.readableBytes().coerceAtLeast(0)
         val candidate = ByteArray(length.coerceAtMost(maxPayloadBytes.coerceAtLeast(0)))
-        val digest = MessageDigest.getInstance(SHA_256)
-        consume(access, length, candidate, digest)
+        val digest = sha256Digest()
+        consume(message, length, candidate, digest)
         return RawPacketCapture(length, hex(digest.digest()), candidate, fallbackType(direction, candidate))
     }
 
-    private fun consume(access: ByteBufAccess, length: Int, candidate: ByteArray, digest: MessageDigest) {
+    private fun consume(buf: ByteBuf, length: Int, candidate: ByteArray, digest: MessageDigest) {
+        val base = buf.readerIndex()
+        if (length <= candidate.size) {
+            // 快路径（绝大多数包）：一次读进候选缓冲、一趟哈希，零中间数组分配。
+            buf.getBytes(base, candidate, 0, length)
+            digest.update(candidate, 0, length)
+            return
+        }
         var offset = 0
         var candidateOffset = 0
         while (offset < length) {
             val chunk = ByteArray((length - offset).coerceAtMost(CHUNK_BYTES))
-            access.getBytes(access.readerIndex() + offset, chunk)
+            buf.getBytes(base + offset, chunk)
             digest.update(chunk)
             candidateOffset += copyCandidate(chunk, candidate, candidateOffset)
             offset += chunk.size
@@ -40,52 +53,36 @@ internal object BukkitNettyByteBufReader {
 
     private fun readVarInt(bytes: ByteArray): Int? {
         var result = 0
-        bytes.take(MAX_VAR_INT_BYTES).forEachIndexed { index, byte ->
-            result = result or ((byte.toInt() and VALUE_MASK) shl (BITS_PER_BYTE * index))
-            if (byte.toInt() and CONTINUATION_MASK == 0) return result
+        val limit = bytes.size.coerceAtMost(MAX_VAR_INT_BYTES)
+        for (index in 0 until limit) {
+            val byte = bytes[index].toInt()
+            result = result or ((byte and VALUE_MASK) shl (BITS_PER_BYTE * index))
+            if (byte and CONTINUATION_MASK == 0) return result
         }
         return null
     }
 
-    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
-
-    private class ByteBufAccess private constructor(
-        private val value: Any,
-        private val readableBytes: Method,
-        private val readerIndex: Method,
-        private val getBytes: Method,
-    ) {
-
-        fun readableBytes(): Int = readableBytes.invoke(value) as Int
-
-        fun readerIndex(): Int = readerIndex.invoke(value) as Int
-
-        fun getBytes(index: Int, bytes: ByteArray) {
-            getBytes.invoke(value, index, bytes)
+    /** 十六进制按位查表一次成型；逐字节 format 会在 EventLoop 上每包产生数十个临时字符串。 */
+    private fun hex(bytes: ByteArray): String {
+        val chars = CharArray(bytes.size * 2)
+        for (index in bytes.indices) {
+            val value = bytes[index].toInt() and 0xFF
+            chars[index * 2] = HEX_DIGITS[value ushr 4]
+            chars[index * 2 + 1] = HEX_DIGITS[value and 0xF]
         }
-
-        companion object {
-            fun create(value: Any): ByteBufAccess? {
-                if (!isByteBuf(value.javaClass)) return null
-                val type = value.javaClass
-                val readable = type.methods.firstOrNull { it.name == "readableBytes" && it.parameterTypes.isEmpty() } ?: return null
-                val index = type.methods.firstOrNull { it.name == "readerIndex" && it.parameterTypes.isEmpty() } ?: return null
-                val bytes = type.methods.firstOrNull { method ->
-                    method.name == "getBytes" && method.parameterTypes.contentEquals(
-                        arrayOf(Int::class.javaPrimitiveType, ByteArray::class.java),
-                    )
-                } ?: return null
-                return ByteBufAccess(value, readable, index, bytes)
-            }
-
-            private fun isByteBuf(type: Class<*>?): Boolean {
-                if (type == null) return false
-                if (type.name == BYTE_BUF_CLASS) return true
-                return isByteBuf(type.superclass) || type.interfaces.any(::isByteBuf)
-            }
-        }
+        return String(chars)
     }
 
+    /** EventLoop 线程复用 digest 实例（reset 语义）；每包 getInstance 会重复走提供者查找与对象分配。 */
+    private fun sha256Digest(): MessageDigest {
+        val digest = DIGEST_CACHE.get()
+        digest.reset()
+        return digest
+    }
+
+    private val DIGEST_CACHE: ThreadLocal<MessageDigest> = ThreadLocal.withInitial { MessageDigest.getInstance(SHA_256) }
+
+    private val HEX_DIGITS = "0123456789abcdef".toCharArray()
     private const val SHA_256 = "SHA-256"
     private const val CHUNK_BYTES = 8 * 1_024
     private const val MAX_VAR_INT_BYTES = 5
@@ -93,5 +90,4 @@ internal object BukkitNettyByteBufReader {
     private const val VALUE_MASK = 0x7F
     private const val CONTINUATION_MASK = 0x80
     private const val UNKNOWN_PACKET_ID = "unknown"
-    private const val BYTE_BUF_CLASS = "io.netty.buffer.ByteBuf"
 }

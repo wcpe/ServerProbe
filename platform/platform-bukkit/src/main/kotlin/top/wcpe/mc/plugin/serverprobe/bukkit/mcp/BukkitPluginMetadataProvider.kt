@@ -2,6 +2,7 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.mcp
 
 import org.bukkit.Bukkit
 import org.bukkit.plugin.Plugin
+import top.wcpe.mc.plugin.serverprobe.bukkit.JavaPluginAccess
 import org.bukkit.plugin.java.JavaPlugin
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
@@ -134,39 +135,13 @@ class BukkitPluginMetadataProvider : PluginMetadataProvider, PluginClassResolver
     /**
      * 从插件实例解析 jar 文件。
      *
-     * 语义上即 `JavaPlugin.getFile()`:jar 路径必须来自插件实例本身,禁止按插件目录名拼路径
-     * (目录名可能与插件名不一致)。不同 Bukkit 版本上 `file`字段可见性不一,统一经字段反射 +
-     * setAccessible 安全读取(同 `classLoader`字段的手法),兼容全版本;失败返回 null 走降级。
-     *
-     * @param plugin Bukkit 插件实例。
-     * @return 插件 jar 文件;不可用时为 null。
+     * jar 路径必须来自插件实例本身,禁止按插件目录名拼路径(目录名可能与插件名不一致)。
+     * 跨版本适配层无 public 访问器,统一走 [JavaPluginAccess] 的缓存反射入口。
      */
-    private fun pluginFile(plugin: Plugin): File? {
-        if (plugin !is JavaPlugin) return null
-        return runCatching {
-            val field = JavaPlugin::class.java.getDeclaredField("file")
-            field.isAccessible = true
-            field.get(plugin) as File
-        }.getOrNull()
-    }
+    private fun pluginFile(plugin: Plugin): File? = JavaPluginAccess.pluginFile(plugin)
 
-    /**
-     * 反射取插件 ClassLoader(同 BukkitPluginClassLoaderRegistrar 的手法)。
-     *
-     * `JavaPlugin.classLoader`字段在不同版本可见性不一,统一经字段反射 + setAccessible
-     * 安全读取;失败即返回 null,不影响整体。
-     *
-     * @param plugin Bukkit 插件实例。
-     * @return 插件的 ClassLoader;不可用时为 null。
-     */
-    private fun pluginLoader(plugin: Plugin): ClassLoader? {
-        if (plugin !is JavaPlugin) return null
-        return runCatching {
-            val field = JavaPlugin::class.java.getDeclaredField("classLoader")
-            field.isAccessible = true
-            field.get(plugin) as ClassLoader
-        }.getOrNull()
-    }
+    /** 取插件 ClassLoader,统一走 [JavaPluginAccess] 的缓存反射入口。 */
+    private fun pluginLoader(plugin: Plugin): ClassLoader? = JavaPluginAccess.classLoader(plugin)
 
     /** 取插件 ClassLoader 摘要(展示用)。
      *

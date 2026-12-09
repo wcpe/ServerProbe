@@ -1,5 +1,6 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.cpu
 
+import top.wcpe.mc.plugin.serverprobe.bukkit.JavaPluginAccess
 import org.bukkit.Bukkit
 import org.bukkit.plugin.java.JavaPlugin
 import taboolib.common.platform.Platform
@@ -44,21 +45,7 @@ class BukkitPluginClassLoaderRegistrar {
         ProbeLogger.info("已注册 ${registry.pluginNames().size} 个插件 ClassLoader(运行期 CPU 归因用)")
     }
 
-    /**
-     * 反射获取插件 ClassLoader(兼容各版本可见性差异);失败返回 null 并跳过。
-     *
-     * `JavaPlugin.classLoader`字段在不同版本可见性不一(老版本 public、新版本 private),
-     * 统一经字段反射 + setAccessible 安全读取;失败即跳过该插件,不影响整体。
-     *
-     * @param plugin Bukkit 插件实例。
-     * @return 插件的 ClassLoader;不可用时为 null。
-     */
-    private fun pluginClassLoader(plugin: org.bukkit.plugin.Plugin): ClassLoader? {
-        if (plugin !is JavaPlugin) return null
-        return runCatching {
-            val field = JavaPlugin::class.java.getDeclaredField("classLoader")
-            field.isAccessible = true
-            field.get(plugin) as ClassLoader
-        }.getOrNull()
-    }
+    /** 取插件 ClassLoader,统一走 [JavaPluginAccess] 的缓存反射入口。 */
+    private fun pluginClassLoader(plugin: org.bukkit.plugin.Plugin): ClassLoader? =
+        JavaPluginAccess.classLoader(plugin)
 }

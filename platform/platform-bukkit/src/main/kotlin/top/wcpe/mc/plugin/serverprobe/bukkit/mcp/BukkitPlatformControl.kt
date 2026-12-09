@@ -15,7 +15,6 @@ import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
-import java.lang.reflect.Proxy
 import java.util.concurrent.CompletableFuture
 
 /** Bukkit、Paper 与 Folia 的 MCP 控制台命令适配器。 */
@@ -68,29 +67,38 @@ class BukkitPlatformControl : PlatformControl {
         PlatformCommandResult.failure("执行 Bukkit 控制台命令异常：${error.javaClass.simpleName}", request.output.snapshot())
     }
 
-    /** 代理保持 ConsoleCommandSender 类型，既转发原控制台又收集命令回显。 */
-    private fun capturingConsole(output: BoundedCommandOutput): CommandSender {
-        val delegate = Bukkit.getConsoleSender()
-        return Proxy.newProxyInstance(
-            ConsoleCommandSender::class.java.classLoader,
-            arrayOf(ConsoleCommandSender::class.java),
-        ) { _, method, arguments ->
-            if (method.name.startsWith(SEND_METHOD_PREFIX)) capture(output, arguments)
-            // 委托原始方法的变长参数透传必须使用 spread 展开实际参数。
-            @Suppress("SpreadOperator")
-            method.invoke(delegate, *(arguments ?: emptyArray()))
-        } as CommandSender
-    }
+    /** 保持 ConsoleCommandSender 类型的静态委托包装，既转发原控制台又收集命令回显。 */
+    private fun capturingConsole(output: BoundedCommandOutput): CommandSender =
+        CapturingConsole(output, Bukkit.getConsoleSender())
 
-    /** 兼容字符串、组件数组等各版本控制台消息重载。 */
-    private fun capture(output: BoundedCommandOutput, arguments: Array<out Any?>?) {
-        arguments.orEmpty().forEach { argument ->
-            if (argument is Array<*>) argument.forEach { output.append(it.toString()) }
-            else output.append(argument.toString())
+    /**
+     * Kotlin `by` 静态委托的控制台包装:接口编译期可见,动态 Proxy 属误用。
+     * 只重写各版本 sendMessage 重载做回显捕获,其余方法全部由委托转发;
+     * 接口在新版本新增方法时编译期不需要改动,`by` 自动覆盖。
+     */
+    private class CapturingConsole(
+        private val output: BoundedCommandOutput,
+        private val delegate: ConsoleCommandSender,
+    ) : ConsoleCommandSender by delegate {
+
+        override fun sendMessage(message: String) {
+            output.append(message)
+            delegate.sendMessage(message)
         }
-    }
 
-    private companion object {
-        private const val SEND_METHOD_PREFIX = "send"
+        override fun sendMessage(vararg messages: String) {
+            messages.forEach { output.append(it.toString()) }
+            delegate.sendMessage(*messages)
+        }
+
+        override fun sendMessage(sender: java.util.UUID?, message: String) {
+            output.append(message)
+            delegate.sendMessage(sender, message)
+        }
+
+        override fun sendMessage(sender: java.util.UUID?, vararg messages: String) {
+            messages.forEach { output.append(it.toString()) }
+            delegate.sendMessage(sender, *messages)
+        }
     }
 }

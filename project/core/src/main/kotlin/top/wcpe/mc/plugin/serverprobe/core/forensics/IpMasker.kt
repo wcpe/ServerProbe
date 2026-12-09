@@ -5,11 +5,16 @@ import java.net.InetAddress
 /** Prometheus 标签使用的 IP 前缀脱敏器。 */
 object IpMasker {
 
+    /** 同连接 IP 反复命中：脱敏结果按原文缓存（连接基数天然有界），免去每包地址解析与字符串重建。 */
+    private val maskCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /** IPv4 保留 /24，IPv6 保留 /64；无法解析时不输出原值。 */
-    fun mask(raw: String): String = runCatching {
-        val address = InetAddress.getByName(raw)
-        if (address.address.size == IPV4_BYTES) maskIpv4(address.address) else maskIpv6(address.address)
-    }.getOrDefault(UNKNOWN)
+    fun mask(raw: String): String = maskCache.getOrPut(raw) {
+        runCatching {
+            val address = InetAddress.getByName(raw)
+            if (address.address.size == IPV4_BYTES) maskIpv4(address.address) else maskIpv6(address.address)
+        }.getOrDefault(UNKNOWN)
+    }
 
     /** 清除 IPv4 最后一个字节。 */
     private fun maskIpv4(bytes: ByteArray): String =

@@ -14,7 +14,6 @@ import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
-import java.lang.reflect.Proxy
 import java.util.concurrent.CompletableFuture
 
 /** BungeeCord 的 MCP 控制台命令适配器。 */
@@ -55,26 +54,41 @@ class BungeePlatformControl : PlatformControl {
         PlatformCommandResult.failure("执行 BungeeCord 控制台命令异常：${error.javaClass.simpleName}", request.output.snapshot())
     }
 
-    /** 以 CommandSender 接口代理截获命令回显，同时保留真实控制台行为。 */
+    /** 以 CommandSender 静态委托包装截获命令回显，同时保留真实控制台行为。 */
     private fun capturingConsole(delegate: CommandSender, output: BoundedCommandOutput): CommandSender =
-        Proxy.newProxyInstance(
-            CommandSender::class.java.classLoader,
-            arrayOf(CommandSender::class.java),
-        ) { _, method, arguments ->
-            if (method.name.startsWith(SEND_METHOD_PREFIX)) capture(output, arguments)
-            // 委托原始方法的变长参数透传必须使用 spread 展开实际参数。
-            @Suppress("SpreadOperator")
-            method.invoke(delegate, *(arguments ?: emptyArray()))
-        } as CommandSender
+        CapturingConsole(output, delegate)
 
-    private fun capture(output: BoundedCommandOutput, arguments: Array<out Any?>?) {
-        arguments.orEmpty().forEach { argument ->
-            if (argument is Array<*>) argument.forEach { output.append(it.toString()) }
-            else output.append(argument.toString())
+    /**
+     * CommandSender 四个 sendMessage/sendMessages 重载的静态捕获包装:
+     * 接口编译期可见,动态 Proxy 属误用;四个发送方法都是 abstract,
+     * `by delegate` 覆盖全部其余方法,这里只重写发送入口做回显捕获。
+     */
+    private class CapturingConsole(
+        private val output: BoundedCommandOutput,
+        private val delegate: CommandSender,
+    ) : CommandSender by delegate {
+
+        private fun capture(vararg arguments: Any?) {
+            arguments.forEach { argument ->
+                if (argument is Array<*>) argument.forEach { output.append(it.toString()) }
+                else output.append(argument.toString())
+            }
         }
-    }
 
-    private companion object {
-        private const val SEND_METHOD_PREFIX = "send"
+        override fun sendMessage(message: String) {
+            capture(message); delegate.sendMessage(message)
+        }
+
+        override fun sendMessages(vararg messages: String) {
+            capture(messages); delegate.sendMessages(*messages)
+        }
+
+        override fun sendMessage(vararg components: net.md_5.bungee.api.chat.BaseComponent) {
+            capture(components); delegate.sendMessage(*components)
+        }
+
+        override fun sendMessage(component: net.md_5.bungee.api.chat.BaseComponent) {
+            capture(component); delegate.sendMessage(component)
+        }
     }
 }
