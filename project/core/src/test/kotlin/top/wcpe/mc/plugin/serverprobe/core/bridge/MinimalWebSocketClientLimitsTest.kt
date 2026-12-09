@@ -92,12 +92,9 @@ class MinimalWebSocketClientLimitsTest {
         // 4GiB 声明 > 1MiB 上限:readFrame 应在分配 ByteArray 之前抛 IOException
         val frames = listOf(serverFrame(len = 4L * 1024 * 1024 * 1024))
         withPeer(frames) { client ->
-            try {
-                client.readMessage()
-            } catch (e: java.io.IOException) {
-                // 帧上限或连接关闭均属正确行为;绝不应是 OOM
-                assertTrue(e !is OutOfMemoryError)
-            }
+            // 帧上限或连接关闭均属正确行为;绝不应是 OOM
+            val thrown = runCatching { client.readMessage() }.exceptionOrNull()
+            assertTrue(thrown !is OutOfMemoryError, "超大帧绝不应触发 OOM,实际=$thrown")
         }
     }
 
