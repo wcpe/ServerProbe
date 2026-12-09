@@ -35,6 +35,9 @@ class BukkitNettyForensicsService : PacketTrafficSource, BukkitNettyForensicsLif
     @PostEnable
     fun start() {
         if (Platform.CURRENT != Platform.BUKKIT) return
+        // 配置读取前必须有界等待就绪:IOC 装配线程可能跑在 TabooLib 配置注入之前,
+        // 直接读取会把空配置冻结进捕获策略(白名单为空、载荷上限落默认值),且整轮运行不再恢复。
+        ProbeConfig.awaitLoaded()
         channels = BukkitNettyChannelRegistry(
             recorder = BukkitPacketForensicsRecorder(
                 enqueue = forensics::enqueue,
