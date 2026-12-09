@@ -22,7 +22,7 @@ dependencies {
     // `...paperclip.Main`）。Paper 1.8.8–1.17.1 的主类是 `...paperclip.Paperclip`，精确匹配识别不到，
     // 会被误当成 thin jar 走 `-cp` 启动，旧版 paperclip 在 `-cp` 下拿不到 Instrumentation API，
     // 报“Unable to retrieve Instrumentation API”后退出，矩阵最老版本场景永远跑不通。
-    implementation("top.wcpe.mc-testkit:top.wcpe.mc-testkit.gradle.plugin:0.16.0")
+    implementation("top.wcpe.mc-testkit:top.wcpe.mc-testkit.gradle.plugin:0.23.2")
 
     // Gradle 官方推荐的构建逻辑测试方式：TestKit 在真实 Gradle 运行中执行任务图。
     // 用它替代原先“读 build.gradle.kts 文本 + contains()”的脆弱断言——
