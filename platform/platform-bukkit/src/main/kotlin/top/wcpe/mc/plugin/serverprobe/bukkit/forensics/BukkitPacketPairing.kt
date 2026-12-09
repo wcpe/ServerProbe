@@ -73,8 +73,14 @@ internal class BukkitPacketPairing(
 private data class PacketMetadata(val packetType: String, val channel: String?) {
 
     companion object {
+        /** simpleName 按类缓存：每包重复做字符串截取在包洪流下是实测热点。 */
+        private val SIMPLE_NAME_CACHE = java.util.concurrent.ConcurrentHashMap<Class<*>, String>()
+
+        private fun simpleNameOf(type: Class<*>): String =
+            SIMPLE_NAME_CACHE.getOrPut(type) { type.simpleName.ifEmpty { type.name.substringAfterLast('.') } }
+
         fun from(packet: Any): PacketMetadata {
-            val simpleName = packet.javaClass.simpleName.ifEmpty { packet.javaClass.name.substringAfterLast('.') }
+            val simpleName = simpleNameOf(packet.javaClass)
             val channel = PluginMessageChannel.resolve(packet)
             return PacketMetadata("bukkit.$simpleName", channel)
         }
@@ -82,10 +88,15 @@ private data class PacketMetadata(val packetType: String, val channel: String?) 
 }
 
 /** 以跨版本反射提取 Plugin Message 频道；无法提取时使用不可白名单的明确标记。 */
+private val SIMPLE_NAME_CACHE_SHARED = java.util.concurrent.ConcurrentHashMap<Class<*>, String>()
+
+private fun simpleNameOfType(type: Class<*>): String =
+    SIMPLE_NAME_CACHE_SHARED.getOrPut(type) { type.simpleName.ifEmpty { type.name.substringAfterLast('.') } }
+
 internal object PluginMessageChannel {
 
     fun resolve(packet: Any): String? {
-        val potentialPluginMessage = isPluginMessage(packet.javaClass.simpleName)
+        val potentialPluginMessage = isPluginMessage(simpleNameOfType(packet.javaClass))
         if (!potentialPluginMessage) return null
         val channel = directChannel(packet) ?: stringField(packet) ?: nestedPayloadChannel(packet)
         return channel ?: if (potentialPluginMessage) UNRESOLVED_CHANNEL else null

@@ -18,17 +18,24 @@ internal object BukkitNettyByteBufReader {
         if (message !is ByteBuf) return null
         val length = message.readableBytes().coerceAtLeast(0)
         val candidate = ByteArray(length.coerceAtMost(maxPayloadBytes.coerceAtLeast(0)))
-        val digest = MessageDigest.getInstance(SHA_256)
+        val digest = sha256Digest()
         consume(message, length, candidate, digest)
         return RawPacketCapture(length, hex(digest.digest()), candidate, fallbackType(direction, candidate))
     }
 
     private fun consume(buf: ByteBuf, length: Int, candidate: ByteArray, digest: MessageDigest) {
+        val base = buf.readerIndex()
+        if (length <= candidate.size) {
+            // 快路径（绝大多数包）：一次读进候选缓冲、一趟哈希，零中间数组分配。
+            buf.getBytes(base, candidate, 0, length)
+            digest.update(candidate, 0, length)
+            return
+        }
         var offset = 0
         var candidateOffset = 0
         while (offset < length) {
             val chunk = ByteArray((length - offset).coerceAtMost(CHUNK_BYTES))
-            buf.getBytes(buf.readerIndex() + offset, chunk)
+            buf.getBytes(base + offset, chunk)
             digest.update(chunk)
             candidateOffset += copyCandidate(chunk, candidate, candidateOffset)
             offset += chunk.size
@@ -46,15 +53,36 @@ internal object BukkitNettyByteBufReader {
 
     private fun readVarInt(bytes: ByteArray): Int? {
         var result = 0
-        bytes.take(MAX_VAR_INT_BYTES).forEachIndexed { index, byte ->
-            result = result or ((byte.toInt() and VALUE_MASK) shl (BITS_PER_BYTE * index))
-            if (byte.toInt() and CONTINUATION_MASK == 0) return result
+        val limit = bytes.size.coerceAtMost(MAX_VAR_INT_BYTES)
+        for (index in 0 until limit) {
+            val byte = bytes[index].toInt()
+            result = result or ((byte and VALUE_MASK) shl (BITS_PER_BYTE * index))
+            if (byte and CONTINUATION_MASK == 0) return result
         }
         return null
     }
 
-    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+    /** 十六进制按位查表一次成型；逐字节 format 会在 EventLoop 上每包产生数十个临时字符串。 */
+    private fun hex(bytes: ByteArray): String {
+        val chars = CharArray(bytes.size * 2)
+        for (index in bytes.indices) {
+            val value = bytes[index].toInt() and 0xFF
+            chars[index * 2] = HEX_DIGITS[value ushr 4]
+            chars[index * 2 + 1] = HEX_DIGITS[value and 0xF]
+        }
+        return String(chars)
+    }
 
+    /** EventLoop 线程复用 digest 实例（reset 语义）；每包 getInstance 会重复走提供者查找与对象分配。 */
+    private fun sha256Digest(): MessageDigest {
+        val digest = DIGEST_CACHE.get()
+        digest.reset()
+        return digest
+    }
+
+    private val DIGEST_CACHE: ThreadLocal<MessageDigest> = ThreadLocal.withInitial { MessageDigest.getInstance(SHA_256) }
+
+    private val HEX_DIGITS = "0123456789abcdef".toCharArray()
     private const val SHA_256 = "SHA-256"
     private const val CHUNK_BYTES = 8 * 1_024
     private const val MAX_VAR_INT_BYTES = 5
