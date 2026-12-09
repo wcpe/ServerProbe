@@ -745,7 +745,10 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
     fun arthasWatchTarget(value: String): String = value
 
     private fun submitArthasTask(call: (String, String) -> String, command: String): String {
-        val task = call("arthas_execute", "{\"command\":${jsonString(command)},\"timeoutMillis\":5000}")
+        val task = call(
+            "arthas_execute",
+            "{\"command\":${jsonString(command)},\"timeoutMillis\":$ARTHAS_TASK_TIMEOUT_MILLIS}",
+        )
         return Regex("\\\"taskId\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"").find(task.replace("\\\"", "\""))?.groupValues?.get(1)
             ?: error("arthas_execute 未返回任务:${task.take(MAX_MCP_ERROR_RESPONSE_CHARS)}")
     }
@@ -1787,9 +1790,33 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         private const val UNKNOWN_REGION_ID = -1L
         private const val UNKNOWN_CHUNK_COORDINATE = Int.MIN_VALUE
         private const val MAX_MCP_ERROR_RESPONSE_CHARS = 512
-        private const val ARTHAS_STATUS_ATTEMPTS = 50
+        /**
+         * 提交给 `arthas_execute` 的任务超时：15s（原 5000）。
+         *
+         * 这是**任务自身**的超时，与上面的轮询窗口是两回事：轮询再久，任务在 5s 就先 `TIMED_OUT` 了。
+         * 冷启动时 Arthas 加载运行时闭包本身就要几秒，`sc` 再快也容易被 5s 卡掉；两个值必须一起放宽，
+         * 否则只改轮询等于没改。
+         */
+        private const val ARTHAS_TASK_TIMEOUT_MILLIS = 15_000
+
+        /**
+         * Arthas 任务状态的轮询窗口：150 × 100ms ≈ 15s。
+         *
+         * 原为 50 × 100ms ≈ 5s。冷启动时 Arthas 要先加载运行时闭包再执行 `sc`，5s 在负载高的
+         * runner 上余量偏窄——超了就会被判成 `Arthas sc 未在限定时间完成`，属于环境抖动导致的假红。
+         * 这里放宽到 15s：轮询在拿到 SUCCEEDED 时立即返回，正常路径不会因此变慢。
+         */
+        private const val ARTHAS_STATUS_ATTEMPTS = 150
         private const val ARTHAS_STATUS_INTERVAL_MILLIS = 100L
-        private const val WATCH_TRIGGER_ATTEMPTS = 10
+
+        /**
+         * `watch -n 1` 的触发窗口：50 × 100ms ≈ 5s。
+         *
+         * 原为 10 × 100ms ≈ 1s。这段循环会反复调用一次目标方法并查状态，1s 内若 watch 增强
+         * 尚未挂稳，就会空转到窗口结束（随后由 awaitArthasSuccess 兜底），把压力转嫁给下游等待。
+         * 同样在成功时立即返回，不拖慢正常路径。
+         */
+        private const val WATCH_TRIGGER_ATTEMPTS = 50
         private const val WATCH_TRIGGER_INTERVAL_MILLIS = 100L
         private const val WATCH_TARGET_VALUE = "mcp-watch-once"
         private const val OVERWORLD_DIMENSION = "minecraft:overworld"
