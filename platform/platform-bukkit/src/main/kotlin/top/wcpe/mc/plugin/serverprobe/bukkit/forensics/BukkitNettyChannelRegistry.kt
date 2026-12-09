@@ -1,19 +1,20 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.forensics
 
+import io.netty.channel.ChannelDuplexHandler
+import io.netty.channel.ChannelHandlerContext
+import io.netty.channel.ChannelPromise
 import org.bukkit.entity.Player
 import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
-import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
-import java.lang.reflect.Proxy
 import java.util.ArrayDeque
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-/** 以反射接入跨版本 Bukkit 玩家 Netty Channel，并在卸载时幂等移除处理器。 */
+/** 接入 Bukkit 玩家 Netty Channel 的双向取证：定位与插桩仍走反射，事件转发已改为静态派发。 */
 internal class BukkitNettyChannelRegistry(
     private val recorder: BukkitPacketForensicsRecorder,
     private val maxPayloadBytes: Int,
@@ -193,14 +194,22 @@ internal object BukkitPlayerChannelLocator {
     private val STOP_TYPES = setOf("java.lang.Object", "java.lang.Class")
 }
 
-/** 对 Netty ChannelPipeline 的最小反射门面，避免平台模块编译依赖 Netty 版本。 */
-internal class ChannelPipelineAccess private constructor(private val pipeline: Any, private val loader: ClassLoader) {
+/**
+ * 对 Netty ChannelPipeline 的最小反射门面，避免平台模块编译依赖 Netty 版本。
+ *
+ * 只保留 pipeline 上的反射操作（`addBefore` / `get` / `names` / `remove`）——
+ * 处理器实例本身直接 new，不再需要类加载器。
+ */
+internal class ChannelPipelineAccess private constructor(private val pipeline: Any) {
 
-    fun createHandler(inbound: (Any) -> Unit, outbound: (Any) -> Unit, onRemoved: (() -> Unit)?): Any? = runCatching {
-        val inboundHandler = Class.forName(INBOUND_HANDLER_CLASS, false, loader)
-        val outboundHandler = Class.forName(OUTBOUND_HANDLER_CLASS, false, loader)
-        Proxy.newProxyInstance(loader, arrayOf(inboundHandler, outboundHandler), NettyHandler(inbound, outbound, onRemoved))
-    }.getOrNull()
+    /**
+     * 构造取证处理器实例。
+     *
+     * 直接 new 一个 ChannelDuplexHandler 子类，不再走 Proxy.newProxyInstance：
+     * 后者要求运行期用反射拿到接口类，且每次事件都要反射转发（见 NetworkForensicsHandler 注释）。
+     */
+    fun createHandler(inbound: (Any) -> Unit, outbound: (Any) -> Unit, onRemoved: (() -> Unit)?): Any? =
+        runCatching { NetworkForensicsHandler(inbound, outbound, onRemoved) as Any }.getOrNull()
 
     fun addBefore(baseName: String, name: String, handler: Any): Boolean = runCatching {
         if (contains(name)) return true
@@ -233,7 +242,7 @@ internal class ChannelPipelineAccess private constructor(private val pipeline: A
                 .first { it.name == PIPELINE && it.parameterTypes.isEmpty() }
                 .apply { isAccessible = true }
             val pipeline = method.invoke(channel)
-            ChannelPipelineAccess(pipeline, channel.javaClass.classLoader)
+            ChannelPipelineAccess(pipeline)
         }.getOrNull()
 
         private const val PIPELINE = "pipeline"
@@ -241,93 +250,41 @@ internal class ChannelPipelineAccess private constructor(private val pipeline: A
         private const val ADD_BEFORE = "addBefore"
         private const val REMOVE = "remove"
         private const val NAMES = "names"
-        private const val INBOUND_HANDLER_CLASS = "io.netty.channel.ChannelInboundHandler"
-        private const val OUTBOUND_HANDLER_CLASS = "io.netty.channel.ChannelOutboundHandler"
     }
 }
 
-/** 动态处理器只做本地回调和原样转发，绝不阻塞或保留 Netty 消息对象。 */
-private class NettyHandler(
+/**
+ * 取证处理器：直接继承 Netty 的 ChannelDuplexHandler，全程静态派发。
+ *
+ * 为什么不再用动态 Proxy + 反射转发：出站写是每个数据包的必经路径，此前每包都要
+ * 反射查找方法、逐参比较类型并 setAccessible，采样中反射转发本身即占 inclusive 71%；
+ * 而改用「缓存 Method 再反射调用」虽然降低了查找成本，却把参数传递从「裁剪后的数组」
+ * 改成了「原数组 + 偏移量」，一旦索引语义出现偏差就会静默吞包（实测表现为客户端回给
+ * 服务端的 keep_alive 送不到，30 秒后整条连接被判 Timed out）。
+ *
+ * 这里改为编译期绑定：`super.channelRead(...)` / `ctx.write(...)` 由 JIT 直接内联，
+ * 既没有反射开销，也没有「找不到方法就返回 null 把包丢掉」的可能性。
+ * 所依赖的 ChannelDuplexHandler/ChannelHandlerContext 签名自 Netty 4.0 起未变，
+ * 因此编译期绑定不影响跨版本运行。
+ */
+internal class NetworkForensicsHandler(
     private val inbound: (Any) -> Unit,
     private val outbound: (Any) -> Unit,
     private val onRemoved: (() -> Unit)?,
-) : InvocationHandler {
+) : ChannelDuplexHandler() {
 
-    override fun invoke(proxy: Any, method: Method, rawArguments: Array<Any?>?): Any? {
-        val arguments = rawArguments ?: emptyArray()
-        if (method.declaringClass == Any::class.java) return objectMethod(proxy, method.name, arguments)
-        val context = arguments.firstOrNull() ?: return null
-        return when (method.name) {
-            CHANNEL_READ -> forwardRead(context, arguments)
-            WRITE -> forwardWrite(context, arguments)
-            HANDLER_REMOVED -> onRemoved?.invoke()
-            HANDLER_ADDED -> null
-            else -> forward(context, method.name, arguments.drop(1).toTypedArray())
-        }
+    override fun channelRead(ctx: ChannelHandlerContext, msg: Any) {
+        runCatching { inbound(msg) }
+        super.channelRead(ctx, msg)
     }
 
-    private fun forwardRead(context: Any, arguments: Array<Any?>): Any? {
-        arguments.getOrNull(MESSAGE_ARGUMENT)?.let { message -> runCatching { inbound(message) } }
-        return invokeContext(context, FIRE_CHANNEL_READ, arguments.drop(1).toTypedArray())
+    override fun write(ctx: ChannelHandlerContext, msg: Any, promise: ChannelPromise) {
+        runCatching { outbound(msg) }
+        super.write(ctx, msg, promise)
     }
 
-    private fun forwardWrite(context: Any, arguments: Array<Any?>): Any? {
-        arguments.getOrNull(MESSAGE_ARGUMENT)?.let { message -> runCatching { outbound(message) } }
-        return invokeContext(context, WRITE, arguments.drop(1).toTypedArray())
-    }
-
-    private fun forward(context: Any, methodName: String, arguments: Array<Any?>): Any? = when (methodName) {
-        EXCEPTION_CAUGHT -> invokeContext(context, FIRE_EXCEPTION_CAUGHT, arguments)
-        CHANNEL_REGISTERED, CHANNEL_UNREGISTERED, CHANNEL_ACTIVE, CHANNEL_INACTIVE,
-        CHANNEL_READ_COMPLETE, USER_EVENT_TRIGGERED, CHANNEL_WRITABILITY_CHANGED ->
-            invokeContext(context, "fire${methodName.capitalized()}", arguments)
-        else -> invokeContext(context, methodName, arguments)
-    }
-
-    private fun invokeContext(context: Any, name: String, arguments: Array<Any?>): Any? = context.javaClass.methods
-        .firstOrNull { candidate -> compatible(candidate, name, arguments) }
-        ?.let { method -> invokeMethod(method, context, arguments) }
-
-    private fun invokeMethod(method: Method, context: Any, arguments: Array<Any?>): Any? {
-        method.isAccessible = true
-        return when (arguments.size) {
-            0 -> method.invoke(context)
-            1 -> method.invoke(context, arguments[0])
-            2 -> method.invoke(context, arguments[0], arguments[1])
-            3 -> method.invoke(context, arguments[0], arguments[1], arguments[2])
-            else -> null
-        }
-    }
-
-    private fun compatible(method: Method, name: String, arguments: Array<Any?>): Boolean =
-        method.name == name && method.parameterTypes.size == arguments.size && method.parameterTypes.indices.all { index ->
-            arguments[index] == null || method.parameterTypes[index].isAssignableFrom(arguments[index]!!.javaClass)
-        }
-
-    private fun objectMethod(proxy: Any, name: String, arguments: Array<Any?>): Any? = when (name) {
-        "toString" -> "ServerProbeNettyForensicsHandler"
-        "hashCode" -> System.identityHashCode(proxy)
-        "equals" -> proxy === arguments.firstOrNull()
-        else -> null
-    }
-
-    private fun String.capitalized(): String = replaceFirstChar { it.uppercase() }
-
-    private companion object {
-        private const val HANDLER_ADDED = "handlerAdded"
-        private const val HANDLER_REMOVED = "handlerRemoved"
-        private const val CHANNEL_READ = "channelRead"
-        private const val WRITE = "write"
-        private const val EXCEPTION_CAUGHT = "exceptionCaught"
-        private const val CHANNEL_REGISTERED = "channelRegistered"
-        private const val CHANNEL_UNREGISTERED = "channelUnregistered"
-        private const val CHANNEL_ACTIVE = "channelActive"
-        private const val CHANNEL_INACTIVE = "channelInactive"
-        private const val CHANNEL_READ_COMPLETE = "channelReadComplete"
-        private const val USER_EVENT_TRIGGERED = "userEventTriggered"
-        private const val CHANNEL_WRITABILITY_CHANGED = "channelWritabilityChanged"
-        private const val FIRE_CHANNEL_READ = "fireChannelRead"
-        private const val FIRE_EXCEPTION_CAUGHT = "fireExceptionCaught"
-        private const val MESSAGE_ARGUMENT = 1
+    override fun handlerRemoved(ctx: ChannelHandlerContext) {
+        runCatching { onRemoved?.invoke() }
+        super.handlerRemoved(ctx)
     }
 }
