@@ -1,28 +1,34 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.forensics
 
+import io.netty.buffer.ByteBuf
 import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
-import java.lang.reflect.Method
 import java.security.MessageDigest
 
-/** 以反射分块读取服务端 Netty ByteBuf，不把 ByteBuf 或整包移出 EventLoop。 */
+/**
+ * 分块读取服务端 Netty ByteBuf，不把 ByteBuf 或整包移出 EventLoop。
+ *
+ * 本模块编译期 `compileOnly` 引用 netty-buffer（运行期由服务端自带），
+ * `readableBytes/readerIndex/getBytes(int, byte[])` 签名自 Netty 4.0 起未变，
+ * 直接静态调用;此前的反射分派属编译期可见 API 的误用,且每包三次全方法表扫描无缓存。
+ */
 internal object BukkitNettyByteBufReader {
 
     /** 读取摘要和至多 [maxPayloadBytes] 的前缀；非 ByteBuf 消息返回 null。 */
     fun read(message: Any, direction: PacketDirection, maxPayloadBytes: Int): RawPacketCapture? {
-        val access = ByteBufAccess.create(message) ?: return null
-        val length = access.readableBytes().coerceAtLeast(0)
+        if (message !is ByteBuf) return null
+        val length = message.readableBytes().coerceAtLeast(0)
         val candidate = ByteArray(length.coerceAtMost(maxPayloadBytes.coerceAtLeast(0)))
         val digest = MessageDigest.getInstance(SHA_256)
-        consume(access, length, candidate, digest)
+        consume(message, length, candidate, digest)
         return RawPacketCapture(length, hex(digest.digest()), candidate, fallbackType(direction, candidate))
     }
 
-    private fun consume(access: ByteBufAccess, length: Int, candidate: ByteArray, digest: MessageDigest) {
+    private fun consume(buf: ByteBuf, length: Int, candidate: ByteArray, digest: MessageDigest) {
         var offset = 0
         var candidateOffset = 0
         while (offset < length) {
             val chunk = ByteArray((length - offset).coerceAtMost(CHUNK_BYTES))
-            access.getBytes(access.readerIndex() + offset, chunk)
+            buf.getBytes(buf.readerIndex() + offset, chunk)
             digest.update(chunk)
             candidateOffset += copyCandidate(chunk, candidate, candidateOffset)
             offset += chunk.size
@@ -49,43 +55,6 @@ internal object BukkitNettyByteBufReader {
 
     private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
-    private class ByteBufAccess private constructor(
-        private val value: Any,
-        private val readableBytes: Method,
-        private val readerIndex: Method,
-        private val getBytes: Method,
-    ) {
-
-        fun readableBytes(): Int = readableBytes.invoke(value) as Int
-
-        fun readerIndex(): Int = readerIndex.invoke(value) as Int
-
-        fun getBytes(index: Int, bytes: ByteArray) {
-            getBytes.invoke(value, index, bytes)
-        }
-
-        companion object {
-            fun create(value: Any): ByteBufAccess? {
-                if (!isByteBuf(value.javaClass)) return null
-                val type = value.javaClass
-                val readable = type.methods.firstOrNull { it.name == "readableBytes" && it.parameterTypes.isEmpty() } ?: return null
-                val index = type.methods.firstOrNull { it.name == "readerIndex" && it.parameterTypes.isEmpty() } ?: return null
-                val bytes = type.methods.firstOrNull { method ->
-                    method.name == "getBytes" && method.parameterTypes.contentEquals(
-                        arrayOf(Int::class.javaPrimitiveType, ByteArray::class.java),
-                    )
-                } ?: return null
-                return ByteBufAccess(value, readable, index, bytes)
-            }
-
-            private fun isByteBuf(type: Class<*>?): Boolean {
-                if (type == null) return false
-                if (type.name == BYTE_BUF_CLASS) return true
-                return isByteBuf(type.superclass) || type.interfaces.any(::isByteBuf)
-            }
-        }
-    }
-
     private const val SHA_256 = "SHA-256"
     private const val CHUNK_BYTES = 8 * 1_024
     private const val MAX_VAR_INT_BYTES = 5
@@ -93,5 +62,4 @@ internal object BukkitNettyByteBufReader {
     private const val VALUE_MASK = 0x7F
     private const val CONTINUATION_MASK = 0x80
     private const val UNKNOWN_PACKET_ID = "unknown"
-    private const val BYTE_BUF_CLASS = "io.netty.buffer.ByteBuf"
 }

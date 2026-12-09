@@ -3,6 +3,12 @@ package top.wcpe.mc.plugin.serverprobe.velocity.mcp
 import com.velocitypowered.api.command.CommandSource
 import com.velocitypowered.api.proxy.ConsoleCommandSource
 import com.velocitypowered.api.proxy.ProxyServer
+import net.kyori.adventure.audience.MessageType
+import net.kyori.adventure.identity.Identified
+import net.kyori.adventure.identity.Identity
+import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.ComponentLike
+import net.kyori.adventure.title.TitlePart
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.common.platform.function.server
@@ -15,7 +21,6 @@ import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
-import java.lang.reflect.Proxy
 import java.util.concurrent.CompletableFuture
 
 /** Velocity 的 MCP 控制台命令适配器。 */
@@ -55,7 +60,9 @@ class VelocityPlatformControl : PlatformControl {
             if (result.isDone) return@whenComplete
             val output = request.output.snapshot()
             when {
-                error != null -> result.complete(PlatformCommandResult.failure("执行 Velocity 控制台命令异常：${error.javaClass.simpleName}", output))
+                error != null -> result.complete(
+                    PlatformCommandResult.failure("执行 Velocity 控制台命令异常：${error.javaClass.simpleName}", output),
+                )
                 accepted == true -> result.complete(PlatformCommandResult.success(output))
                 else -> result.complete(PlatformCommandResult.failure("控制台命令未被 Velocity 接受", output))
             }
@@ -63,26 +70,117 @@ class VelocityPlatformControl : PlatformControl {
         return result
     }
 
-    /** 命令源保持 ConsoleCommandSource 类型，捕获 Audience 的回显消息。 */
+    /** 命令源保持 ConsoleCommandSource 类型的静态委托包装，捕获 Audience 的回显消息。 */
     private fun capturingConsole(delegate: ConsoleCommandSource, output: BoundedCommandOutput): CommandSource =
-        Proxy.newProxyInstance(
-            ConsoleCommandSource::class.java.classLoader,
-            arrayOf(ConsoleCommandSource::class.java),
-        ) { _, method, arguments ->
-            if (method.name.startsWith(SEND_METHOD_PREFIX)) capture(output, arguments)
-            // 委托原始方法的变长参数透传必须使用 spread 展开实际参数。
-            @Suppress("SpreadOperator")
-            method.invoke(delegate, *(arguments ?: emptyArray()))
-        } as CommandSource
+        CapturingConsole(output, delegate)
 
-    private fun capture(output: BoundedCommandOutput, arguments: Array<out Any?>?) {
-        arguments.orEmpty().forEach { argument ->
-            if (argument is Array<*>) argument.forEach { output.append(it.toString()) }
-            else output.append(argument.toString())
+    /**
+     * Audience 全部 sendXxx 入口的静态捕获包装:接口编译期可见,动态 Proxy 属误用。
+     * adventure 的 sendXxx 全是 default 方法,若不覆盖则 default 体在本对象上执行,
+     * 不会落到真实控制台——因此每个入口都显式捕获后转发,语义与原 Proxy 一致。
+     * 非 send 家族的方法由 `by delegate` 整体转发。
+     */
+    @Suppress("TooManyFunctions")
+    private class CapturingConsole(
+        private val output: BoundedCommandOutput,
+        private val delegate: ConsoleCommandSource,
+    ) : ConsoleCommandSource by delegate {
+
+        private fun capture(vararg arguments: Any?) {
+            arguments.forEach { argument ->
+                if (argument is Array<*>) argument.forEach { output.append(it.toString()) }
+                else output.append(argument.toString())
+            }
         }
-    }
 
-    private companion object {
-        private const val SEND_METHOD_PREFIX = "send"
+        override fun sendMessage(message: ComponentLike) {
+            capture(message); delegate.sendMessage(message)
+        }
+
+        override fun sendMessage(message: Component) {
+            capture(message); delegate.sendMessage(message)
+        }
+
+        override fun sendMessage(message: ComponentLike, type: MessageType) {
+            capture(message, type); delegate.sendMessage(message, type)
+        }
+
+        override fun sendMessage(message: Component, type: MessageType) {
+            capture(message, type); delegate.sendMessage(message, type)
+        }
+
+        override fun sendMessage(source: Identified, message: ComponentLike) {
+            capture(source, message); delegate.sendMessage(source, message)
+        }
+
+        override fun sendMessage(source: Identity, message: ComponentLike) {
+            capture(source, message); delegate.sendMessage(source, message)
+        }
+
+        override fun sendMessage(source: Identified, message: Component) {
+            capture(source, message); delegate.sendMessage(source, message)
+        }
+
+        override fun sendMessage(source: Identity, message: Component) {
+            capture(source, message); delegate.sendMessage(source, message)
+        }
+
+        override fun sendMessage(source: Identified, message: ComponentLike, type: MessageType) {
+            capture(source, message, type); delegate.sendMessage(source, message, type)
+        }
+
+        override fun sendMessage(source: Identity, message: ComponentLike, type: MessageType) {
+            capture(source, message, type); delegate.sendMessage(source, message, type)
+        }
+
+        override fun sendMessage(source: Identified, message: Component, type: MessageType) {
+            capture(source, message, type); delegate.sendMessage(source, message, type)
+        }
+
+        override fun sendMessage(source: Identity, message: Component, type: MessageType) {
+            capture(source, message, type); delegate.sendMessage(source, message, type)
+        }
+
+
+
+
+        override fun sendActionBar(message: ComponentLike) {
+            capture(message); delegate.sendActionBar(message)
+        }
+
+        override fun sendActionBar(message: Component) {
+            capture(message); delegate.sendActionBar(message)
+        }
+
+        override fun sendPlayerListHeader(header: ComponentLike) {
+            capture(header); delegate.sendPlayerListHeader(header)
+        }
+
+        override fun sendPlayerListHeader(header: Component) {
+            capture(header); delegate.sendPlayerListHeader(header)
+        }
+
+        override fun sendPlayerListFooter(footer: ComponentLike) {
+            capture(footer); delegate.sendPlayerListFooter(footer)
+        }
+
+        override fun sendPlayerListFooter(footer: Component) {
+            capture(footer); delegate.sendPlayerListFooter(footer)
+        }
+
+        override fun sendPlayerListHeaderAndFooter(header: ComponentLike, footer: ComponentLike) {
+            capture(header, footer); delegate.sendPlayerListHeaderAndFooter(header, footer)
+        }
+
+        override fun sendPlayerListHeaderAndFooter(header: Component, footer: Component) {
+            capture(header, footer); delegate.sendPlayerListHeaderAndFooter(header, footer)
+        }
+
+        override fun <T : Any> sendTitlePart(part: TitlePart<T>, value: T) {
+            capture(part, value); delegate.sendTitlePart(part, value)
+        }
+
+
+
     }
 }

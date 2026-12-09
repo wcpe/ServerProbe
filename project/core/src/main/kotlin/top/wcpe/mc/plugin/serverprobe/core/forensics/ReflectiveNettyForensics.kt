@@ -314,14 +314,37 @@ private object ReflectiveNettyChannelLocator {
         current.takeIf(::isChannel)
     }.getOrNull()
 
-    private fun invokeGetter(value: Any, name: String): Any? = value.javaClass.methods
-        .firstOrNull { method -> method.name == name && method.parameterTypes.isEmpty() }
-        ?.invoke(value)
+    // getter/字段 lookup 按类缓存:连接装配虽非高频,但同版本服务器的连接类与方法集固定,
+    // 没有理由每连接重扫全方法表与层级字段(反射查找必须缓存的硬规则)。
+    private fun invokeGetter(value: Any, name: String): Any? = getterOf(value.javaClass, name)
+        .map { method -> runCatching { method.invoke(value) }.getOrNull() }
+        .orElse(null)
 
-    private fun readField(value: Any, getterName: String): Any? = generateSequence(value.javaClass) { it.superclass }
-        .flatMap { type -> type.declaredFields.asSequence() }
-        .firstOrNull { field -> field.name in fieldNames(getterName) }
-        ?.let { field -> runCatching { field.isAccessible = true; field.get(value) }.getOrNull() }
+    private fun getterOf(type: Class<*>, name: String): java.util.Optional<Method> =
+        getterCache.computeIfAbsent(GetterKey(type, name)) { key ->
+            java.util.Optional.ofNullable(
+                key.type.methods.firstOrNull { method -> method.name == key.name && method.parameterTypes.isEmpty() },
+            )
+        }
+
+    private fun readField(value: Any, getterName: String): Any? = fieldOf(value.javaClass, getterName)
+        .map { field -> runCatching { field.get(value) }.getOrNull() }
+        .orElse(null)
+
+    private fun fieldOf(type: Class<*>, getterName: String): java.util.Optional<java.lang.reflect.Field> =
+        fieldCache.computeIfAbsent(GetterKey(type, getterName)) { key ->
+            java.util.Optional.ofNullable(
+                generateSequence(key.type) { it.superclass }
+                    .flatMap { current -> current.declaredFields.asSequence() }
+                    .firstOrNull { field -> field.name in fieldNames(key.name) }
+                    ?.also { field -> runCatching { field.isAccessible = true } },
+            )
+        }
+
+    private data class GetterKey(val type: Class<*>, val name: String)
+
+    private val getterCache = ConcurrentHashMap<GetterKey, java.util.Optional<Method>>()
+    private val fieldCache = ConcurrentHashMap<GetterKey, java.util.Optional<java.lang.reflect.Field>>()
 
     private fun propertyName(getterName: String): String = getterName
         .removePrefix(GETTER_PREFIX)
@@ -608,16 +631,39 @@ private object ReflectivePluginMessageChannel {
     private fun nestedPayloadChannel(packet: Any): String? = invokeNamed(packet, PAYLOAD_METHOD_NAMES)
         ?.let { payload -> invokeNamed(payload, CHANNEL_METHOD_NAMES + IDENTIFIER_METHOD_NAMES) }
 
-    private fun stringField(packet: Any): String? = generateSequence(packet.javaClass) { it.superclass }
-        .flatMap { type -> type.declaredFields.asSequence() }
-        .firstOrNull { field -> field.type == String::class.java }
-        ?.let { field -> runCatching { field.isAccessible = true; field.get(packet) as? String }.getOrNull() }
+    // 反射查找按类缓存:代理 Plugin Message 是每包必经路径,全层级/全方法表重扫属热路径浪费;
+    // 包类在进程内不可变,lookup 结果同样不变,逐包变化的只是字段/方法返回的值本身。
+    private fun stringField(packet: Any): String? = stringFieldOf(packet.javaClass)
+        .map { field -> runCatching { field.get(packet) as? String }.getOrNull() }
+        .orElse(null)
         ?.takeIf(String::isNotBlank)
 
-    private fun invokeNamed(target: Any, names: Set<String>): String? = target.javaClass.methods
-        .firstOrNull { method -> method.name in names && method.parameterTypes.isEmpty() }
-        ?.let { method -> runCatching { method.invoke(target)?.toString() }.getOrNull() }
+    private fun stringFieldOf(type: Class<*>): java.util.Optional<java.lang.reflect.Field> =
+        stringFieldCache.computeIfAbsent(type) { key ->
+            java.util.Optional.ofNullable(
+                generateSequence(key) { it.superclass }
+                    .flatMap { current -> current.declaredFields.asSequence() }
+                    .firstOrNull { field -> field.type == String::class.java }
+                    ?.also { field -> runCatching { field.isAccessible = true } },
+            )
+        }
+
+    private fun invokeNamed(target: Any, names: Set<String>): String? = methodOf(target.javaClass, names)
+        .map { method -> runCatching { method.invoke(target)?.toString() }.getOrNull() }
+        .orElse(null)
         ?.takeIf(String::isNotBlank)
+
+    private fun methodOf(type: Class<*>, names: Set<String>): java.util.Optional<Method> =
+        methodCache.computeIfAbsent(MethodKey(type, names)) { key ->
+            java.util.Optional.ofNullable(
+                key.type.methods.firstOrNull { method -> method.name in key.names && method.parameterTypes.isEmpty() },
+            )
+        }
+
+    private data class MethodKey(val type: Class<*>, val names: Set<String>)
+
+    private val methodCache = ConcurrentHashMap<MethodKey, java.util.Optional<Method>>()
+    private val stringFieldCache = ConcurrentHashMap<Class<*>, java.util.Optional<java.lang.reflect.Field>>()
 
     private fun isPluginMessage(simpleName: String): Boolean =
         simpleName.contains("PluginMessage", ignoreCase = true) || simpleName.contains("CustomPayload", ignoreCase = true)
