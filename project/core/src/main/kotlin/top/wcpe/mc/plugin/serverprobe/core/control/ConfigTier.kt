@@ -92,6 +92,8 @@ enum class ConfigTier {
             "mcp.host" to ConfigTier.FORBIDDEN,
             "mcp.port" to ConfigTier.FORBIDDEN,
             "mcp.secret" to ConfigTier.FORBIDDEN,
+            // 注意：mcp.managed-loopback-enabled 不在本表——它是「本机高危键」，
+            // 归入 RESERVED_LOCAL_KEYS（禁止远程下发，且不计入 66 键口径）。
             "web.enabled" to ConfigTier.FORBIDDEN,
             "web.host" to ConfigTier.FORBIDDEN,
             "web.port" to ConfigTier.FORBIDDEN,
@@ -175,7 +177,12 @@ enum class ConfigTier {
             .mapValues { it.value.toSet() }
 
         /** serverops 写能力键：只允许实例本机 `config.yml` 显式开启，结构性禁止远程下发。 */
-        private val RESERVED_LOCAL_KEYS: Set<String> = setOf("serverops.write-enabled", "serverops.command-execute-enabled")
+        private val RESERVED_LOCAL_KEYS: Set<String> = setOf(
+            "serverops.write-enabled",
+            "serverops.command-execute-enabled",
+            // 托管模式下可选监听回环 MCP：本质是开启一个监听面，必须本机显式开启，禁止远程下发
+            "mcp.managed-loopback-enabled",
+        )
 
         /** 整组禁止的根段：`bridge` 是结构面，`serverops` 是高危写能力，都只能本机配置。 */
         private val FORBIDDEN_ROOTS: Set<String> = setOf("bridge", "serverops")
@@ -281,6 +288,11 @@ enum class ConfigTier {
          * @return true 表示托管配置面不得出现该路径。
          */
         fun isForbiddenPath(key: String): Boolean {
+            // 本机高危键（serverops 写能力、托管回环 MCP）结构性禁止远程下发；
+            // 它们不在 TIER_BY_KEY 内（不计入 66 键口径），故必须单独判定。
+            if (key in RESERVED_LOCAL_KEYS) {
+                return true
+            }
             if (key in FORBIDDEN_ROOTS || TIER_BY_KEY[key] == ConfigTier.FORBIDDEN) {
                 return true
             }
