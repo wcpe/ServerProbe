@@ -12,8 +12,9 @@ import java.io.File
  * <p>旧版服务器（1.8–1.20 Spigot）在加载我们的平台类时，会**急切解析**成员的类型描述符。
  * 只要某个字段/方法签名上出现 `io.papermc.paper.threadedregions.*`，
  * 在那里就是 `NoClassDefFoundError`，而且往往在插件启用阶段抛——整个探针起不来。
- * 所以 Folia 维度只能走反射（见 `FoliaInternalRegionIdentityAdapter`），
- * 绝不能上主类的签名。</p>
+ * 所以 Folia 维度绝不能上主类的签名：实现隔离在独立子模块
+ * `platform:platform-bukkit-folia`（Java 21 编译），主模块只持有
+ * `FoliaRegionReader` 接口，运行时经 `FoliaRegionReaderLoader` 按名装配。</p>
  *
  * <h2>为什么不靠反射</h2>
  * <p>以前这里是 `Class.forName(name)` 取 `declaredFields`/`declaredMethods` 再翻类型名。
@@ -50,7 +51,7 @@ class E2eMatrixSmokeContractTest {
         assertTrue(
             offenders.isEmpty(),
             "平台类签名里不得出现 Folia 内部类型，否则旧版服务器解析类时会 NoClassDefFoundError：" +
-                "旧版只认反射（见 FoliaInternalRegionIdentityAdapter），实际=$offenders",
+                "Folia 实现隔离在 platform-bukkit-folia 子模块，主模块只持接口，实际=$offenders",
         )
     }
 

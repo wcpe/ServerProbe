@@ -60,6 +60,9 @@ includeBuild("build-logic")
 include("api")
 include("project:core")
 include("platform:platform-bukkit")
+// Folia region 采集实现：Java 21 编译（TickData 的嵌套类型是 record），产物合入发行 jar。
+// 与主模块的 Java 8 目标隔离，只在 Folia 上经运行时装配加载。
+include("platform:platform-bukkit-folia")
 include("platform:platform-bungee")
 include("platform:platform-velocity")
 include("diagnostics:diagnostics-arthas")

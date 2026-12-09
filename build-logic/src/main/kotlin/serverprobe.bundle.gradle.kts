@@ -136,6 +136,9 @@ val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse
             ":api",
             ":project:core",
             ":platform:platform-bukkit",
+            // Folia region 采集实现（Java 21 字节码）：只在 Folia 上经运行时装配加载，
+            // 其余平台的类加载器不会触碰它。字节码门禁对该包单独放行。
+            ":platform:platform-bukkit-folia",
             ":platform:platform-bungee",
             ":platform:platform-velocity",
         )

@@ -30,6 +30,8 @@ object BytecodeGate {
         "api",
         "plugin",
         "platform/platform-bukkit",
+        // Folia 实现模块：经编译期桩编译为 Java 8 字节码，与其余模块同受上限约束
+        "platform/platform-bukkit-folia",
         "platform/platform-bungee",
         "platform/platform-velocity",
         "diagnostics/diagnostics-arthas",
@@ -45,6 +47,9 @@ object BytecodeGate {
      * 因此不构成「探针要求 Java 9+」：
      * - `META-INF/versions/` 目录：multi-release jar 的高版本变体目录；
      * - `module-info.class`：模块描述符，不是运行时加载的类。
+     *
+     * 注意：Folia 实现（`bukkit/folia/impl/`）**不在此列**——它经编译期桩编译为 Java 8 字节码，
+     * 与其余代码受同一上限约束。
      */
     private val JAR_EXEMPT_PREFIXES = listOf("META-INF/versions/")
     private val JAR_EXEMPT_SUFFIXES = listOf("module-info.class")
@@ -89,7 +94,10 @@ object BytecodeGate {
     ): Outcome {
         // 目标缺失必须报错：否则模块改名/构建失败会让门禁静默变绿、失去意义。
         // 按**模块**而非按目录判定：同一模块的 Kotlin/Java 输出目录天然可能有一个不存在（无相应源码）。
-        val entries = classRoots.sortedBy { it.invariantSeparatorsPath }.flatMap { dir -> classEntries(dir, root) }
+        // 所有模块一律受 Java 8 上限约束（Folia 实现经编译期桩编译，不例外）。
+        val entries = classRoots
+            .sortedBy { it.invariantSeparatorsPath }
+            .flatMap { dir -> classEntries(dir, root) }
         val missing = requiredModules
             .filterNot { module -> entries.any { it.displayPath.startsWith("$module/build/classes/") } }
             .map { module -> "$module/build/classes" }

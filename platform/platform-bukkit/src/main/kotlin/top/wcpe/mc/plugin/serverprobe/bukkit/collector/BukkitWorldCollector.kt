@@ -6,6 +6,8 @@ import taboolib.common.platform.PlatformSide
 import taboolib.common.platform.function.submit
 import taboolib.common.platform.service.PlatformExecutor
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.WorldMetrics
+import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaObservedRegionService
+import top.wcpe.mc.plugin.serverprobe.bukkit.thread.PlatformThreadBridge
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.registry.ProbeRegistry
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
@@ -42,6 +44,20 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
     @Inject
     lateinit var registry: ProbeRegistry
 
+    /** Folia 已观测 region 服务;非 Folia 或降级时缺席(@Inject(required=false))。 */
+    @Inject(required = false)
+    lateinit var foliaObservedRegionService: FoliaObservedRegionService
+
+    /**
+     * Folia 世界 region 统计的读取接缝。
+     *
+     * 生产路径下指向 [top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaObservedRegionService.worldRegionStats]
+     * （实体/区块/玩家数按 region 汇总,官方 RegionStats 口径）;非 Folia 或服务降级时为 null,
+     * 此时实体数回退为 N/A。开成可注入的函数接缝是为了让纯 JVM 单测能注入固定数据,
+     * 而不必拉起 IOC 与 Folia 反射。
+     */
+    internal var worldRegionStatsProvider: ((String) -> top.wcpe.mc.plugin.serverprobe.bukkit.folia.WorldRegionStats?)? = null
+
     /**
      * 最近一次世界采样结果缓存。
      *
@@ -64,6 +80,11 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
         // IOC 容器不感知 @PlatformSide,会在所有平台实例化本类;故在此显式平台门:
         // 仅 Bukkit 端注册,避免代理端触碰缺失的 Bukkit 类。
         if (Platform.CURRENT != Platform.BUKKIT) return
+        // Folia 下把世界实体/区块统计接到已观测 region 服务的 RegionStats 汇总;
+        // service 未注入(非 Folia 或降级)时保持 null,实体数回退 N/A。
+        if (::foliaObservedRegionService.isInitialized) {
+            worldRegionStatsProvider = { name -> foliaObservedRegionService.worldRegionStats(name) }
+        }
         task = submit(period = ProbeConfig.worldSamplePeriodTicks(), async = false) {
             runCatching { sampleWorlds() }.onFailure { ProbeLogger.error("世界采集失败", it) }
         }
@@ -93,20 +114,31 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
      * Folia:仅已加载区块数,实体/方块实体数置 -1(N/A)、类型分布置 null(详见类 KDoc)。
      */
     private fun sampleWorlds() {
-        // Folia 下实体/方块实体逐区块 callRegion 统计成本高,M2 后续完整支持,当前 N/A
+        // Folia 下实体/方块实体逐区块统计成本高;实体/玩家/区块数改由
+        // FoliaObservedRegionService 的 RegionStats 按 region 汇总(async-safe,官方口径),
+        // 方块实体与类型分布在 Folia 下无公开来源,仍为 N/A。
         val folia = taboolib.platform.Folia.isFolia
         val withTypes = ProbeConfig.worldEntityTypes()
         cache = Bukkit.getWorlds().map { world ->
-            val loadedChunks = world.loadedChunks
             if (folia) {
+                // Folia:loadedChunks 是 region 私有状态,必须在该世界自己的 region 线程上读。
+                // 采样任务本身跑在 global region 线程,直接读会抛 IllegalStateException。
+                val chunkCount = runCatching {
+                    PlatformThreadBridge.callRegion(world, "世界采样-区块数") { world.loadedChunks.size }
+                }.onFailure { error ->
+                    ProbeLogger.warn("世界 ${world.name} 区块数读取失败（已跳过）：${error.javaClass.simpleName}: ${error.message}")
+                }.getOrNull()
+                val regionStats = worldRegionStatsProvider?.invoke(world.name)
                 WorldMetrics.builder()
                     .name(world.name)
-                    .loadedChunks(loadedChunks.size)
-                    .entityCount(N_A)
+                    // 区块数优先采用 RegionStats 汇总(逐 region 权威计数);无数据时回退已加载区块列表长度
+                    .loadedChunks(regionStats?.chunkCount ?: chunkCount ?: N_A)
+                    .entityCount(regionStats?.entityCount ?: N_A)
                     .tileEntityCount(N_A)
                     .entitiesByType(null)
                     .build()
             } else {
+                val loadedChunks = world.loadedChunks
                 val entities = world.entities
                 WorldMetrics.builder()
                     .name(world.name)
