@@ -556,14 +556,15 @@ private object ReflectiveNettyByteBufReader {
     }
 
     /** 十六进制按位查表一次成型；逐字节 format 会在 EventLoop 上每包产生数十个临时字符串。 */
+    /** 摘要定长 32 字节（64 字符），线程缓冲复用消除每包一次 char[] 分配；String 构造拷贝内容不留可变状态。 */
     private fun hex(bytes: ByteArray): String {
-        val chars = CharArray(bytes.size * 2)
+        val chars = HEX_BUFFER.get()
         for (index in bytes.indices) {
             val value = bytes[index].toInt() and 0xFF
             chars[index * 2] = HEX_DIGITS[value ushr 4]
             chars[index * 2 + 1] = HEX_DIGITS[value and 0xF]
         }
-        return String(chars)
+        return String(chars, 0, bytes.size * 2)
     }
 
     /** EventLoop 线程复用 digest 实例（reset 语义）；每包 getInstance 会重复走提供者查找与对象分配。 */
@@ -574,6 +575,8 @@ private object ReflectiveNettyByteBufReader {
     }
 
     private val DIGEST_CACHE: ThreadLocal<MessageDigest> = ThreadLocal.withInitial { MessageDigest.getInstance(SHA_256) }
+    private val HEX_BUFFER: ThreadLocal<CharArray> = ThreadLocal.withInitial { CharArray(SHA256_HEX_CHARS) }
+    private const val SHA256_HEX_CHARS = 64
     private val HEX_DIGITS = "0123456789abcdef".toCharArray()
 
     private class ByteBufAccess private constructor(
@@ -741,9 +744,20 @@ object ReflectiveNettyPacketIdentity {
         ip = (invoke(player, addressGetter) as? java.net.InetSocketAddress)?.address?.hostAddress,
     )
 
-    private fun invoke(target: Any, name: String): Any? = target.javaClass.methods
-        .firstOrNull { method -> method.name == name && method.parameterTypes.isEmpty() }
-        ?.let { method -> runCatching { method.invoke(target) }.getOrNull() }
+    // 反射查找按（类, 方法名）缓存：公开玩家的身份解析在代理抓包路径上每包必经，
+    // `Class#getMethods` 每次全表拷贝属热路径浪费；类在进程内不可变，查找结果可安全缓存。
+    private fun invoke(target: Any, name: String): Any? = identityMethodCache
+        .computeIfAbsent(MethodKey(target.javaClass, name)) { key ->
+            java.util.Optional.ofNullable(
+                key.type.methods.firstOrNull { method -> method.name == key.name && method.parameterTypes.isEmpty() },
+            )
+        }
+        .map { method -> runCatching { method.invoke(target) }.getOrNull() }
+        .orElse(null)
+
+    private data class MethodKey(val type: Class<*>, val name: String)
+
+    private val identityMethodCache = ConcurrentHashMap<MethodKey, java.util.Optional<java.lang.reflect.Method>>()
 
     private const val UUID_GETTER = "getUniqueId"
 }
