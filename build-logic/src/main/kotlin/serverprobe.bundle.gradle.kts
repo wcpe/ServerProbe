@@ -136,6 +136,9 @@ val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse
             ":api",
             ":project:core",
             ":platform:platform-bukkit",
+            // Paper tick 静态通路（编译桩转发，Java 8 字节码）：字节码仅 invokeinterface/invokestatic，
+            // 非 Paper 运行时首次调用即熔断降级，类本身可安全加载于全平台。
+            ":platform:platform-bukkit-paper",
             // Folia region 采集实现（Java 21 字节码）：只在 Folia 上经运行时装配加载，
             // 其余平台的类加载器不会触碰它。字节码门禁对该包单独放行。
             ":platform:platform-bukkit-folia",

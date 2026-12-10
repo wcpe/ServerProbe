@@ -1,6 +1,7 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.sampler
 
 import org.bukkit.Bukkit
+import top.wcpe.mc.plugin.serverprobe.bukkit.paper.PaperTickAccess
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 
 /**
@@ -26,18 +27,6 @@ object TickReflection {
     /** 已解析但确认不可用的哨兵:与 null(未解析)区分,避免反复尝试。 */
     private val UNAVAILABLE = Any()
 
-    /** `Server#getTPS(): double[]`反射缓存。 */
-    @Volatile
-    private var tpsMethod: Any? = null
-
-    /** `Server#getAverageTickTime(): double`反射缓存。 */
-    @Volatile
-    private var avgTickMethod: Any? = null
-
-    /** `Server#getTickTimes(): long[]`反射缓存(Paper)。 */
-    @Volatile
-    private var tickTimesMethod: Any? = null
-
     /** `MinecraftServer#recentTps`(double[3])反射缓存。 */
     @Volatile
     private var recentTpsField: Any? = null
@@ -47,36 +36,21 @@ object TickReflection {
      *
      * @return TPS 数组([1m, 5m, 15m]);方法不存在或调用异常时返回 null。
      */
-    fun paperTps(): DoubleArray? {
-        val method = resolveServerMethod(::tpsMethod, M_GET_TPS) ?: return null
-        return runCatching { method.invoke(Bukkit.getServer()) as? DoubleArray }
-            .onFailure { ProbeLogger.debug("反射调用 getTPS 失败:${it.message}") }
-            .getOrNull()
-    }
+    fun paperTps(): DoubleArray? = paperStatic(PaperLane.TPS, PaperTickAccess::tps)
 
     /**
      * 反射调用 Paper 的 `Server#getAverageTickTime()`。
      *
      * @return 平均 tick 耗时(毫秒);方法不存在或调用异常时返回 null。
      */
-    fun paperAverageTickTimeMs(): Double? {
-        val method = resolveServerMethod(::avgTickMethod, M_GET_AVG_TICK) ?: return null
-        return runCatching { method.invoke(Bukkit.getServer()) as? Double }
-            .onFailure { ProbeLogger.debug("反射调用 getAverageTickTime 失败:${it.message}") }
-            .getOrNull()
-    }
+    fun paperAverageTickTimeMs(): Double? = paperStatic(PaperLane.AVG_TICK, PaperTickAccess::averageTickTimeMs)
 
     /**
      * 反射调用 Paper 的 `Server#getTickTimes()`(最近若干 tick 的纳秒耗时数组)。
      *
      * @return 最近 tick 纳秒耗时数组;方法不存在(非 Paper)或调用异常时返回 null。
      */
-    fun paperTickTimes(): LongArray? {
-        val method = resolveServerMethod(::tickTimesMethod, M_GET_TICK_TIMES) ?: return null
-        return runCatching { method.invoke(Bukkit.getServer()) as? LongArray }
-            .onFailure { ProbeLogger.debug("反射调用 getTickTimes 失败:${it.message}") }
-            .getOrNull()
-    }
+    fun paperTickTimes(): LongArray? = paperStatic(PaperLane.TICK_TIMES, PaperTickAccess::tickTimes)
 
     /**
      * 反射读取 NMS `MinecraftServer#recentTps`(无 Paper API 的旧版/纯 CraftBukkit 兜底)。
@@ -105,29 +79,41 @@ object TickReflection {
     fun isRecentTpsAvailable(): Boolean = resolveRecentTpsField() != null
 
     /**
-     * 解析并缓存 `org.bukkit.Server`上的无参方法。
+     * Paper 静态通路的一次性熔断分发（反射清零）。
      *
-     * @param cache 对应方法的缓存属性引用。
-     * @param methodName 目标方法名。
-     * @return 可调用的 [java.lang.reflect.Method];不可用时返回 null。
+     * 三条 lane（TPS/平均 tick/tick 耗时数组）各自独立熔断：非 Paper 运行时时首个调用的
+     * invokeinterface 抛 [NoSuchMethodError]，个别老 Paper 缺单方法时抛 [AbstractMethodError]——
+     * 两者都是 LinkageError，捕获一次即永久熔断该 lane 降级 NMS 通路，不再逐拍重试。
+     * 熔断粒度到方法而非整体：老 Paper 可能缺 getTickTimes 但有 getTPS，整体熔断会误杀可用 lane。
+     * 注意区别于「返回 null」——LinkageError 说明方法根本不存在；方法存在而内部异常（理论不上来）
+     * 同样按熔断处理，因为接口语义不含受检异常，抛出来的都是链路层问题。
      */
-    private fun resolveServerMethod(
-        cache: kotlin.reflect.KMutableProperty0<Any?>,
-        methodName: String
-    ): java.lang.reflect.Method? {
-        when (val cached = cache.get()) {
-            UNAVAILABLE -> return null
-            is java.lang.reflect.Method -> return cached
+    private inline fun <T> paperStatic(lane: PaperLane, crossinline call: () -> T): T? {
+        when (lane.state) {
+            LaneState.BROKEN -> return null
+            LaneState.OK -> return call()
+            LaneState.UNKNOWN -> {
+                return try {
+                    val value = call()
+                    lane.state = LaneState.OK
+                    value
+                } catch (error: LinkageError) {
+                    lane.state = LaneState.BROKEN
+                    ProbeLogger.debug("Paper 静态通路 ${lane.name} 不可用(${error.javaClass.simpleName}),该采样项降级 NMS 通路")
+                    null
+                }
+            }
         }
-        val resolved = runCatching {
-            Bukkit.getServer().javaClass.getMethod(methodName)
-        }.getOrNull()
-        cache.set(resolved ?: UNAVAILABLE)
-        if (resolved == null) {
-            ProbeLogger.debug("当前服务端不支持方法 $methodName,对应采样项降级为 N/A")
-        }
-        return resolved
     }
+
+    /** Paper 静态通路三条 lane 的熔断状态机。状态只进不退（UNKNOWN→OK/BROKEN），运行期环境不变。 */
+    private enum class PaperLane(@Volatile var state: LaneState) {
+        TPS(LaneState.UNKNOWN),
+        AVG_TICK(LaneState.UNKNOWN),
+        TICK_TIMES(LaneState.UNKNOWN),
+    }
+
+    private enum class LaneState { UNKNOWN, OK, BROKEN }
 
     /**
      * 解析并缓存 NMS `recentTps`的反射访问对(CraftServer#getServer 方法 + recentTps 字段)。
@@ -175,15 +161,6 @@ object TickReflection {
         }
         throw NoSuchFieldException("继承链中未找到字段 $name")
     }
-
-    /** `org.bukkit.Server#getTPS`方法名。 */
-    private const val M_GET_TPS = "getTPS"
-
-    /** `org.bukkit.Server#getAverageTickTime`方法名。 */
-    private const val M_GET_AVG_TICK = "getAverageTickTime"
-
-    /** `org.bukkit.Server#getTickTimes`方法名。 */
-    private const val M_GET_TICK_TIMES = "getTickTimes"
 
     /** CraftServer 取 NMS 服务端实例的方法名。 */
     private const val M_GET_SERVER = "getServer"
