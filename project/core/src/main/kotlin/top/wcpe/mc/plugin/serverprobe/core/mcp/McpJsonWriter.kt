@@ -128,19 +128,38 @@ internal object McpJsonWriter {
 
     private fun string(output: StringBuilder, value: String) {
         output.append('"')
-        value.forEach { char ->
-            when (char) {
-                '"' -> output.append("\\\"")
-                '\\' -> output.append("\\\\")
-                '\b' -> output.append("\\b")
-                '\u000C' -> output.append("\\f")
-                '\n' -> output.append("\\n")
-                '\r' -> output.append("\\r")
-                '\t' -> output.append("\\t")
-                else -> if (char < ' ') output.append("\\u%04x".format(char.code)) else output.append(char)
+        // 批量段拷贝：绝大多数字符无需转义，逐字符 append 在高压 MCP 流量下是实测第一热点
+        // （arthas profiler 6.58%）。改为扫描转义点、段间 arraycopy，无转义串全程零逐字符拷贝。
+        var segmentStart = 0
+        var index = 0
+        while (index < value.length) {
+            val char = value[index]
+            if (char < ' ' || char == '"' || char == '\\') {
+                if (index > segmentStart) output.append(value, segmentStart, index)
+                appendEscaped(output, char)
+                segmentStart = index + 1
+            }
+            index++
+        }
+        if (value.length > segmentStart) output.append(value, segmentStart, value.length)
+        output.append('"')
+    }
+
+    /** 单个必转义字符的写出（string 的复杂度拆解，只在转义点调用）。 */
+    private fun appendEscaped(output: StringBuilder, char: Char) {
+        when (char) {
+            '"' -> output.append("\\\"")
+            '\\' -> output.append("\\\\")
+            '\b' -> output.append("\\b")
+            '\u000C' -> output.append("\\f")
+            '\n' -> output.append("\\n")
+            '\r' -> output.append("\\r")
+            '\t' -> output.append("\\t")
+            else -> {
+                val hex = char.code.toString(16).padStart(4, '0')
+                output.append("\\u").append(hex)
             }
         }
-        output.append('"')
     }
 
     private const val NULL = "null"
