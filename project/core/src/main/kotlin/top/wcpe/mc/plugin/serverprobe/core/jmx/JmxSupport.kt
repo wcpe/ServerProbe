@@ -41,28 +41,16 @@ object JmxSupport {
     /**
      * 读取系统整体的 CPU 占用率。
      *
-     * 优先调用 `getSystemCpuLoad`——该方法自 JDK 14+ 虽被标记 `@Deprecated`,但仍存在且可正常返回有效值,
-     * 因此实际首选它即可拿到结果;仅当它确实不可用(异常或负值语义外的失败)时,才回退到 JDK 14+ 新增的
-     * 同义方法 `getCpuLoad`(下方回退分支在主流 JDK 上几乎为死代码,仅作极端环境的防御)。
+     * 直接调用 `getSystemCpuLoad`——该方法自 JDK 5 起存在于全部主流 JDK,JDK 14+ 虽标记
+     * `@Deprecated` 但并未移除且正常返回有效值。JDK 14+ 的同义新方法 `getCpuLoad` 在
+     * Java 8 编译 classpath 上不可见,而旧方法全版本可用,故不做反射回退:
+     * 旧方法返回 -1.0 即按「当前 JDK 不提供该指标」语义上报,不再尝试其他途径。
      *
      * @return 系统 CPU 占用率(0.0–1.0);当前 JDK 不提供时为 -1.0。
      */
     @Suppress("DEPRECATION")
     fun systemCpuLoad(): Double {
         val bean = osBean as? com.sun.management.OperatingSystemMXBean ?: return UNAVAILABLE
-        val legacy = runCatching { bean.systemCpuLoad }.getOrDefault(UNAVAILABLE)
-        if (legacy != UNAVAILABLE) {
-            return legacy
-        }
-        // 旧名确实不可用时才走到这里,回退 JDK 14+ 的新名作极端防御。
-        // `getCpuLoad` 在 Java 8 编译 classpath 上不存在,只能用反射——属编译期不可见的合法例外;
-        // Method 对象进程内不可变,解析一次缓存,且仅在极端路径上才会用到。
-        val method = cpuLoadMethod ?: return UNAVAILABLE
-        return runCatching { (method.invoke(bean) as? Double) ?: UNAVAILABLE }.getOrDefault(UNAVAILABLE)
+        return runCatching { bean.systemCpuLoad }.getOrDefault(UNAVAILABLE)
     }
-
-    /** JDK 14+ 新增的 `getCpuLoad` 方法缓存;老 JDK/缺失时为 null,属预期降级。 */
-    private val cpuLoadMethod: java.lang.reflect.Method? = runCatching {
-        com.sun.management.OperatingSystemMXBean::class.java.getMethod("getCpuLoad")
-    }.getOrNull()
 }
