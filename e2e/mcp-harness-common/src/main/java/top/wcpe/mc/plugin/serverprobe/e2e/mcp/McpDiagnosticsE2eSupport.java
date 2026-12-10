@@ -93,6 +93,12 @@ public final class McpDiagnosticsE2eSupport {
         require(client.call("thread_dump", "{}").contains("result"), "thread_dump 未返回结果");
         require(client.call("thread_deadlocks", "{}").contains("result"), "thread_deadlocks 未返回结果");
         require(client.call("diagnostic_bundle", "{}").contains("serverStatus"), "diagnostic_bundle 未汇总服务器状态");
+        // FR-50 深钻消费路径：线程检索过滤、日志级别过滤、取证分页与状态四通道逐项可调用
+        require(listed.contains("network_forensics_query") && listed.contains("network_forensics_status"), "tools/list 缺少网络取证查询工具");
+        require(client.call("thread_top", "{\"nameContains\":\"nonexistent-thread-xyz\"}").contains("result"), "thread_top 过滤调用未返回结果");
+        require(client.call("log_tail", "{\"lines\":5,\"level\":\"INFO\"}").contains("result"), "log_tail 级别过滤调用未返回结果");
+        require(client.call("network_forensics_query", "{\"sinceMs\":0,\"untilMs\":9999999999999,\"limit\":5}").contains("result"), "network_forensics_query 未返回结果");
+        require(client.call("network_forensics_status", "{}").contains("result"), "network_forensics_status 未返回结果");
         String response = client.call("server_command", "{\"command\":\"" + json(command) + "\"}");
         require(response.contains("success"), "server_command 未返回执行结果");
     }

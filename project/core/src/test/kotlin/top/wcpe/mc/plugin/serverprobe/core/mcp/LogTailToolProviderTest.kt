@@ -215,6 +215,42 @@ class LogTailToolProviderTest {
         )
     }
 
+    /** 级别过滤只保留匹配 /LEVEL] 或 /LEVEL: 格式的行（log_tail）。 */
+    @Test
+    fun `log_tail 级别过滤只保留匹配行`() {
+        write(
+            "[12:00:01] [Server thread/INFO]: 普通信息",
+            "[12:00:02] [Server thread/WARN]: 警告内容",
+            "[12:00:03] [Server thread/ERROR]: 错误内容",
+        )
+        val result = provider().call("log_tail", arguments(mapOf("lines" to 10, "level" to "warn")))
+        val lines = result["lines"] as List<*>
+        assertEquals(1, lines.size)
+        assertTrue((lines[0] as Map<*, *>)["text"].toString().contains("警告内容"))
+    }
+
+    /** 级别过滤在 log_search 游标检索同样生效。 */
+    @Test
+    fun `log_search 级别过滤只保留匹配行`() {
+        write(
+            "[12:00:01] [Server thread/INFO]: 命中目标",
+            "[12:00:02] [Server thread/ERROR]: 命中目标",
+        )
+        val result = provider().call("log_search", arguments(mapOf("keyword" to "命中目标", "level" to "ERROR")))
+        val hits = result["hits"] as List<*>
+        assertEquals(1, hits.size)
+        assertTrue((hits[0] as Map<*, *>)["text"].toString().contains("ERROR"))
+    }
+
+    /** 自定义格式（无 /LEVEL] 结构）的行在级别过滤下不命中。 */
+    @Test
+    fun `级别过滤对非标准格式行不命中`() {
+        write("裸文本行没有任何级别标记")
+        val result = provider().call("log_tail", arguments(mapOf("lines" to 10, "level" to "INFO")))
+        val lines = result["lines"] as List<*>
+        assertEquals(0, lines.size)
+    }
+
     private fun arguments(values: Map<String, Any?>): JsonObject =
         object : JsonObject {
             override fun getRaw(key: String): Any? = values[key]
