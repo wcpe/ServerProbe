@@ -420,6 +420,76 @@ class SqlitePacketForensicsStoreTest {
             }
         }
 
+
+    @Test
+    @DisplayName("channel 过滤精确匹配且参数化查询免疫注入")
+    fun channelFilterAndInjectionResistance(@TempDir directory: Path) {
+        SqlitePacketForensicsStore(
+            directory.resolve("packets.db"),
+            hooks = SqlitePacketForensicsStore.Hooks(nowMs = { 4_000 }),
+        ).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
+            store.enqueue(observation(1_000).copy(channel = "minecraft:brand"))
+            store.enqueue(observation(2_000))
+            assertTrue(store.awaitIdle())
+
+            val filtered = store.query(
+                NetworkPacketQuery.builder().sinceMs(0).untilMs(4_000).limit(50).channel("minecraft:brand").build()
+            )
+            assertEquals(listOf(1_000L), filtered.records.map { it.capturedAtMs })
+
+            // 注入风格过滤值必须被当普通字符串处理：不报错、不泄露任何记录
+            val injection = store.query(
+                NetworkPacketQuery.builder().sinceMs(0).untilMs(4_000).limit(50)
+                    .channel("' OR 1=1 --")
+                    .playerName("'; DROP TABLE packets; --")
+                    .build()
+            )
+            assertEquals(0, injection.records.size)
+            assertFalse(injection.hasNextPage)
+
+            // 注入尝试后表仍完好：原有记录照常可查
+            val after = store.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(4_000).limit(50).build())
+            assertEquals(2, after.records.size)
+        }
+    }
+
+    @Test
+    @DisplayName("游标越界返回空页且不再有下一页")
+    fun cursorBeyondLastReturnsEmptyPage(@TempDir directory: Path) {
+        SqlitePacketForensicsStore(
+            directory.resolve("packets.db"),
+            hooks = SqlitePacketForensicsStore.Hooks(nowMs = { 4_000 }),
+        ).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
+            store.enqueue(observation(1_000))
+            assertTrue(store.awaitIdle())
+
+            val page = store.query(
+                NetworkPacketQuery.builder().sinceMs(0).untilMs(4_000).limit(50)
+                    .cursorCapturedAtMs(500)
+                    .cursorId(Long.MAX_VALUE)
+                    .build()
+            )
+            assertEquals(0, page.records.size)
+            assertFalse(page.hasNextPage)
+        }
+    }
+
+    @Test
+    @DisplayName("空库查询返回空页")
+    fun emptyStoreReturnsEmptyPage(@TempDir directory: Path) {
+        SqlitePacketForensicsStore(
+            directory.resolve("packets.db"),
+            hooks = SqlitePacketForensicsStore.Hooks(nowMs = { 4_000 }),
+        ).use { store ->
+            assertTrue(store.awaitReady(), store.status().unavailableReason)
+            val page = store.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(4_000).limit(50).build())
+            assertEquals(0, page.records.size)
+            assertFalse(page.hasNextPage)
+        }
+    }
+
     private fun observation(capturedAtMs: Long, payloadSize: Int = 3): PacketForensicsObservation {
         val bytes = ByteArray(payloadSize) { 'a'.code.toByte() }
         val captured = PacketCapturePolicy(setOf("LoginPayload"), emptySet(), payloadSize)

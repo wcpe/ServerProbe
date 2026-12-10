@@ -16,6 +16,8 @@ public class NetworkPacketQuery {
     PacketDirection direction;
     /** 包类型精确过滤；null 表示不限。 */
     String packetType;
+    /** Plugin Message 频道精确过滤；null 表示不限（仅插件消息包携带频道）。 */
+    String channel;
     /** 玩家 UUID 精确过滤；null 表示不限。 */
     String playerUuid;
     /** 玩家名称精确过滤；null 表示不限。 */

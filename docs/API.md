@@ -4,6 +4,10 @@
 >
 > 本文档忠于**当前代码现状**:方法签名、参数名、返回类型、权限节点、配置键均以源码与 `config.yml` 为准。PRD/README 中标注"规划中"而代码尚未实现的能力不构成对外契约；Web 面板与代理子服 ping/路由已在 v0.2.0 交付。
 
+## MCP 深钻工具契约
+
+面板类消费方钻取数据（线程/日志/玩家/取证）的稳定契约见 [MCP.md](MCP.md)：参数表、返回字段、分页语义、错误语义已冻结。
+
 ## 1. 通用约定
 
 - **形态**:ServerProbe 是 Bukkit/BungeeCord **插件 + 库 API**,**不是 REST 服务**。只读 API 与存储 SPI 以 **Java** 接口形式发布在 `api` 模块（纯 Java + Lombok、零 Kotlin metadata，任意 Kotlin/Java 版本可编译依赖，ADR-13）,Java 8 可直接调用;数据出口另有 Prometheus 文本端点与游戏内命令。
