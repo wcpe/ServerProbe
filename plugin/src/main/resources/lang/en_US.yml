@@ -65,9 +65,9 @@ command-tps-agg-gc: "§7GC rate(/s) §7young: §f{0}  §7old: §f{1}"
 
 # Folia 已观测 region；全局 TPS/MSPT 保持 N/A，以下均为局部真实 tick 指标
 command-folia-regions-title: "§6===== §eFolia Observed Regions §8(not global metrics) §6====="
-command-folia-region-world-line: "§7World §f{0}§7: observed regions §f{1} §7players §f{2} §7samples §f{3}"
+command-folia-region-world-line: "§7World §f{0}§7: observed regions §f{1} §7players §f{2} §7entities §f{3} §7chunks §f{4} §7samples §f{5}"
 command-folia-region-world-tick: "§8  Summary TPS §f{0}§7/§f{1}§7/§f{2} §8MSPT §f{3}§7/§f{4}§7/§f{5}"
-command-folia-region-line: "§8  - §f{0} §7region ID §f{1} §7sequence §f{2} §7chunk(§f{3}§7, §f{4}§7) players §f{5} §7samples §f{6}"
+command-folia-region-line: "§8  - §f{0} §7region ID §f{1} §7sequence §f{2} §7chunk(§f{3}§7, §f{4}§7) players §f{5} §7entities §f{6} §7chunks §f{7} §7samples §f{8}"
 command-folia-region-tick: "§8    TPS §f{0}§7/§f{1}§7/§f{2} §8MSPT §f{3}§7/§f{4}§7/§f{5}"
 
 # gc detail

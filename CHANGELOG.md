@@ -9,6 +9,12 @@
 
 ---
 
+## [未发布]
+
+### 新增
+
+- Folia 已观测 region 明细补齐实体/区块计数（FR-49）：region 明细与世界汇总新增 `entityCount`/`chunkCount` 字段，API 快照、Prometheus（`serverprobe_folia_observed_region_entities`/`_chunks` 与世界汇总级同名指标）、Web 面板、`/probe tps` 命令与 MCP 世界明细四通道一致透出；字段口径与命名文档化进 docs/API.md。
+
 ## [0.8.0] - 2026-12-09
 
 ### 新增

@@ -14,6 +14,10 @@ public final class ObservedRegionWorldMetrics {
     int activeRegions;
     /** 各已观测 region 最近玩家数之和。 */
     int playerCount;
+    /** 各已观测 region 最近实体数之和。 */
+    int entityCount;
+    /** 各已观测 region 最近已加载区块数之和。 */
+    int chunkCount;
     /** 合并后的真实 tick 样本数。 */
     long sampleCount;
     /** 合并样本的 TPS 平均值。 */
