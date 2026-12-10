@@ -1,6 +1,5 @@
 package top.wcpe.mc.plugin.serverprobe.core.mcp
 
-import java.beans.Introspector
 import java.lang.reflect.Array
 import java.util.IdentityHashMap
 
@@ -20,7 +19,11 @@ internal object McpJsonWriter {
             else -> if (value.javaClass.isArray) {
                 arrayValue(output, arraySequence(value), visited, depth)
             } else {
-                beanValue(output, value, visited, depth)
+                // bean 自省序列化已退役（反射清零）：输出契约要求各工具显式字段映射。
+                // 漏网 bean 在此快速失败并点名类型,逼调用方补显式映射,不再静默按 bean 结构漂移输出。
+                require(false) {
+                    "MCP 输出含未显式映射的类型 ${value.javaClass.name}——请在该工具的输出构造处改为显式字段映射"
+                }
             }
         }
     }
@@ -45,20 +48,6 @@ internal object McpJsonWriter {
             write(output, item, visited, depth + 1)
         }
         output.append(']')
-    }
-
-    private fun beanValue(output: StringBuilder, value: Any, visited: IdentityHashMap<Any, Unit>, depth: Int) {
-        cycleOrDepth(output, value, visited, depth) { nextDepth ->
-            output.append('{')
-            Introspector.getBeanInfo(value.javaClass, Any::class.java).propertyDescriptors
-                .asSequence().filter { it.readMethod != null }.take(MAX_ITEMS).forEachIndexed { index, property ->
-                    if (index > 0) output.append(',')
-                    string(output, property.name)
-                    output.append(':')
-                    write(output, runCatching { property.readMethod.invoke(value) }.getOrNull(), visited, nextDepth)
-                }
-            output.append('}')
-        }
     }
 
     private fun cycleOrDepth(

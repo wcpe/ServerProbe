@@ -657,15 +657,18 @@ private data class NettyPacketMetadata(val packetType: String, val channel: Stri
         private fun unwrapBungeePluginMessage(platformId: String, packet: Any): Any {
             if (platformId != BUNGEE_PLATFORM || simpleNameOf(packet.javaClass) != PACKET_WRAPPER) return packet
             val type = packet.javaClass
-            val nested = runCatching { packetFieldOf(type).get(packet) }.getOrNull() ?: return packet
+            val field = packetFieldOf(type).orElse(null) ?: return packet
+            val nested = runCatching { field.get(packet) }.getOrNull() ?: return packet
             return nested.takeIf { simpleNameOf(it.javaClass) == PLUGIN_MESSAGE } ?: packet
         }
 
-        /** PacketWrapper.packet 字段查找按类缓存：Bungee 每包必经。 */
-        private val PACKET_FIELD_CACHE = java.util.concurrent.ConcurrentHashMap<Class<*>, java.lang.reflect.Field>()
+        /** PacketWrapper.packet 字段查找按类缓存（含缺失负缓存）：Bungee 每包必经，缺失时逐包抛 NoSuchFieldException 是热路径浪费。 */
+        private val PACKET_FIELD_CACHE = java.util.concurrent.ConcurrentHashMap<Class<*>, java.util.Optional<java.lang.reflect.Field>>()
 
-        private fun packetFieldOf(type: Class<*>): java.lang.reflect.Field =
-            PACKET_FIELD_CACHE.computeIfAbsent(type) { it.getField(PACKET_FIELD) }
+        private fun packetFieldOf(type: Class<*>): java.util.Optional<java.lang.reflect.Field> =
+            PACKET_FIELD_CACHE.computeIfAbsent(type) {
+                java.util.Optional.ofNullable(runCatching { it.getField(PACKET_FIELD) }.getOrNull())
+            }
 
         private const val BUNGEE_PLATFORM = "bungee"
         private const val PACKET_WRAPPER = "PacketWrapper"
