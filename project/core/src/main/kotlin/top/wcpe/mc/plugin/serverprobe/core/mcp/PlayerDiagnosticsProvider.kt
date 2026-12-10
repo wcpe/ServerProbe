@@ -38,6 +38,8 @@ data class PlayerLookupResult(
     val world: String? = null,
     val location: Map<String, Double>? = null,
     val gameMode: String? = null,
+    /** 最近一次实测延迟毫秒（1.16.1+ Player#getPing 口径）；平台不支持或未取得时为 null。 */
+    val ping: Int? = null,
     val health: Double? = null,
     val foodLevel: Int? = null,
     val saturation: Double? = null,
@@ -96,6 +98,7 @@ class PlayerDiagnosticsToolProvider : McpToolProvider {
             "world" to result.world,
             "location" to result.location,
             "gameMode" to result.gameMode,
+            "ping" to result.ping,
             "health" to result.health,
             "foodLevel" to result.foodLevel,
             "saturation" to result.saturation,
@@ -122,7 +125,7 @@ class PlayerDiagnosticsToolProvider : McpToolProvider {
                 usageExample = "{\"name\":\"<玩家名>\"}",
                 workflow = "同步调用；离线返回 online=false，平台不支持返回结构化降级",
                 outputFields = mapOf(
-                    "online" to "是否在线", "world" to "所在世界", "location" to "坐标",
+                    "online" to "是否在线", "world" to "所在世界", "location" to "坐标", "ping" to "延迟毫秒",
                     "health" to "血量", "inventory" to "背包摘要（无 NBT）", "recentActivity" to "最近事件时间线",
                 )),
         )

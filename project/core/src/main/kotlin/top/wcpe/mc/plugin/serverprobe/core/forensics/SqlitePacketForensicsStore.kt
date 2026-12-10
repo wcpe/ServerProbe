@@ -640,6 +640,7 @@ class SqlitePacketForensicsStore(
             parameters += query.untilMs!!
             appendOptional(this, "direction", query.direction?.name, parameters)
             appendOptional(this, "packet_type", query.packetType, parameters)
+            appendOptional(this, "channel", query.channel, parameters)
             appendOptional(this, "player_uuid", query.playerUuid, parameters)
             appendOptional(this, "player_name", query.playerName, parameters)
             appendOptional(this, "ip", query.ip, parameters)

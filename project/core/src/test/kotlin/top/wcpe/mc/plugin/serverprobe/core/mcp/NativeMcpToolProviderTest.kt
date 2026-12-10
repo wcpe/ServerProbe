@@ -37,6 +37,49 @@ class NativeMcpToolProviderTest {
         assertFalse((deadlocks["deadlocked"] as List<*>).isNotEmpty())
     }
 
+    /** 线程过滤：名称子串命中标记线程、未命中时列表为空、状态过滤叠加生效。 */
+    @Test
+    fun `线程工具按名称与状态过滤`() {
+        val marker = Thread({ Thread.sleep(5_000) }, "Fr50FilterMarker-Probe")
+        marker.isDaemon = true
+        marker.start()
+        try {
+            fun args(values: Map<String, Any?>): JsonObject = object : JsonObject {
+                override fun getRaw(key: String): Any? = values[key]
+                override fun getString(key: String, default: String): String = values[key]?.toString() ?: default
+                override fun getInt(key: String, default: Int): Int = default
+                override fun getLong(key: String, default: Long): Long = default
+                override fun getDouble(key: String, default: Double): Double = default
+                override fun getBoolean(key: String, default: Boolean): Boolean = default
+                override fun getStringList(key: String): List<String> = emptyList()
+                override fun contains(key: String): Boolean = values.containsKey(key)
+                override fun getObject(key: String): JsonObject? = null
+            }
+
+            val hit = provider.call("thread_dump", args(mapOf("nameContains" to "fr50filtermarker")))
+            val rows = hit["threads"] as List<*>
+            assertTrue(rows.any { (it as Map<*, *>)["name"] == "Fr50FilterMarker-Probe" }, "名称过滤应命中标记线程")
+            assertTrue(rows.all { ((it as Map<*, *>)["name"] as String).lowercase().contains("fr50filtermarker") })
+
+            val miss = provider.call("thread_dump", args(mapOf("nameContains" to "不存在的线程名xyz")))
+            assertTrue((miss["threads"] as List<*>).isEmpty(), "未命中时列表应为空")
+
+            val stateFiltered = provider.call("thread_dump", args(mapOf("state" to "TIMED_WAITING")))
+            assertTrue((stateFiltered["threads"] as List<*>).all {
+                ((it as Map<*, *>)["state"] as String) == "TIMED_WAITING"
+            }, "状态过滤应只保留匹配状态")
+
+            val topFiltered = provider.call("thread_top", args(mapOf("nameContains" to "fr50filtermarker")))
+            if (topFiltered["available"] == true) {
+                assertTrue((topFiltered["threads"] as List<*>).all {
+                    ((it as Map<*, *>)["name"] as String).lowercase().contains("fr50filtermarker")
+                }, "thread_top 过滤应同样生效")
+            }
+        } finally {
+            marker.interrupt()
+        }
+    }
+
     @Test
     fun `平台命令工具传递命令并返回有界输出`() {
         val provider = NativeMcpToolProvider(
