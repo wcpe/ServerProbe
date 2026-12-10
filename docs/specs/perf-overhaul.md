@@ -1,6 +1,6 @@
 # 功能规格：全面性能优化
 
-> 状态：草拟　·　关联 PRD：FR-51　·　分支：feature/fr-51-perf-overhaul
+> 状态：开发中　·　关联 PRD：FR-51　·　分支：feature/fr-51-perf-overhaul
 
 ## 1. 背景与目标
 
