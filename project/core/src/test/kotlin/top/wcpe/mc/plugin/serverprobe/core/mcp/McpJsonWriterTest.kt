@@ -1,21 +1,24 @@
 package top.wcpe.mc.plugin.serverprobe.core.mcp
 
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 
-/** McpJsonWriter 输出契约测试：显式映射类型正常编码，未映射 bean 快速失败。 */
+/** McpJsonWriter 输出契约测试：显式映射类型走快路径，bean 经 Gson 树序列化并复用同一套护栏。 */
 class McpJsonWriterTest {
 
-    /** 任意 bean（模拟漏网的未映射模型对象）。 */
-    class UnmappedBean {
+    /** 带真实字段的 bean（模拟指标模型对象：Java 记录形态，Gson 按字段序列化）。 */
+    class FieldBean {
         @Suppress("unused")
-        fun getName(): String = BEAN_NAME
+        val name: String = BEAN_NAME
+
+        @Suppress("unused")
+        val count: Int = BEAN_COUNT
 
         private companion object {
             const val BEAN_NAME = "x"
+            const val BEAN_COUNT = 7
         }
     }
 
@@ -27,12 +30,10 @@ class McpJsonWriterTest {
     }
 
     @Test
-    @DisplayName("未显式映射的 bean 触发快速失败并点名类型")
-    fun unmappedBeanFailsFast() {
-        val error = assertThrows(IllegalArgumentException::class.java) {
-            McpJsonWriter.encode(linkedMapOf("nested" to UnmappedBean()))
-        }
-        assertTrue(error.message?.contains("UnmappedBean") == true, "失败信息必须点名漏映射类型：${error.message}")
-        assertTrue(error.message?.contains("显式字段映射") == true, "失败信息必须指引修复方向：${error.message}")
+    @DisplayName("bean 经 Gson 树序列化输出字段且数字保持整数格式")
+    fun beanSerializesViaGsonTree() {
+        val encoded = McpJsonWriter.encode(linkedMapOf("nested" to FieldBean()))
+        assertTrue(encoded.contains("\"name\":\"x\""), "bean 字段必须出现在输出：$encoded")
+        assertTrue(encoded.contains("\"count\":7"), "数字必须保持整数格式（Gson 树不复用 Double）：$encoded")
     }
 }
