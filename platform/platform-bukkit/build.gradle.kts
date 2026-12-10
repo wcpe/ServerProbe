@@ -26,6 +26,7 @@ dependencies {
     // Paper tick 静态通路（编译桩模块）：compileOnly 引用其静态入口，
     // 字节码由 bundle 打入最终 jar，运行期必然在场。
     compileOnly(project(":platform:platform-bukkit-paper"))
+    compileOnly(project(":platform:platform-bukkit-nms"))
     compileOnly("ink.ptms.core:v12004:12004:mapped")
     compileOnly("ink.ptms.core:v12004:12004:universal")
     // SnakeYAML：serverops 配置编辑的标准 YAML 库；运行期由服务端自带提供，编译期显式可见。
