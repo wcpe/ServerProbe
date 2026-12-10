@@ -1,6 +1,6 @@
 # 功能规格：Folia 区域数据面完善与面板导出
 
-> 状态：草拟　·　关联 PRD：FR-49（增强已交付 FR-12）　·　分支：feature/fr-49-folia-region-export
+> 状态：开发中　·　关联 PRD：FR-49（增强已交付 FR-12）　·　分支：feature/fr-49-folia-region-export
 
 ## 1. 背景与目标
 

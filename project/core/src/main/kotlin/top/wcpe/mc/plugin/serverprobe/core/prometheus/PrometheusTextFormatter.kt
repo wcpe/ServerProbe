@@ -220,6 +220,8 @@ object PrometheusTextFormatter {
                 "chunk_z" to region.centerChunkZ.toString()
             )
             writer.gauge("folia_observed_region_players", region.playerCount.toDouble(), labels)
+            writer.gauge("folia_observed_region_entities", region.entityCount.toDouble(), labels)
+            writer.gauge("folia_observed_region_chunks", region.chunkCount.toDouble(), labels)
             writer.gauge("folia_observed_region_samples", region.sampleCount.toDouble(), labels)
             appendObservedTick(writer, "folia_observed_region", labels,
                 region.tpsAvg, region.tpsP95, region.tpsP99, region.msptAvg, region.msptP95, region.msptP99)
@@ -228,6 +230,8 @@ object PrometheusTextFormatter {
             val labels = listOf("world" to world.worldName)
             writer.gauge("folia_observed_world_regions", world.activeRegions.toDouble(), labels)
             writer.gauge("folia_observed_world_players", world.playerCount.toDouble(), labels)
+            writer.gauge("folia_observed_world_entities", world.entityCount.toDouble(), labels)
+            writer.gauge("folia_observed_world_chunks", world.chunkCount.toDouble(), labels)
             writer.gauge("folia_observed_world_samples", world.sampleCount.toDouble(), labels)
             appendObservedTick(writer, "folia_observed_world", labels,
                 world.tpsAvg, world.tpsP95, world.tpsP99, world.msptAvg, world.msptP95, world.msptP99)

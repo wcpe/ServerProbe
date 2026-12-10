@@ -143,8 +143,27 @@ class FoliaRegionTickBufferTest {
         centerChunkX = 100,
         centerChunkZ = 200,
         playerCount = playerCount,
+        entityCount = 42,
+        chunkCount = 64,
         tick1m = tick1m,
     )
+
+    @Test
+    fun `实体与区块计数随明细与世界汇总透出`() {
+        val buffer = FoliaRegionTickBuffer(expireAfterMs = 60_000)
+        buffer.offer(input(internalId = 1L, playerCount = 2).copy(entityCount = 100, chunkCount = 50), 1_000L)
+        buffer.offer(input(internalId = 2L, playerCount = 1).copy(entityCount = 40, chunkCount = 30), 1_000L)
+        // 第二次刷新验证计数可更新
+        buffer.offer(input(internalId = 1L, playerCount = 2).copy(entityCount = 120, chunkCount = 55), 2_000L)
+
+        val snapshot = buffer.snapshot(2_000L)
+        val first = snapshot.regions.single { it.foliaRegionId == 1L }
+        assertEquals(120, first.entityCount)
+        assertEquals(55, first.chunkCount)
+        val world = snapshot.worlds.single()
+        assertEquals(160, world.entityCount)
+        assertEquals(85, world.chunkCount)
+    }
 
     private fun tickValues(): TickValues = TickValues(
         collectedTicks = 1200,

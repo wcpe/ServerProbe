@@ -23,6 +23,10 @@ public final class ObservedRegionMetrics {
     int centerChunkZ;
     /** 最近一次真实 tick 时所在 region 的在线玩家数。 */
     int playerCount;
+    /** 最近采样周期该 region 的实体总数（Folia RegionStats 口径，每 tick 由 region 线程刷新）。 */
+    int entityCount;
+    /** 最近采样周期该 region 的已加载区块总数（Folia RegionStats 口径）。 */
+    int chunkCount;
     /** 窗口内已完成真实 tick 的样本数。 */
     long sampleCount;
     /** 窗口内 TPS 平均值；首个 tick 尚无间隔时可为 null。 */

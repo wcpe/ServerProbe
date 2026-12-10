@@ -638,6 +638,8 @@ object ProbeCommand {
             world.worldName,
             world.activeRegions,
             world.playerCount,
+            world.entityCount,
+            world.chunkCount,
             world.sampleCount
         )
         sendObservedTicks(
@@ -657,6 +659,8 @@ object ProbeCommand {
             region.centerChunkX,
             region.centerChunkZ,
             region.playerCount,
+            region.entityCount,
+            region.chunkCount,
             region.sampleCount
         )
         sendObservedTicks(

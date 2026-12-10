@@ -44,6 +44,10 @@ class WebPanelHtmlTest {
         assertTrue(html.contains("42"))
         assertTrue(html.contains("18.5 / 19.0 / 19.5"))
         assertTrue(html.contains("34.0ms / 40.0ms / 45.0ms"))
+        assertTrue(html.contains("<th>实体</th>"))
+        assertTrue(html.contains("<th>区块</th>"))
+        assertTrue(html.contains("66"))
+        assertTrue(html.contains("41"))
     }
 
     @Test
@@ -122,6 +126,8 @@ class WebPanelHtmlTest {
                 .centerChunkX(8)
                 .centerChunkZ(-4)
                 .playerCount(2)
+                .entityCount(66)
+                .chunkCount(41)
                 .sampleCount(12)
                 .tpsAvg(18.5).tpsP95(19.0).tpsP99(19.5)
                 .msptAvg(34.0).msptP95(40.0).msptP99(45.0)
@@ -131,6 +137,8 @@ class WebPanelHtmlTest {
                 .worldName("<危险世界>")
                 .activeRegions(1)
                 .playerCount(2)
+                .entityCount(66)
+                .chunkCount(41)
                 .sampleCount(12)
                 .tpsAvg(18.5).tpsP95(19.0).tpsP99(19.5)
                 .msptAvg(34.0).msptP95(40.0).msptP99(45.0)
