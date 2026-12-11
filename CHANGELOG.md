@@ -13,6 +13,7 @@
 
 ### 新增
 
+- FR-51 全面性能优化（画像驱动）：代理身份解析反射查找按类缓存消除每包全方法表拷贝；十六进制编码线程缓冲复用消除每包中间数组分配；四维画像基线与对比方法论入库（e2e-bot/src/floodLoad.js 可复跑）。
 - **serverops 业务域运维动作集**：Bukkit 端经业务桥暴露服务器、玩家、世界、插件与固定清单配置文件的读写动作；写动作默认关闭，必须由实例本机 `config.yml` 显式设置 `serverops.write-enabled=true`，控制台执行还需额外设置 `serverops.command-execute-enabled=true`，两类键结构性禁止远程配置下发。配置写回保留注释、权限与备份，坏 YAML 拒绝落盘；主线程动作超时后未开始的会取消，已开始的以 `OPERATION_IN_PROGRESS` 和 `operation.status` 暴露最终状态。
 - **托管模式（外部控制面托管，需求 FR-42~FR-47）**：身份文件 `agent-identity.json` 即托管开关（原子写、截断不崩、存量 `bridge` 段自动迁移并备份）；探针配置全部键改为经配置源解析（托管缓存 > `config.yml` > 默认值），配置键按安全/危险/禁止远程三档分级；下行 `config_push` 做版本与档位校验后后台原子应用，三项自检失败自动回退上一版并回执原因；周期上行 `config_state` 区分网络不可达（`degraded`）与凭据被拒（`unauthorized`，不降级到文件配置）；指标改为经反向 WS 推送 `metric_snapshot`（另支持 `metrics_now` 按需推送）。
 - **托管模式零监听端口**：托管下 `metrics` / `web` / `mcp` 三个本地监听面按**运行模式**强制关断（不看配置值），独立模式行为与改造前一致。

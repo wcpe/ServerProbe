@@ -34,7 +34,10 @@ class SqlitePacketForensicsStore(
 
     /** 可替换的驱动/告警/启动整理钩子与启动模式；除默认关闭的只读启动外，生产使用默认整理路径。 */
     data class Hooks(
-        val driverLoader: () -> Unit = { Class.forName(SQLITE_DRIVER) },
+        // 驱动装载走静态实例化而非 Class.forName：sqlite-jdbc 是 compileOnly 编译期可见，
+        // 直接 new 即触发类初始化与 DriverManager 自注册，插件类加载器环境下语义相同。
+        // 运行时驱动缺失（发行未打包）时此 lambda 内抛 NoClassDefFoundError，失败路径不变。
+        val driverLoader: () -> Unit = { org.sqlite.JDBC() },
         val onWarning: (String) -> Unit = ProbeLogger::warn,
         val nowMs: () -> Long = System::currentTimeMillis,
         val startupCompactor: ((Connection) -> Unit)? = null,
@@ -786,7 +789,6 @@ class SqlitePacketForensicsStore(
     }
 
     private companion object {
-        private const val SQLITE_DRIVER = "org.sqlite.JDBC"
         private const val WRITER_THREAD_NAME = "ServerProbe-Forensics-SQLite"
         private const val DEFAULT_QUEUE_CAPACITY = 8_192
         private const val DEFAULT_BATCH_SIZE = 200
