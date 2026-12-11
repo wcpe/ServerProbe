@@ -54,14 +54,16 @@ object SlimAgentExtractor {
                 val entries = source.entries()
                 while (entries.hasMoreElements()) {
                     val entry = entries.nextElement()
-                    if (entry.isDirectory) continue
                     // helper 注入主类（纯 Java 零依赖）：SubprocessAttacher 以 agent jar 自身为 helper
                     // classpath 启动，缺它则跨进程注入入口不可用；它不含任何 api 引用，入列无泄漏风险。
-                    if (!entry.name.startsWith(AGENT_PREFIX) && entry.name != HELPER_CLASS_ENTRY) continue
-                    target.putNextEntry(JarEntry(entry.name))
-                    source.getInputStream(entry).use { input -> input.copyTo(target) }
-                    target.closeEntry()
-                    copied++
+                    val wanted = !entry.isDirectory &&
+                        (entry.name.startsWith(AGENT_PREFIX) || entry.name == HELPER_CLASS_ENTRY)
+                    if (wanted) {
+                        target.putNextEntry(JarEntry(entry.name))
+                        source.getInputStream(entry).use { input -> input.copyTo(target) }
+                        target.closeEntry()
+                        copied++
+                    }
                 }
             }
         }
