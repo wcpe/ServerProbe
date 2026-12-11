@@ -28,16 +28,10 @@ class SlimAgentExtractorTest {
         }
     }
 
-    private fun listEntries(path: Path): Map<String, ByteArray> {
-        val result = linkedMapOf<String, ByteArray>()
-        JarFile(path.toFile()).use { jar ->
-            val entries = jar.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                if (!entry.isDirectory && entry.name != "META-INF/MANIFEST.MF") result[entry.name] = jar.getInputStream(entry).use { it.readBytes() }
-            }
-        }
-        return result
+    private fun listEntries(path: Path): Map<String, ByteArray> = JarFile(path.toFile()).use { jar ->
+        jar.entries().asSequence()
+            .filter { entry -> !entry.isDirectory && entry.name != "META-INF/MANIFEST.MF" }
+            .associate { entry -> entry.name to jar.getInputStream(entry).use { input -> input.readBytes() } }
     }
 
     @Test
