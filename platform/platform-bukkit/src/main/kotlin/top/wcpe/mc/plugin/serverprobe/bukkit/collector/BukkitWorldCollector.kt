@@ -126,13 +126,18 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
                 // 采样任务本身跑在 global region 线程,直接读会抛 IllegalStateException。
                 // 阻塞回退仅在 RegionStats 缺数据时启用——RegionStats 可用时每周期每世界
                 // 仍阻塞 region 线程最长 4s 是实锤浪费（高负载服务器上几乎必然超时刷警告）。
-                val chunkCount = if (regionStats?.chunkCount != null) {
+                // 无玩家世界的 region 不 tick——阻塞回退在那里等的是永不执行的任务，
+                // 4s 超时是数学必然（nether/end 是典型）。超时后退避 10 个周期再试：
+                // 持续超时的世界每周期刷警告+空等纯属放大器，偶尔恢复的世界仍能重新拿到读数。
+                val backoffUntil = chunkFallbackBackoff[world.name] ?: 0L
+                val chunkCount = if (regionStats?.chunkCount != null || System.currentTimeMillis() < backoffUntil) {
                     null
                 } else {
                     runCatching {
                         PlatformThreadBridge.callRegion(world, "世界采样-区块数") { world.loadedChunks.size }
                     }.onFailure { error ->
-                        ProbeLogger.warn("世界 ${world.name} 区块数读取失败（已跳过）：${error.javaClass.simpleName}: ${error.message}")
+                        chunkFallbackBackoff[world.name] = System.currentTimeMillis() + CHUNK_FALLBACK_BACKOFF_MS
+                        ProbeLogger.warn("世界 ${world.name} 区块数读取失败（已跳过，退避 ${CHUNK_FALLBACK_BACKOFF_MS / 1000}s）：${error.javaClass.simpleName}: ${error.message}")
                     }.getOrNull()
                 }
                 WorldMetrics.builder()
@@ -157,9 +162,15 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
         }
     }
 
+    /** 区块数阻塞回退的逐世界退避表（世界名 → 退避截止毫秒）；仅采样线程读写。 */
+    private val chunkFallbackBackoff = HashMap<String, Long>()
+
     private companion object {
 
         /** 不可用占位:Folia 受限时实体/方块实体数以 -1 表示 N/A。 */
         private const val N_A = -1
+
+        /** 阻塞回退超时后的退避时长（毫秒）：采样周期 30s，10 个周期即 5 分钟。 */
+        private const val CHUNK_FALLBACK_BACKOFF_MS = 300_000L
     }
 }
