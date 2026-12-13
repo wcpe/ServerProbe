@@ -80,7 +80,7 @@ dependencies {
     taboo("com.google.code.gson:gson:2.10.1")
     // SnakeYAML 随发行 Jar 内置并重定位：Spigot 1.8 服务端自带 1.x 没有 LoaderOptions，
     // serverops 的 YAML 编辑用 2.x API；内嵌后全版本行为一致，禁止运行期联网下载。
-    taboo("org.yaml:snakeyaml:2.2")
+    taboo("org.yaml:snakeyaml:2.7")
     // 启动期 agent 的字节码插桩依赖 ASM。用 taboo(...) 而非 compileOnly:
     // taboo 既加入编译类路径(agent 纯 Java 需编译期可见 ASM),又把 ASM 的 class 实打实合并进二合一 jar,
     // 随后由上方 relocate 规则改写到 agent 影子包,确保 system ClassLoader 能加载到 relocate 后的 ASM。
