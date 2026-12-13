@@ -121,14 +121,20 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
         val withTypes = ProbeConfig.worldEntityTypes()
         cache = Bukkit.getWorlds().map { world ->
             if (folia) {
+                val regionStats = worldRegionStatsProvider?.invoke(world.name)
                 // Folia:loadedChunks 是 region 私有状态,必须在该世界自己的 region 线程上读。
                 // 采样任务本身跑在 global region 线程,直接读会抛 IllegalStateException。
-                val chunkCount = runCatching {
-                    PlatformThreadBridge.callRegion(world, "世界采样-区块数") { world.loadedChunks.size }
-                }.onFailure { error ->
-                    ProbeLogger.warn("世界 ${world.name} 区块数读取失败（已跳过）：${error.javaClass.simpleName}: ${error.message}")
-                }.getOrNull()
-                val regionStats = worldRegionStatsProvider?.invoke(world.name)
+                // 阻塞回退仅在 RegionStats 缺数据时启用——RegionStats 可用时每周期每世界
+                // 仍阻塞 region 线程最长 4s 是实锤浪费（高负载服务器上几乎必然超时刷警告）。
+                val chunkCount = if (regionStats?.chunkCount != null) {
+                    null
+                } else {
+                    runCatching {
+                        PlatformThreadBridge.callRegion(world, "世界采样-区块数") { world.loadedChunks.size }
+                    }.onFailure { error ->
+                        ProbeLogger.warn("世界 ${world.name} 区块数读取失败（已跳过）：${error.javaClass.simpleName}: ${error.message}")
+                    }.getOrNull()
+                }
                 WorldMetrics.builder()
                     .name(world.name)
                     // 区块数优先采用 RegionStats 汇总(逐 region 权威计数);无数据时回退已加载区块列表长度
