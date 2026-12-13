@@ -141,6 +141,8 @@ class FoliaObservedRegionService {
                         centerChunkX = region.centerChunkX,
                         centerChunkZ = region.centerChunkZ,
                         playerCount = region.playerCount,
+                        entityCount = region.entityCount,
+                        chunkCount = region.chunkCount,
                         tick1m = report?.let {
                             FoliaRegionTickBuffer.TickValues(
                                 collectedTicks = it.collectedTicks,

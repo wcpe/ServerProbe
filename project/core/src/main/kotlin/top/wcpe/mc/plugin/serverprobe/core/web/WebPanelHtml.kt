@@ -80,10 +80,14 @@ object WebPanelHtml {
     /** 追加世界级样本加权汇总。 */
     private fun StringBuilder.appendObservedWorlds(worlds: List<ObservedRegionWorldMetrics>) {
         append("<h3>已观测 region 世界汇总</h3>")
-        append("<table><tr><th>世界</th><th>region</th><th>玩家</th><th>样本</th><th>TPS(avg/p95/p99)</th><th>MSPT(avg/p95/p99)</th></tr>")
+        append(
+            "<table><tr><th>世界</th><th>region</th><th>玩家</th><th>实体</th><th>区块</th><th>样本</th>" +
+                "<th>TPS(avg/p95/p99)</th><th>MSPT(avg/p95/p99)</th></tr>",
+        )
         worlds.forEach { world ->
             append("<tr><td>").append(esc(world.worldName)).append("</td><td>")
                 .append(world.activeRegions).append("</td><td>").append(world.playerCount).append("</td><td>")
+                .append(world.entityCount).append("</td><td>").append(world.chunkCount).append("</td><td>")
                 .append(world.sampleCount).append("</td><td>").append(tickStats(world.tpsAvg, world.tpsP95, world.tpsP99))
                 .append("</td><td>").append(tickStats(world.msptAvg, world.msptP95, world.msptP99, "ms")).append("</td></tr>")
         }
@@ -94,14 +98,15 @@ object WebPanelHtml {
     private fun StringBuilder.appendObservedRegionDetails(regions: List<ObservedRegionMetrics>) {
         append("<h3>已观测 region 明细</h3>")
         append(
-            "<table><tr><th>世界</th><th>真实 region id</th><th>序号</th><th>中心区块</th><th>玩家</th><th>样本</th>" +
+            "<table><tr><th>世界</th><th>真实 region id</th><th>序号</th><th>中心区块</th><th>玩家</th><th>实体</th><th>区块</th><th>样本</th>" +
                 "<th>TPS(avg/p95/p99)</th><th>MSPT(avg/p95/p99)</th><th>最后观测</th></tr>",
         )
         regions.forEach { region ->
             append("<tr><td>").append(esc(region.worldName)).append("</td><td>").append(region.foliaRegionId)
                 .append("</td><td>").append(region.regionSequence)
                 .append("</td><td>").append(region.centerChunkX).append(", ").append(region.centerChunkZ)
-                .append("</td><td>").append(region.playerCount).append("</td><td>").append(region.sampleCount)
+                .append("</td><td>").append(region.playerCount).append("</td><td>").append(region.entityCount)
+                .append("</td><td>").append(region.chunkCount).append("</td><td>").append(region.sampleCount)
                 .append("</td><td>").append(tickStats(region.tpsAvg, region.tpsP95, region.tpsP99))
                 .append("</td><td>").append(tickStats(region.msptAvg, region.msptP95, region.msptP99, "ms"))
                 .append("</td><td>").append(esc(fmtTime(region.lastSeenMs))).append("</td></tr>")

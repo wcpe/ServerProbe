@@ -77,6 +77,12 @@ val snapshot = api.latestSnapshot() ?: return // 尚无任何采样
 
 **`WorldMetrics`**:`name`、`loadedChunks`、`entityCount`、`tileEntityCount`(后两者在 **Folia 受限时为 -1**,表示 N/A)、`entitiesByType: Map<String, Int>?`(未开启分类统计或 Folia 受限时为 null)。
 
+**`ObservedRegionMetrics`**(Folia 已观测 region 明细,FR-12/FR-49,字段命名冻结):`worldName`、`foliaRegionId`(仅当前进程内有效)、`regionSequence`(进程内单调递增,合并/拆分产生新序列)、`observed`(恒 true)、`centerChunkX`/`centerChunkZ`、`playerCount`、`entityCount`(最近采样周期实体总数,Folia RegionStats 口径,瞬时值非聚合)、`chunkCount`(最近采样周期已加载区块总数,同口径)、`sampleCount`、`tpsAvg`/`tpsP95`/`tpsP99`(最差 5%/1% 段均值口径,`Double?`)、`msptAvg`/`msptP95`/`msptP99`(毫秒,同口径)、`lastSeenMs`(epoch 毫秒)。过期语义:`folia.observed-region-expire-seconds`(默认 60 秒)无新样本后淘汰。审计驳回项:region 线程归属标识——region id 即稳定钻取键,线程映射随合并/拆分瞬时失效,无语义价值,不导出。
+
+**`ObservedRegionWorldMetrics`**(按世界汇总):`worldName`、`activeRegions`、`playerCount`/`entityCount`/`chunkCount`(各 region 最近值之和)、`sampleCount`、TPS/MSPT 六分位(样本加权合并)。
+
+**Prometheus 对应指标**(前缀 `serverprobe_`):region 级 `folia_observed_region_players`/`folia_observed_region_entities`/`folia_observed_region_chunks`/`folia_observed_region_samples`/`folia_observed_region_tps`/`folia_observed_region_mspt_seconds`(labels: `world`/`folia_region_id`/`region`/`observed`/`chunk_x`/`chunk_z`,分位值带 `quantile`);世界汇总级 `folia_observed_world_regions`/`folia_observed_world_players`/`folia_observed_world_entities`/`folia_observed_world_chunks`/`folia_observed_world_samples`/`folia_observed_world_tps`/`folia_observed_world_mspt_seconds`(label: `world`)。Folia 全局 `tps`/`mspt_seconds` 恒不导出。
+
 **`ProxyMetrics`**(仅代理端):`totalOnline: Int`、`backends: List<BackendServer>`(`BackendServer` = `name` + `online`)。
 
 > `web` 配置键(`web.enabled`/`host`/`port`/`token`/`allowed-ips`,默认关闭仅本机)与 `metrics.*` 同属端点类配置,详见 `config.yml` 注释与 [OPERATIONS](OPERATIONS.md);本文不重复。

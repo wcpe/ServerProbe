@@ -47,6 +47,8 @@ class FoliaRegionTickBuffer(
      * @property worldName bukkit 世界名。
      * @property centerChunkX/Z region 中心区块坐标（region 被 kill 时为 null）。
      * @property playerCount 最近 tick 的在线玩家数。
+     * @property entityCount 最近 tick 的实体总数（RegionStats 口径）。
+     * @property chunkCount 最近 tick 的已加载区块总数（RegionStats 口径）。
      * @property tick1m 1 分钟 tick 报告；region 尚无数据时为 null。
      */
     data class RegionTickInput(
@@ -55,6 +57,8 @@ class FoliaRegionTickBuffer(
         val centerChunkX: Int?,
         val centerChunkZ: Int?,
         val playerCount: Int,
+        val entityCount: Int,
+        val chunkCount: Int,
         val tick1m: TickValues?,
     )
 
@@ -131,6 +135,8 @@ class FoliaRegionTickBuffer(
             .worldName(entry.key)
             .activeRegions(samples.size)
             .playerCount(samples.sumOf { it.playerCount })
+            .entityCount(samples.sumOf { it.entityCount })
+            .chunkCount(samples.sumOf { it.chunkCount })
             .sampleCount(samples.sumOf { (it.tick?.collectedTicks ?: 0).toLong() })
             .tpsAvg(Percentiles.average(tpsValues))
             .tpsP95(Percentiles.percentile(tpsValues, P95))
@@ -157,6 +163,14 @@ class FoliaRegionTickBuffer(
             private set
 
         @Volatile
+        var entityCount = input.entityCount
+            private set
+
+        @Volatile
+        var chunkCount = input.chunkCount
+            private set
+
+        @Volatile
         var tick = input.tick1m
             private set
 
@@ -170,6 +184,8 @@ class FoliaRegionTickBuffer(
 
         fun refresh(input: RegionTickInput, nowMs: Long) {
             playerCount = input.playerCount
+            entityCount = input.entityCount
+            chunkCount = input.chunkCount
             tick = input.tick1m ?: tick
             lastSeenMs = nowMs
         }
@@ -184,6 +200,8 @@ class FoliaRegionTickBuffer(
                 .centerChunkX(centerChunkX)
                 .centerChunkZ(centerChunkZ)
                 .playerCount(playerCount)
+                .entityCount(entityCount)
+                .chunkCount(chunkCount)
                 .sampleCount((current?.collectedTicks ?: 0).toLong())
                 .tpsAvg(current?.tpsAvg)
                 .tpsP95(current?.tpsWorst5)

@@ -136,6 +136,8 @@ class PrometheusTextFormatterTest {
                         .centerChunkX(8)
                         .centerChunkZ(-4)
                         .playerCount(2)
+                        .entityCount(87)
+                        .chunkCount(53)
                         .sampleCount(4)
                         .tpsAvg(19.5)
                         .tpsP95(20.0)
@@ -151,6 +153,8 @@ class PrometheusTextFormatterTest {
                         .worldName("world")
                         .activeRegions(1)
                         .playerCount(2)
+                        .entityCount(87)
+                        .chunkCount(53)
                         .sampleCount(4)
                         .tpsAvg(19.5)
                         .tpsP95(20.0)
@@ -174,6 +178,24 @@ class PrometheusTextFormatterTest {
             text,
             """serverprobe_folia_observed_region_mspt_seconds{serverId="srv-2",platform="BUKKIT",world="world",folia_region_id="42",region="7",observed="true",chunk_x="8",chunk_z="-4",quantile="p99"}""" +
                 " 0.035"
+        )
+        assertContainsLine(
+            text,
+            """serverprobe_folia_observed_region_entities{serverId="srv-2",platform="BUKKIT",world="world",""" +
+                """folia_region_id="42",region="7",observed="true",chunk_x="8",chunk_z="-4"} 87"""
+        )
+        assertContainsLine(
+            text,
+            """serverprobe_folia_observed_region_chunks{serverId="srv-2",platform="BUKKIT",world="world",""" +
+                """folia_region_id="42",region="7",observed="true",chunk_x="8",chunk_z="-4"} 53"""
+        )
+        assertContainsLine(
+            text,
+            """serverprobe_folia_observed_world_entities{serverId="srv-2",platform="BUKKIT",world="world"} 87"""
+        )
+        assertContainsLine(
+            text,
+            """serverprobe_folia_observed_world_chunks{serverId="srv-2",platform="BUKKIT",world="world"} 53"""
         )
         assertContainsLine(
             text,

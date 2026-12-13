@@ -65,9 +65,9 @@ command-tps-agg-gc: "§7GC 速率(次/秒) §7年轻代: §f{0}  §7老年代: �
 
 # Folia 已观测 region；全局 TPS/MSPT 保持 N/A，以下均为局部真实 tick 指标
 command-folia-regions-title: "§6===== §eFolia 已观测 region §8(非全局指标) §6====="
-command-folia-region-world-line: "§7世界 §f{0}§7: 已观测 region §f{1} §7玩家 §f{2} §7样本 §f{3}"
+command-folia-region-world-line: "§7世界 §f{0}§7: 已观测 region §f{1} §7玩家 §f{2} §7实体 §f{3} §7区块 §f{4} §7样本 §f{5}"
 command-folia-region-world-tick: "§8  汇总 TPS §f{0}§7/§f{1}§7/§f{2} §8MSPT §f{3}§7/§f{4}§7/§f{5}"
-command-folia-region-line: "§8  - §f{0} §7region ID §f{1} §7序列 §f{2} §7区块(§f{3}§7, §f{4}§7) 玩家 §f{5} §7样本 §f{6}"
+command-folia-region-line: "§8  - §f{0} §7region ID §f{1} §7序列 §f{2} §7区块(§f{3}§7, §f{4}§7) 玩家 §f{5} §7实体 §f{6} §7区块 §f{7} §7样本 §f{8}"
 command-folia-region-tick: "§8    TPS §f{0}§7/§f{1}§7/§f{2} §8MSPT §f{3}§7/§f{4}§7/§f{5}"
 
 # gc 详情

@@ -114,6 +114,7 @@ object ReadApiConsumer {
         val worlds = server.observedRegionWorlds.orEmpty()
         val stableRegions = regions.filter {
             it.isObserved && it.playerCount > 0 && it.sampleCount >= 2L && it.msptAvg != null && it.tpsAvg != null
+                && it.chunkCount > 0 && it.entityCount > 0
         }
         if (stableRegions.distinctBy { "${it.worldName}:${it.centerChunkX}:${it.centerChunkZ}" }.size < 2) return null
         val stableWorlds = worlds.filter { it.activeRegions >= 1 && it.sampleCount >= MIN_REGION_SAMPLES && it.msptAvg != null && it.tpsAvg != null }
@@ -122,6 +123,10 @@ object ReadApiConsumer {
             "regions" to stableRegions.size.toString(),
             "worlds" to stableWorlds.size.toString(),
             "samples" to stableWorlds.sumOf { it.sampleCount }.toString(),
+            "regionEntities" to stableRegions.first().entityCount.toString(),
+            "regionChunks" to stableRegions.first().chunkCount.toString(),
+            "worldEntities" to stableWorlds.first().entityCount.toString(),
+            "worldChunks" to stableWorlds.first().chunkCount.toString(),
         )
     }
 
