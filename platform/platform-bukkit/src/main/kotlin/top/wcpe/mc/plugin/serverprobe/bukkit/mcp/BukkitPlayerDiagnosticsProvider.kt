@@ -112,6 +112,7 @@ class BukkitPlayerDiagnosticsProvider : PlayerDiagnosticsProvider, Listener {
                 "yaw" to location.yaw.toDouble(), "pitch" to location.pitch.toDouble(),
             ),
             gameMode = player.gameMode.name,
+            ping = runCatching { player.ping }.getOrNull()?.takeIf { it >= 0 },
             health = player.health.toDouble(),
             foodLevel = player.foodLevel,
             saturation = player.saturation.toDouble(),

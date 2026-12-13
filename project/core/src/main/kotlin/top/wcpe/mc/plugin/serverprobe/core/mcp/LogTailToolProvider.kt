@@ -55,8 +55,9 @@ class LogTailToolProvider(
     private fun logTail(arguments: JsonObject?): Map<String, Any?> {
         val lines = arguments?.getRaw("lines")?.toString()?.toIntOrNull()?.coerceIn(1, MAX_TAIL_LINES) ?: DEFAULT_TAIL_LINES
         val keyword = arguments?.getString("keyword")?.takeIf(String::isNotBlank)
+        val level = arguments?.getString("level")?.takeIf(String::isNotBlank)
         return readFile { scanner ->
-            val result = scanner.tail(lines, keyword)
+            val result = scanner.tail(lines, keyword, level)
             linkedMapOf(
                 "file" to scanner.path.toString(),
                 "lines" to result.lines.map { linkedMapOf("lineNumber" to it.lineNumber, "text" to it.text) },
@@ -73,8 +74,9 @@ class LogTailToolProvider(
         require(!keyword.isNullOrEmpty()) { "log_search 缺少非空 keyword 参数" }
         val sinceOffset = arguments?.getRaw("sinceOffset")?.toString()?.toLongOrNull()?.coerceAtLeast(0) ?: 0L
         val maxLines = arguments?.getRaw("maxLines")?.toString()?.toIntOrNull()?.coerceIn(1, MAX_SEARCH_LINES) ?: DEFAULT_SEARCH_LINES
+        val level = arguments?.getString("level")?.trim()?.takeIf(String::isNotBlank)
         return readFile { scanner ->
-            val result = scanner.search(keyword, sinceOffset, maxLines)
+            val result = scanner.search(keyword, sinceOffset, maxLines, level)
             linkedMapOf(
                 "file" to scanner.path.toString(),
                 "hits" to result.hits.map { linkedMapOf("offset" to it.offset, "text" to it.text) },
@@ -127,6 +129,7 @@ class LogTailToolProvider(
             McpTool(LOG_TAIL, "读取服务端最新日志的末尾若干行，可按关键字过滤命中行", mapOf(
                 "lines" to mapOf("type" to "integer", "description" to "读取行数，默认 200，上限 256（单次响应条目上限）"),
                 "keyword" to mapOf("type" to "string", "description" to "可选关键字，大小写不敏感子串过滤"),
+                "level" to mapOf("type" to "string", "description" to "可选级别过滤（INFO/WARN/ERROR/DEBUG 等，匹配 /LEVEL] 或 /LEVEL: 格式）"),
             ), usageExample = "{\"lines\":200}", workflow = "同步调用", outputFields = mapOf(
                 "file" to "日志文件绝对路径", "lines" to "行列表（lineNumber 从 1 计/text）", "truncated" to "是否截断",
             )),
@@ -134,6 +137,7 @@ class LogTailToolProvider(
                 "keyword" to mapOf("type" to "string", "description" to "检索关键字，大小写不敏感子串匹配"),
                 "sinceOffset" to mapOf("type" to "integer", "description" to "起始字节偏移，默认 0"),
                 "maxLines" to mapOf("type" to "integer", "description" to "单页最多命中行数，默认 100，上限 256（单次响应条目上限）"),
+                "level" to mapOf("type" to "string", "description" to "可选级别过滤（INFO/WARN/ERROR/DEBUG 等，匹配 /LEVEL] 或 /LEVEL: 格式）"),
             ), usageExample = "{\"keyword\":\"ERROR\",\"sinceOffset\":0}", workflow = "同步调用，按 nextOffset 游标分页；文件增长时以读取时快照为准，新增行请发起新查询",
                 outputFields = mapOf(
                     "file" to "日志文件绝对路径", "hits" to "命中行列表（offset 字节偏移/text）",
@@ -161,7 +165,7 @@ internal class LogScanner(
     private val raf = RandomAccessFile(path.toFile(), "r")
 
     /** 读取末尾 [lines] 行；[keyword] 非空时在末尾窗口内过滤命中行（行号仍为相对文件头的真实行号）。 */
-    fun tail(lines: Int, keyword: String?): TailResult {
+    fun tail(lines: Int, keyword: String?, level: String? = null): TailResult {
         val start = tailStart(lines)
         val lineStart = startLine(start)
         val snapshot = raf.length()
@@ -182,12 +186,14 @@ internal class LogScanner(
         } else {
             window
         }
-        val filtered = if (keyword == null) tail else tail.filter { it.text.contains(keyword, ignoreCase = true) }
+        val filtered = tail.filter { line ->
+            (keyword == null || line.text.contains(keyword, ignoreCase = true)) && matchesLevel(line.text, level)
+        }
         return TailResult(filtered, truncated, lineStart.exact)
     }
 
     /** 自 [sinceOffset] 起扫描至当前文件大小，收集命中行；游标按读取时快照推进。 */
-    fun search(keyword: String, sinceOffset: Long, maxLines: Int): SearchResult {
+    fun search(keyword: String, sinceOffset: Long, maxLines: Int, level: String? = null): SearchResult {
         val start = sinceOffset.coerceIn(0, raf.length())
         raf.seek(start)
         val hits = ArrayList<HitLine>()
@@ -202,13 +208,23 @@ internal class LogScanner(
             scannedBytes += raf.filePointer - offset
             scannedLines++
             nextOffset = raf.filePointer
-            if (line.text.contains(keyword, ignoreCase = true)) {
+            if (line.text.contains(keyword, ignoreCase = true) && matchesLevel(line.text, level)) {
                 hits.add(HitLine(offset, line.text))
                 if (hits.size >= maxLines) limitHit = true
             }
             overLimit = scannedBytes >= MAX_SCAN_BYTES || scannedLines >= MAX_SCAN_LINES
         }
         return SearchResult(hits, nextOffset, overLimit)
+    }
+
+    /**
+     * 级别过滤（FR-50）：匹配 `/LEVEL]` 或 `/LEVEL:`（大小写不敏感）——覆盖
+     * `[thread/INFO]:` 与 `[main/WARN]` 两种常见格式；自定义格式不匹配时按不命中处理。
+     */
+    private fun matchesLevel(text: String, level: String?): Boolean {
+        if (level == null) return true
+        val upper = level.uppercase()
+        return text.contains("/$upper]", ignoreCase = true) || text.contains("/$upper:", ignoreCase = true)
     }
 
     /** 从当前位置读一行：8KiB 截断后跳过至下一换行符，保证游标总能前进。 */

@@ -730,6 +730,11 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         check(call("server_status").contains("result")) { "server_status 未返回结果" }
         check(call("thread_top").contains("result")) { "thread_top 未返回结果" }
         check(call("server_command", "{\"command\":\"say mcp-e2e\"}").contains("success")) { "server_command 未返回" }
+        // FR-50 深钻消费路径：线程检索过滤、日志级别过滤、取证分页与状态
+        check(call("thread_top", "{\"nameContains\":\"nonexistent-thread-xyz\"}").contains("result")) { "thread_top 过滤调用未返回结果" }
+        check(call("log_tail", "{\"lines\":5,\"level\":\"INFO\"}").contains("result")) { "log_tail 级别过滤调用未返回结果" }
+        check(call("network_forensics_query", "{\"sinceMs\":0,\"untilMs\":9999999999999,\"limit\":5}").contains("result")) { "network_forensics_query 未返回结果" }
+        check(call("network_forensics_status", "{}").contains("result")) { "network_forensics_status 未返回结果" }
         val scTaskId = submitArthasTask(::call, "sc top.wcpe.mc.plugin.serverprobe.e2e.*")
         awaitArthasSuccess(::call, scTaskId, "sc")
         val watchTaskId = submitArthasTask(::call, "watch top.wcpe.mc.plugin.serverprobe.e2e.ServerProbeE2eHarnessPlugin arthasWatchTarget '{params,returnObj}' -n 1")

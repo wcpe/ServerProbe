@@ -22,8 +22,8 @@ class NativeMcpToolProvider(
     override fun call(name: String, arguments: top.wcpe.mc.plugin.serverprobe.core.json.JsonObject?): Map<String, Any?> = when (name) {
         SERVER_STATUS -> serverStatus()
         SERVER_COMMAND -> serverCommand(arguments)
-        THREAD_TOP -> threads.top()
-        THREAD_DUMP -> threads.dump()
+        THREAD_TOP -> threads.top(arguments)
+        THREAD_DUMP -> threads.dump(arguments)
         THREAD_DEADLOCKS -> threads.deadlocks()
         ARTHAS_EXECUTE -> arthasExecute(arguments)
         ARTHAS_TASK_STATUS -> arthasStatus(arguments)
@@ -278,11 +278,21 @@ class NativeMcpToolProvider(
                 outputFields = mapOf(
                 "success" to "是否被服务器接受", "output" to "回显（截断时含标记）", "outputTruncated" to "是否截断", "error" to "失败原因",
             )),
-            McpTool(THREAD_TOP, "读取线程 CPU 时间排名", workflow = "同步调用",
+            McpTool(THREAD_TOP, "读取线程 CPU 时间排名（可选 nameContains/state 过滤）",
+                mapOf(
+                    "nameContains" to mapOf("type" to "string", "description" to "线程名子串过滤（大小写不敏感）"),
+                    "state" to mapOf("type" to "string", "description" to "线程状态精确过滤（RUNNABLE/WAITING 等）"),
+                ),
+                workflow = "同步调用",
                 outputFields = mapOf(
                 "available" to "JVM 是否启用线程 CPU 时间", "threads" to "线程列表（id/name/state/cpuTimeNanos）",
             )),
-            McpTool(THREAD_DUMP, "读取有界线程转储", workflow = "同步调用",
+            McpTool(THREAD_DUMP, "读取有界线程转储（可选 nameContains/state 过滤）",
+                mapOf(
+                    "nameContains" to mapOf("type" to "string", "description" to "线程名子串过滤（大小写不敏感）"),
+                    "state" to mapOf("type" to "string", "description" to "线程状态精确过滤（RUNNABLE/WAITING 等）"),
+                ),
+                workflow = "同步调用",
                 outputFields = mapOf(
                 "threads" to "线程列表（含栈帧）", "truncated" to "是否因上限截断",
             )),
@@ -411,22 +421,48 @@ private object UnavailablePlatformControl : PlatformControl {
         java.util.concurrent.CompletableFuture.completedFuture(PlatformCommandResult.failure("当前平台未注册控制台命令执行器"))
 }
 
+/** 线程检索过滤（FR-50）：名称子串（大小写不敏感）与状态精确匹配，两参数可叠加。 */
+private class ThreadFilter private constructor(
+    private val nameContains: String?,
+    private val state: String?,
+) {
+    fun matches(name: String, state: String): Boolean {
+        if (nameContains != null && !name.lowercase().contains(nameContains)) return false
+        if (this.state != null && state != this.state) return false
+        return true
+    }
+
+    companion object {
+        fun from(arguments: JsonObject?): ThreadFilter = ThreadFilter(
+            nameContains = arguments?.getString("nameContains")?.trim()?.takeIf(String::isNotBlank)?.lowercase(),
+            state = arguments?.getString("state")?.trim()?.takeIf(String::isNotBlank)?.uppercase(),
+        )
+    }
+}
+
 /** 基于 JDK MXBean 的线程诊断，所有集合与栈帧均有固定上限。 */
 class NativeThreadDiagnostics(private val threadBean: ThreadMXBean = ManagementFactory.getThreadMXBean()) {
 
-    fun top(): Map<String, Any?> {
+    fun top(arguments: JsonObject? = null): Map<String, Any?> {
         if (!threadBean.isThreadCpuTimeSupported || !threadBean.isThreadCpuTimeEnabled) {
             return mapOf("available" to false, "reason" to "当前 JVM 未启用线程 CPU 时间")
         }
+        val filter = ThreadFilter.from(arguments)
         val rows = threadBean.allThreadIds.asSequence().mapNotNull(::cpuRow)
+            .filter { filter.matches(it["name"] as String, it["state"] as String) }
             .sortedByDescending { it["cpuTimeNanos"] as Long }.take(MAX_THREADS).toList()
         return mapOf("available" to true, "threads" to rows)
     }
 
-    fun dump(): Map<String, Any?> = mapOf(
-        "threads" to threadBean.dumpAllThreads(false, false).asSequence().take(MAX_THREADS).map(::threadRow).toList(),
-        "truncated" to (threadBean.threadCount > MAX_THREADS),
-    )
+    fun dump(arguments: JsonObject? = null): Map<String, Any?> {
+        val filter = ThreadFilter.from(arguments)
+        return mapOf(
+            "threads" to threadBean.dumpAllThreads(false, false).asSequence()
+                .filter { filter.matches(it.threadName, it.threadState.name) }
+                .take(MAX_THREADS).map(::threadRow).toList(),
+            "truncated" to (threadBean.threadCount > MAX_THREADS),
+        )
+    }
 
     /** 返回保留原始 [StackTraceElement] 的线程快照（供按类名归属过滤，避免 toString 反解丢 className）。 */
     fun threadSamples(): List<NativeThreadSample> = threadBean.dumpAllThreads(false, false)
