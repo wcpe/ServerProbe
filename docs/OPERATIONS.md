@@ -213,3 +213,16 @@ incision:
 | `./gradlew test` | 运行单元测试 |
 
 **版本号权威来源 = 根 `gradle.properties` 的 `version` 字段**(当前 `0.5.1`,Gradle 构建原生读取)。
+
+## 7. 性能回归守门（FR-51）
+
+性能优化以画像驱动，复跑守门用手动基准流程（机器噪声下固定阈值 CI 门禁会抖动误报，故不设自动阈值）：
+
+1. 起一台 Paper 真服并启用取证（`network-forensics.enabled: true`，白名单含 `serverprobe:test` 频道）。
+2. 负载发生：`cd e2e-bot && node src/floodLoad.js [bots] [payloadBytes] [intervalMs]`（默认 5 bot × 1KB/50ms；`FLOOD_HOST`/`FLOOD_PORT` 指向目标服）。
+3. 画像：`jcmd <pid> JFR.start settings=profile duration=120s filename=<输出路径>`，对比维度：
+   - 稳态 CPU：`jdk.ExecutionSample` 中插件归因样本占比（剔除重定位框架包名）；
+   - 分配：`jdk.ObjectAllocationSample` 插件归因计数；
+   - IO：`jdk.FileWrite` 慢写事件数（健康基线为零）；
+   - 启动：boot 期 JFR 中插件业务逻辑帧（基线为零，成本在框架装配，不可控）。
+4. 判定：同机同负载对比前后两轮，插件归因占比/分配不得显著上升；上升即退化，须画像定位后修复。

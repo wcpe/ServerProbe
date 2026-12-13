@@ -58,6 +58,9 @@ rootProject.name = "ServerProbe"
 includeBuild("build-logic")
 
 include("api")
+include("compile-stubs")
+include("platform:platform-bukkit-paper")
+include("platform:platform-bukkit-nms")
 include("project:core")
 include("platform:platform-bukkit")
 // Folia region 采集实现：Java 21 编译（TickData 的嵌套类型是 record），产物合入发行 jar。

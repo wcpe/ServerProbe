@@ -91,8 +91,10 @@ object AgentDataReader {
     fun stopStackSampler() {
         runCatching {
             resolveAgentClass(AGENT_CLASS, initialize = true)
-                ?.getMethod(STOP_STACK_SAMPLER)
-                ?.invoke(null)
+                ?.let { cachedMethod(it, STOP_STACK_SAMPLER).invoke(null) }
+        }.onFailure {
+            // 尽力而为的清理失败不阻断流程,但签名漂移/调用失败必须留痕——静默吞掉会让版本错配永远无人发现。
+            ProbeLogger.warn("停止启动 agent 栈采样失败:${it.message}")
         }
     }
 
@@ -104,8 +106,9 @@ object AgentDataReader {
     fun setHttpMonitorEnabled(enabled: Boolean) {
         runCatching {
             resolveAgentClass(BRIDGE_CLASS, initialize = true)
-                ?.getMethod(SET_HTTP_MONITOR_ENABLED, Boolean::class.javaPrimitiveType)
-                ?.invoke(null, enabled)
+                ?.let { cachedMethod(it, SET_HTTP_MONITOR_ENABLED, Boolean::class.javaPrimitiveType).invoke(null, enabled) }
+        }.onFailure {
+            ProbeLogger.warn("设置外呼监控开关失败(enabled=$enabled):${it.message}")
         }
     }
 
@@ -120,7 +123,7 @@ object AgentDataReader {
     fun readHttpCallsSince(sinceSeq: Long): Pair<List<HttpCall>, Long> {
         val bridge = resolveAgentClass(BRIDGE_CLASS, initialize = true) ?: return emptyList<HttpCall>() to sinceSeq
         return runCatching {
-            val raw = bridge.getMethod(GET_HTTP_CALLS_SINCE, java.lang.Long.TYPE)
+            val raw = cachedMethod(bridge, GET_HTTP_CALLS_SINCE, java.lang.Long.TYPE)
                 .invoke(null, sinceSeq) as String
             if (raw.isEmpty()) return@runCatching emptyList<HttpCall>() to sinceSeq
             var maxSeq = sinceSeq
@@ -171,16 +174,45 @@ object AgentDataReader {
         }.getOrNull()
 
     /**
-     * 反射调用无参、返回 `long`的静态 getter。
+     * 反射调用无参、返回 `long`的静态 getter。方法查找经 [methodCache] 缓存——
+     * `Class#getMethod` 每次调用都全表拷贝方法数组,而 agent 类在进程内不可变,查找结果可安全复用。
      */
     private fun Class<*>.invokeLong(method: String): Long =
-        getMethod(method).invoke(null) as Long
+        cachedMethod(this, method).invoke(null) as Long
 
     /**
-     * 反射调用无参、返回 `String`的静态 getter(恒非 null,agent 侧约定无数据时为空串)。
+     * 反射调用无参、返回 `String`的静态 getter(恒非 null,agent 侧约定无数据时为空串)。查找缓存同上。
      */
     private fun Class<*>.invokeString(method: String): String =
-        getMethod(method).invoke(null) as String
+        cachedMethod(this, method).invoke(null) as String
+
+    /** 方法查找缓存键(类+方法名+参数签名;参数签名以类型列表的稳定串表达)。 */
+    private data class MethodLookup(val type: Class<*>, val name: String, val signature: String)
+
+    /**
+     * 方法查找缓存:仅缓存命中结果,不缓存缺失——方法缺失说明 agent 版本与插件不一致(签名漂移),
+     * 此时 [cachedMethod] 抛出带「目标不存在/签名漂移」诊断的异常,由调用方降级链处理。
+     */
+    private val methodCache = java.util.concurrent.ConcurrentHashMap<MethodLookup, java.lang.reflect.Method>()
+
+    /**
+     * 缓存化的方法查找:类在进程内不可变,命中即恒定。未命中时区分两类失败抛出诊断——
+     * 方法根本不存在(签名漂移/版本错配)与参数签名不匹配,二者都不是「agent 未挂载」。
+     */
+    private fun cachedMethod(type: Class<*>, name: String, vararg params: Class<*>?): java.lang.reflect.Method {
+        val signature = params.joinToString(",") { it?.name ?: "null" }
+        return methodCache.computeIfAbsent(MethodLookup(type, name, signature)) {
+            type.methods.firstOrNull { method ->
+                method.name == name && method.parameterTypes.size == params.size &&
+                    method.parameterTypes.zip(params).all { (actual, expected) -> expected == null || actual == expected }
+            } ?: throw NoSuchMethodException(
+                "agent 桥方法签名漂移或版本错配:${type.name}.$name($signature) 不存在——可用方法:" +
+                    type.methods.filter { it.name == name }
+                        .map { it.parameterTypes.joinToString(",", prefix = "(", postfix = ")") { p -> p.name } }
+                        .ifEmpty { listOf("无同名方法") },
+            )
+        }
+    }
 
     /**
      * 解析 agent 的 `name=ms;name=ms`串为逐插件耗时列表。

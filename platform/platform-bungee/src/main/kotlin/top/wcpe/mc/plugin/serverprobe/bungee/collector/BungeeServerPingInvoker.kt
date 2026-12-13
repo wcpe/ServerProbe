@@ -1,46 +1,40 @@
 package top.wcpe.mc.plugin.serverprobe.bungee.collector
 
-import java.lang.reflect.Method
-import java.lang.reflect.Proxy
+import net.md_5.bungee.api.Callback
+import net.md_5.bungee.api.ServerPing
+import net.md_5.bungee.api.config.ServerInfo
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /** 子服 ping 的平台隔离结果，不向方法签名泄露 BungeeCord 类型。 */
 internal data class BungeePingResult(val pingMs: Int, val reachable: Boolean)
 
-/** 通过反射调用 BungeeCord 各版本共有的 Callback 式 ping 接口。 */
+/**
+ * 子服 ping 的静态实现（反射清零）。
+ *
+ * ## 扫描安全论证
+ * `ping` 的签名保持 `Any` 擦除——Bukkit 端 IOC 扫描 `getDeclaredMethods` 不触碰 BungeeCord 类型。
+ * 方法体内的 `as ServerInfo` 与 `info.ping(...)` 编译进字节码体，JVM 延迟解析，
+ * 只在 BungeeCord 运行期真正执行时才链接；类加载与验证阶段不触发类型装载。
+ * [BungeePingCallback] 虽在 superinterface 层面引用 `Callback`（签名级），但它无 `@Service` 注解，
+ * IOC 按注解选择性加载（同 jar 内 velocity 签名级类型共存多年不崩即为实证），
+ * Bukkit 端永远不会装载它；BungeeCord 端加载时 API 必然在场。
+ *
+ * `Callback`/`ServerPing`/`ServerInfo.ping(Callback)` 自 BungeeCord 初版即存在且签名从未漂移，
+ * 新版（2088+）更是只保留此重载——静态链接覆盖全部支持版本。
+ */
 internal object BungeeServerPingInvoker {
 
     /** 发起一次 ping，并在调用方给定的后台等待上限内返回结果。 */
     fun ping(serverInfo: Any, timeout: Long, unit: TimeUnit): BungeePingResult {
         val startedAt = System.nanoTime()
         return runCatching {
-            val pingMethod = findCallbackPingMethod(serverInfo)
-            val completion = CompletableFuture<CallbackCompletion>()
-            val callback = callbackProxy(pingMethod.parameterTypes[0], completion)
-            pingMethod.invoke(serverInfo, callback)
-            val result = completion.get(timeout, unit)
-            if (result.error == null) reachableResult(startedAt) else unreachableResult()
+            val info = serverInfo as ServerInfo
+            val completion = CompletableFuture<Throwable?>()
+            info.ping(BungeePingCallback(completion))
+            val error = completion.get(timeout, unit)
+            if (error == null) reachableResult(startedAt) else unreachableResult()
         }.getOrElse { unreachableResult() }
-    }
-
-    /** 查找 `ping(Callback)`，兼容没有无参 Future 重载的新版 BungeeCord。 */
-    private fun findCallbackPingMethod(serverInfo: Any): Method {
-        for (method in serverInfo.javaClass.methods) {
-            val parameter = method.parameterTypes.singleOrNull() ?: continue
-            if (method.name == PING_METHOD && parameter.name == CALLBACK_CLASS) return method
-        }
-        error("当前 BungeeCord 未提供兼容的子服 ping(Callback) 接口")
-    }
-
-    /** 创建不携带 BungeeCord 静态签名的动态回调。 */
-    private fun callbackProxy(type: Class<*>, completion: CompletableFuture<CallbackCompletion>): Any {
-        return Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
-            if (method.name == CALLBACK_DONE_METHOD) {
-                completion.complete(CallbackCompletion(args?.getOrNull(1) as? Throwable))
-            }
-            null
-        }
     }
 
     /** 把纳秒计时转换为非负毫秒 RTT。 */
@@ -52,11 +46,15 @@ internal object BungeeServerPingInvoker {
     /** 统一不可达结果。 */
     private fun unreachableResult() = BungeePingResult(UNREACHABLE_PING_MS, false)
 
-    /** Callback 完成信号。 */
-    private data class CallbackCompletion(val error: Throwable?)
-
-    private const val PING_METHOD = "ping"
-    private const val CALLBACK_CLASS = "net.md_5.bungee.api.Callback"
-    private const val CALLBACK_DONE_METHOD = "done"
     private const val UNREACHABLE_PING_MS = -1
+}
+
+/** `ping` 回调的静态实现：只在 BungeeCord 运行期装载（见 [BungeeServerPingInvoker] 论证）。 */
+internal class BungeePingCallback(
+    private val completion: CompletableFuture<Throwable?>,
+) : Callback<ServerPing> {
+
+    override fun done(result: ServerPing?, error: Throwable?) {
+        completion.complete(error)
+    }
 }

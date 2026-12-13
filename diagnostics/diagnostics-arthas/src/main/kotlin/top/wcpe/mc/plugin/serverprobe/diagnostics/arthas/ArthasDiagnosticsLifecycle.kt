@@ -204,8 +204,13 @@ class ArthasDiagnosticsLifecycle {
             return snapshot
         }
         instrumentationAccess = ArthasInstrumentationAccess(ProbeAgentInstrumentationReader::read)
-        agentJar = ServerProbeAgentJarLocator.locate(javaClass)
-        println("[ServerProbe][Arthas] agent 文件定位: ${agentJar?.toString() ?: "未找到"}")
+        // 动态挂载必须使用瘦 agent：JDK 会把 loadAgent 目标 jar 整体追加进 system classpath，
+        // 直接挂二合一 fat jar 会让 api 类泄漏进系统类加载器，第三方业务插件按双亲优先委派
+        // 解析到系统副本（静态状态从未安装），对外桥门面随之整体失效。
+        val fatJar = ServerProbeAgentJarLocator.locate(javaClass)
+        val slimTarget = runtime.resolve("agent").resolve("serverprobe-slim-agent.jar")
+        agentJar = fatJar?.let { SlimAgentExtractor.extract(it, slimTarget) }
+        println("[ServerProbe][Arthas] 瘦 agent 提取落点: ${agentJar?.toString() ?: "未找到"}")
         instrumentation = agentJar?.let { jar -> instrumentationAccess?.acquire(jar) } ?: unavailableAgentJar()
         register(ArthasMemoryShellRunner(extraction.directory) { instrumentation.instrumentation })
         println("[ServerProbe][Arthas] Instrumentation 状态: ${instrumentation.toSnapshot()}")

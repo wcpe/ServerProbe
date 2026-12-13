@@ -1,6 +1,7 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read
 
 import org.bukkit.Bukkit
+import top.wcpe.mc.plugin.serverprobe.bukkit.sampler.TickReflection
 import org.bukkit.GameMode
 import org.bukkit.World
 import java.lang.management.ManagementFactory
@@ -172,11 +173,11 @@ internal object ServerOpsStatusReader {
     private fun pidOf(bean: java.lang.management.RuntimeMXBean?): Long =
         runCatching { bean?.name?.substringBefore('@')?.toLong() }.getOrNull() ?: -1L
 
-    /** Paper 的 TPS；非 Paper 返回 null（不伪造数字）。 */
-    private fun paperTps(): DoubleArray? = ServerOpsReflect.call("getTPS") as? DoubleArray
+    /** Paper 的 TPS；非 Paper 返回 null（不伪造数字）。静态通路经 TickReflection 一次性熔断分发，零反射。 */
+    private fun paperTps(): DoubleArray? = TickReflection.paperTps()
 
-    /** Paper 的平均 tick 耗时（毫秒）；不支持时返回 null。 */
-    private fun paperMspt(): Double? = (ServerOpsReflect.call("getAverageTickTime") as? Number)?.toDouble()
+    /** Paper 的平均 tick 耗时（毫秒）；不支持时返回 null。同上静态通路。 */
+    private fun paperMspt(): Double? = TickReflection.paperAverageTickTimeMs()
 
     /** 玩家延迟（Paper `Player#getPing`）；不支持时返回 -1。 */
     private fun pingOf(player: org.bukkit.entity.Player): Int = runCatching { player.ping }.getOrDefault(-1)

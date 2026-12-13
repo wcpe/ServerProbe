@@ -727,6 +727,10 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             connection.disconnect()
             return response
         }
+        // 对外门面必须对外置插件可用：本 harness 即第三方消费者身份。agent 挂载（premain 或动态）
+        // 把 fat jar 泄漏进 system classpath 时，外置插件按委派链解析到 api 系统副本（静态状态从未安装），
+        // 此处恒 false——该断言是 api 类加载器污染的回归守卫，覆盖全部 mcp 场景（含 premain 与动态两条挂载路径）。
+        check(ServerProbeAPI.awaitAvailable(FACADE_AWAIT_MS)) { "对外门面对外置插件不可用（疑似 agent 挂载污染 system classpath）" }
         check(call("server_status").contains("result")) { "server_status 未返回结果" }
         check(call("thread_top").contains("result")) { "thread_top 未返回结果" }
         check(call("server_command", "{\"command\":\"say mcp-e2e\"}").contains("success")) { "server_command 未返回" }

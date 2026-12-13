@@ -62,15 +62,19 @@ internal object BukkitNettyByteBufReader {
         return null
     }
 
-    /** 十六进制按位查表一次成型；逐字节 format 会在 EventLoop 上每包产生数十个临时字符串。 */
+    /**
+     * 十六进制按位查表一次成型；逐字节 format 会在 EventLoop 上每包产生数十个临时字符串。
+     * 摘要定长 32 字节（64 字符），线程缓冲复用消除每包一次 char[] 分配；
+     * String 构造拷贝内容，复用缓冲不会洩出可变状态。
+     */
     private fun hex(bytes: ByteArray): String {
-        val chars = CharArray(bytes.size * 2)
+        val chars = HEX_BUFFER.get()
         for (index in bytes.indices) {
             val value = bytes[index].toInt() and 0xFF
             chars[index * 2] = HEX_DIGITS[value ushr 4]
             chars[index * 2 + 1] = HEX_DIGITS[value and 0xF]
         }
-        return String(chars)
+        return String(chars, 0, bytes.size * 2)
     }
 
     /** EventLoop 线程复用 digest 实例（reset 语义）；每包 getInstance 会重复走提供者查找与对象分配。 */
@@ -83,6 +87,8 @@ internal object BukkitNettyByteBufReader {
     private val DIGEST_CACHE: ThreadLocal<MessageDigest> = ThreadLocal.withInitial { MessageDigest.getInstance(SHA_256) }
 
     private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+    private val HEX_BUFFER: ThreadLocal<CharArray> = ThreadLocal.withInitial { CharArray(SHA256_HEX_CHARS) }
+    private const val SHA256_HEX_CHARS = 64
     private const val SHA_256 = "SHA-256"
     private const val CHUNK_BYTES = 8 * 1_024
     private const val MAX_VAR_INT_BYTES = 5
