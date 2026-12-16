@@ -1,0 +1,128 @@
+package top.wcpe.mc.plugin.serverprobe.core.forensics
+
+import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
+import java.security.MessageDigest
+
+/**
+ * 直连 Netty `ByteBuf` 的读取器模板：摘要、分块、VarInt 包 ID 与十六进制转换等公共逻辑在此共享。
+ *
+ * `project:core` 是平台无关模块，不能 `compileOnly` Netty；各平台模块（`platform-bungee` /
+ * `platform-velocity`）继承本类，只提供四个针对自己 `ByteBuf` 的访问点拨口——这样多个平台的
+ * 直连实现只有一份，不会各自漂移。
+ *
+ * 产出语义与 `ReflectiveNettyByteBufReader` 完全一致。
+ */
+abstract class DirectNettyByteBufReader : NettyByteBufReader {
+
+    final override fun read(
+        message: Any,
+        platformId: String,
+        direction: PacketDirection,
+        maxPayloadBytes: Int,
+    ): NettyRawPacketCapture? {
+        val buffer = byteBufOf(message) ?: return null
+        val length = readableBytesOf(buffer).coerceAtLeast(0)
+        val candidate = ByteArray(length.coerceAtMost(maxPayloadBytes.coerceAtLeast(0)))
+        val digest = digestOfCurrentThread()
+        val readerIndex = readerIndexOf(buffer)
+        if (length <= candidate.size) {
+            // 快路径（绝大多数包）：一次读进候选缓冲、一趟哈希，零中间数组分配。
+            getBytesOf(buffer, readerIndex, candidate, 0, length)
+            digest.update(candidate, 0, length)
+        } else {
+            copyChunked(buffer, readerIndex, length, candidate, digest)
+        }
+        val packetId = readVarInt(candidate) ?: UNKNOWN_PACKET_ID
+        return NettyRawPacketCapture(
+            length,
+            hex(digest.digest()),
+            candidate,
+            "$platformId.raw.${direction.name.lowercase()}.$packetId",
+        )
+    }
+
+    /** 超过候选上限的长包走分块路径：复用线程缓冲中转，候选只保留前缀。 */
+    private fun copyChunked(buffer: Any, readerIndex: Int, length: Int, candidate: ByteArray, digest: MessageDigest) {
+        val chunk = reusableChunk()
+        var offset = 0
+        var candidateOffset = 0
+        while (offset < length) {
+            val size = (length - offset).coerceAtMost(CHUNK_BYTES)
+            getBytesOf(buffer, readerIndex + offset, chunk, 0, size)
+            digest.update(chunk, 0, size)
+            val copied = (candidate.size - candidateOffset).coerceAtLeast(0).coerceAtMost(size)
+            if (copied > 0) System.arraycopy(chunk, 0, candidate, candidateOffset, copied)
+            candidateOffset += copied
+            offset += size
+        }
+    }
+
+    /** 把管线消息识别为平台的 `ByteBuf`；不是 `ByteBuf` 时返回 null。 */
+    protected abstract fun byteBufOf(message: Any): Any?
+
+    /** 可读字节数。 */
+    protected abstract fun readableBytesOf(buffer: Any): Int
+
+    /** 当前读指针位置（`getBytes` 绝对下标基准）。 */
+    protected abstract fun readerIndexOf(buffer: Any): Int
+
+    /** 从绝对下标 [index] 起读 [length] 字节进 [dst]（从 [dstIndex] 开始写）。 */
+    protected abstract fun getBytesOf(buffer: Any, index: Int, dst: ByteArray, dstIndex: Int, length: Int)
+
+    /**
+     * 事件循环线程复用 digest 实例，并在每次取用前显式 reset。
+     *
+     * `digest.digest()` 本身会在计算后复位，但若读取中途抛异常（调用方 runCatching 吞掉），
+     * 残留的部分 update 状态会污染下一包的摘要——故与 core 反射版 / Bukkit 直连版一样显式 reset。
+     */
+    private fun digestOfCurrentThread(): MessageDigest {
+        val digest = digestHolder.get() ?: MessageDigest.getInstance(SHA_256).also(digestHolder::set)
+        digest.reset()
+        return digest
+    }
+
+    private fun reusableChunk(): ByteArray =
+        chunkHolder.get() ?: ByteArray(CHUNK_BYTES).also(chunkHolder::set)
+
+    /** 手写循环而非 `bytes.take(...).forEachIndexed`：后者每包分配一个装箱的 `List<Byte>`，与热路径零分配相悖。 */
+    private fun readVarInt(bytes: ByteArray): Int? {
+        var result = 0
+        val limit = bytes.size.coerceAtMost(MAX_VAR_INT_BYTES)
+        for (index in 0 until limit) {
+            val byte = bytes[index].toInt()
+            result = result or ((byte and VALUE_MASK) shl (BITS_PER_BYTE * index))
+            if (byte and CONTINUATION_MASK == 0) return result
+        }
+        return null
+    }
+
+    /**
+     * 十六进制按位查表一次成型；摘要定长 32 字节（64 字符），
+     * 线程缓冲复用消除每包一次 char[] 分配；String 构造拷贝内容不留可变状态。
+     */
+    private fun hex(bytes: ByteArray): String {
+        val chars = hexHolder.get() ?: CharArray(SHA256_HEX_CHARS).also(hexHolder::set)
+        for (index in bytes.indices) {
+            val value = bytes[index].toInt() and 0xFF
+            chars[index * 2] = hexDigits[value ushr 4]
+            chars[index * 2 + 1] = hexDigits[value and 0x0F]
+        }
+        return String(chars, 0, bytes.size * 2)
+    }
+
+    private val digestHolder = ThreadLocal<MessageDigest?>()
+    private val chunkHolder = ThreadLocal<ByteArray?>()
+    private val hexHolder = ThreadLocal<CharArray?>()
+    private val hexDigits = "0123456789abcdef".toCharArray()
+
+    private companion object {
+        private const val SHA_256 = "SHA-256"
+        private const val CHUNK_BYTES = 8 * 1_024
+        private const val MAX_VAR_INT_BYTES = 5
+        private const val BITS_PER_BYTE = 7
+        private const val VALUE_MASK = 0x7F
+        private const val CONTINUATION_MASK = 0x80
+        private const val UNKNOWN_PACKET_ID = "unknown"
+        private const val SHA256_HEX_CHARS = 64
+    }
+}

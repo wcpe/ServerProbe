@@ -7,17 +7,18 @@ import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
  *
  * ## 为什么需要这一层
  *
- * 取证是**每个数据包**都要走的路径。原实现（[ReflectiveNettyByteBufReader]）用反射调用
+ * 取证是**每个数据包**都要走的路径。原实现（`ReflectiveNettyByteBufReader`）用反射调用
  * `readableBytes` / `readerIndex` / `getBytes`——即便缓存了方法句柄，每包仍有三次
  * `Method.invoke` 的开销。
  *
  * 但 `project:core` 是平台无关模块（Java 8，同时服务 Bukkit / BungeeCord / Velocity），
  * 不能 `compileOnly` Netty。故把「读字节」抽象成本接口：各平台模块直接
- * `(buf as ByteBuf).readableBytes()` 静态派发，零反射。
+ * `(buf as ByteBuf).readableBytes()` 静态派发，零反射——公共的摘要 / 分块 / VarInt
+ * 逻辑由 [DirectNettyByteBufReader] 模板承载。
  *
  * ## 未提供实现时
  *
- * [ReflectiveNettyForensicsRegistry] 会退回 [ReflectiveNettyByteBufReader]——即优化后的
+ * [ReflectiveNettyForensicsRegistry] 会退回 `ReflectiveNettyByteBufReader`——即优化后的
  * 反射路径。两条路径产出的 [NettyRawPacketCapture] 语义完全一致。
  */
 fun interface NettyByteBufReader {
