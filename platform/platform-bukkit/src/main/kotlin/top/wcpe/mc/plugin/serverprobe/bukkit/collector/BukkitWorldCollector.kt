@@ -137,7 +137,10 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
                         PlatformThreadBridge.callRegion(world, "世界采样-区块数") { world.loadedChunks.size }
                     }.onFailure { error ->
                         chunkFallbackBackoff[world.name] = System.currentTimeMillis() + CHUNK_FALLBACK_BACKOFF_MS
-                        ProbeLogger.warn("世界 ${world.name} 区块数读取失败（已跳过，退避 ${CHUNK_FALLBACK_BACKOFF_MS / 1000}s）：${error.javaClass.simpleName}: ${error.message}")
+                        ProbeLogger.warn(
+                            "世界 ${world.name} 区块数读取失败（已跳过，退避 ${CHUNK_FALLBACK_BACKOFF_MS / 1000}s）：" +
+                                "${error.javaClass.simpleName}: ${error.message}",
+                        )
                     }.getOrNull()
                 }
                 WorldMetrics.builder()
