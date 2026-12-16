@@ -22,7 +22,7 @@ internal object BungeeByteBufReader : NettyByteBufReader {
     private const val BITS_PER_BYTE = 7
     private const val VALUE_MASK = 0x7F
     private const val CONTINUATION_MASK = 0x80
-    private const val UNKNOWN_PACKET_ID = -1
+    private const val UNKNOWN_PACKET_ID = "unknown"
 
     private val digestHolder = ThreadLocal<MessageDigest?>()
     private val chunkHolder = ThreadLocal<ByteArray?>()
