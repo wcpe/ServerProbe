@@ -125,4 +125,39 @@ class BytecodeGateTest {
         assertFalse(outcome.passed())
         assertEquals(listOf(61), outcome.violations.map { it.major })
     }
+
+    @DisplayName("Folia 实现产物（模块输出与 jar 内 impl 包）豁免版本上限，其余包不豁免")
+    @Test
+    fun `Folia 实现豁免版本上限`(@TempDir root: File) {
+        val classRoots = mainClassRoots(root)
+        classRoots.forEach { dir -> writeClass(File(dir, "Demo.class"), 52) }
+        // Folia 模块产物以 Java 17 编译：模块输出目录内的高版本 class 全部豁免
+        writeClass(
+            File(root, "platform/platform-bukkit-folia/build/classes/kotlin/main/top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/FoliaImpl.class"),
+            61,
+        )
+        val jar = File(root, "plugin/build/libs/ServerProbe-1.0.jar")
+        writeJar(
+            jar,
+            mapOf(
+                "top/demo/Main.class" to 52,
+                // jar 内的 Folia impl 包豁免
+                "top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/FoliaImpl.class" to 61,
+                // 非 Folia 包的高版本 class 必须照常判违规
+                "top/wcpe/mc/plugin/serverprobe/core/TooNew.class" to 61,
+            ),
+        )
+
+        val outcome = BytecodeGate.evaluate(classRoots, listOf(jar), BytecodeGate.MODULES, root)
+
+        assertEquals(
+            listOf("plugin/build/libs/ServerProbe-1.0.jar!top/wcpe/mc/plugin/serverprobe/core/TooNew.class"),
+            outcome.violations.map { it.displayPath },
+            "只有非 Folia 包的高版本 class 应判违规",
+        )
+        assertTrue(
+            outcome.entries.any { it.displayPath.startsWith("platform/platform-bukkit-folia/build/classes/") },
+            "Folia 产物仍须计入 entries（产物缺失检测依赖其可见性）",
+        )
+    }
 }

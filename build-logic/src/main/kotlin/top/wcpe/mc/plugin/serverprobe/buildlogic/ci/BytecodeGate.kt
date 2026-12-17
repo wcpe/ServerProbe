@@ -30,7 +30,8 @@ object BytecodeGate {
         "api",
         "plugin",
         "platform/platform-bukkit",
-        // Folia 实现模块：经编译期桩编译为 Java 8 字节码，与其余模块同受上限约束
+        // Folia 实现模块：Java 17 字节码（直调服务端 record 类型），违规判定时单独豁免——
+        // 其类只在 Folia（Java 17+）上经平台门装配，Java 8 服务器永远不会加载它们
         "platform/platform-bukkit-folia",
         "platform/platform-bungee",
         "platform/platform-velocity",
@@ -47,12 +48,22 @@ object BytecodeGate {
      * 因此不构成「探针要求 Java 9+」：
      * - `META-INF/versions/` 目录：multi-release jar 的高版本变体目录；
      * - `module-info.class`：模块描述符，不是运行时加载的类。
-     *
-     * 注意：Folia 实现（`bukkit/folia/impl/`）**不在此列**——它经编译期桩编译为 Java 8 字节码，
-     * 与其余代码受同一上限约束。
      */
     private val JAR_EXEMPT_PREFIXES = listOf("META-INF/versions/")
     private val JAR_EXEMPT_SUFFIXES = listOf("module-info.class")
+
+    /**
+     * Folia 实现模块的豁免前缀。
+     *
+     * Folia 实现直调服务端 record 类型（`TickData` 等），必须以 Java 17+ 编译。
+     * 这不违反「Java 8+」承诺：这些类只在 `Folia.isFolia` 为 true 时经运行时装配加载，
+     * 而 Folia 本身要求 Java 17+；Java 8 服务器（Spigot/Paper）永远走不到加载路径。
+     * 豁免分两处：模块 class 输出目录（按 displayPath 前缀）与发行 jar 内的包路径。
+     * 与扫描期过滤的豁免项不同，它们仍计入 entries 分布（产物缺失检测依赖其可见性），
+     * 只是不参与违规判定。
+     */
+    private const val FOLIA_MODULE_CLASSES_PREFIX = "platform/platform-bukkit-folia/build/classes/"
+    private const val FOLIA_IMPL_PACKAGE_PREFIX = "top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/"
 
     /** class 文件头里 major version 的字节偏移（第 7~8 字节，big-endian）。 */
     private const val MAJOR_HEADER_BYTES = 8
@@ -94,7 +105,7 @@ object BytecodeGate {
     ): Outcome {
         // 目标缺失必须报错：否则模块改名/构建失败会让门禁静默变绿、失去意义。
         // 按**模块**而非按目录判定：同一模块的 Kotlin/Java 输出目录天然可能有一个不存在（无相应源码）。
-        // 所有模块一律受 Java 8 上限约束（Folia 实现经编译期桩编译，不例外）。
+        // Folia 模块产物保持计入 entries（缺失检测与分布可见），只在违规判定时豁免。
         val entries = classRoots
             .sortedBy { it.invariantSeparatorsPath }
             .flatMap { dir -> classEntries(dir, root) }
@@ -113,9 +124,24 @@ object BytecodeGate {
         return Outcome(
             entries = all,
             jars = existingJars.map { it.relativePath(root) },
-            violations = all.filter { it.major > MAX_MAJOR },
+            violations = all.filter { it.major > MAX_MAJOR && !isFoliaExempt(it) },
             missing = missing,
         )
+    }
+
+    /**
+     * 判定条目是否属于 Folia 实现（Java 17 字节码豁免）。
+     *
+     * 模块产物按 displayPath 前缀（`platform/platform-bukkit-folia/build/classes/`）；
+     * jar 内产物按包路径前缀（`jar!top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/`）。
+     * 该实现包只在 Folia（Java 17+）上经平台门装配，Java 8 服务器永远不加载。
+     */
+    private fun isFoliaExempt(entry: Entry): Boolean {
+        if (entry.displayPath.startsWith(FOLIA_MODULE_CLASSES_PREFIX)) {
+            return true
+        }
+        val jarEntry = entry.displayPath.substringAfter('!', missingDelimiterValue = "")
+        return jarEntry.startsWith(FOLIA_IMPL_PACKAGE_PREFIX)
     }
 
     /** 收集单个 class 输出目录下的全部 class（目录不存在或为空则返回空表，由调用方计为缺失）。 */

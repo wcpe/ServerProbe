@@ -85,6 +85,14 @@ abstract class VerifyBytecodeGateTask : DefaultTask() {
             logger.error("[失败] 受检产物缺失，门禁无法确认")
             throw GradleException("字节码门禁失败：受检产物缺失（${outcome.missing.joinToString(", ")}）")
         }
-        logger.lifecycle("[通过] 全部 class 的 major version <= ${BytecodeGate.MAX_MAJOR}(Java 8)")
+        val foliaExemptCount = outcome.entries.count { it.major > BytecodeGate.MAX_MAJOR }
+        if (foliaExemptCount > 0) {
+            logger.lifecycle(
+                "[通过] 除 Folia 实现豁免外（major 61，共 $foliaExemptCount 个，仅 Java 17+ Folia 加载）" +
+                    "全部 class 的 major version <= ${BytecodeGate.MAX_MAJOR}(Java 8)",
+            )
+        } else {
+            logger.lifecycle("[通过] 全部 class 的 major version <= ${BytecodeGate.MAX_MAJOR}(Java 8)")
+        }
     }
 }
