@@ -4,6 +4,8 @@
 
 已接受，取代 [ADR-0020](0020-folia-observed-region-tick-events.md)
 
+> **修订（2026-12）**：后果第一条「Folia 全局 TPS/MSPT 继续为 N/A」已被取代——全局栏位改报 global region 的 `TickData` 健康度（source=`FOLIA_GLOBAL_REGION`，详见 [ADR-0005](0005-tps-mspt-self-built-sampler.md) 修订注记）；已观测 region 明细的采集路径不受该修订影响。region 身份与世界映射实现为映射无关：枚举与 TickData/RegionStats 读取编译期绑定 `threadedregions` 补丁类型，`net.minecraft` 接触点（世界句柄、regionizer 字段、中心区块坐标）经 `FoliaRegionBridge` 运行时解析，同一 `platform-bukkit-folia` 模块兼容所有映射（见 [ADR-0005](0005-tps-mspt-self-built-sampler.md) 修订注记与 `docs/specs/folia-observed-regions.md`），本 ADR 的 tick 线程识别决策依然有效。
+
 ## 背景
 
 ADR-0020 把在线玩家位置提交到 `RegionScheduler` 作为已观测 region 的识别入口。真实 Folia 运行验证表明，`ServerTickStartEvent` / `ServerTickEndEvent` 已在正在执行的 region tick 线程触发，且该线程可直接取得当前 `TickRegionScheduler` region 及其 `RegionStats#getPlayerCount()`。额外调度既不能增强 tick 身份的准确性，还会增加一次跨时点的归属判断。

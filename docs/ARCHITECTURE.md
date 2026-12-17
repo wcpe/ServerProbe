@@ -44,7 +44,8 @@ ServerProbe 是一个 **Minecraft 服务器运维探针**,核心能力为"开服
 |---|---|---|---|---|---|
 | **api** | 契约层(**纯 Java + Lombok 不可变模型**,ADR-13):指标模型、采集器接口 `*Collector`、只读 API/存储 SPI、公共枚举。零平台 API、**零 Kotlin metadata**,任意 Kotlin(含 1.x)/Java 版本可编译依赖。 | Java 8 | 通用 | `Basic` | `lombok`(仅编译期) |
 | **core**(现 `project:core`) | 通用核心:采集编排/调度、JMX 采集(`java.lang.management.*`)、聚合/滑窗/分位、阈值告警、呈现格式化、**本地文件存储 + 开放接口**；FR-11 的 SQLite 取证由专用接口承载。 | Java 8 | 通用 | `Basic`+`I18n` | `project(":api")` |
-| **platform-bukkit** | Bukkit/Paper/**Folia** 采集:在线人数、世界/区块/实体计数、TPS/MSPT、插件列表；可选 Incision `@Surgeon` `enablePlugin` 采集入口。Folia 分流(`Folia.isFolia` + `callRegion{}`)写在此。 | Java 8 | Bukkit(含 Folia) | `Basic`+`Bukkit`+`BukkitUtil`+`I18n`+`Incision` | `project(":api")` + `ink.ptms.core:*:universal` + `io.paper:folia-api` |
+| **platform-bukkit** | Bukkit/Paper/**Folia** 采集:在线人数、世界/区块/实体计数、TPS/MSPT、插件列表；可选 Incision `@Surgeon` `enablePlugin` 采集入口。Folia 分流(`Folia.isFolia` + `callRegion{}`)写在此。 | Java 8 | Bukkit(含 Folia) | `Basic`+`Bukkit`+`BukkitUtil`+`I18n`+`Incision` | `project(":api")` + `ink.ptms.core:*:universal` |
+| **platform-bukkit-folia** | Folia 专属实现:per-region 枚举与 TickData 读取、global region 全局 tick 采样、region 线程调度。编译期只绑定 `threadedregions` 补丁类型（跨映射同名），`net/minecraft` 接触点经运行时映射无关桥接（`FoliaRegionBridge`）解析,零桩、零映射绑定;只在 `Folia.isFolia` 时经 `Class.forName` 装配。 | **Java 17**(直调 record 类型) | 仅 Folia | — | `project(":api")` + `cn.allinmc:folia-server` + `cn.allinmc:folia-api` |
 | **platform-bungee** | 代理端采集:子服在线/总人数、子服 ping/路由、`ProxyServer` 指标。标 `@PlatformSide(Platform.BUNGEE)`。 | Java 8 | BungeeCord | `Basic`+`BungeeCord` | `project(":api")` + `net.md-5:bungeecord-chat` |
 | **platform-velocity** | Velocity 3.x/4.x 代理采集:总人数、子服 ping/路由、JVM 与 FR-11 管线；共同 API 源码分别经 3.1.1 / 4.1.0 编译门验证。 | Java 8 入口；4.x 兼容编译用 Java 25 | Velocity | `Basic`+`Velocity` | `project(":api")` + Velocity API(compileOnly) |
 | **integration-multicurrencyeconomy** | MultiCurrencyEconomy 可选 Provider 与事件适配；独立发现、注册、卸载与事故边界。 | Java 8 | Bukkit | `Basic`+`Bukkit` | `project(":core")` + MCE API(compileOnly) |
@@ -92,13 +93,14 @@ ServerProbe 是一个 **Minecraft 服务器运维探针**,核心能力为"开服
 
 ## 6. JDK / Toolchain 策略
 
-**核心结论:几乎全部 Java 8 编译即可,包括 Folia。**
+**核心结论:除 Folia 专属实现外全部 Java 8 编译即可;Folia 实现单独隔离为 Java 17。**
 
 | 场景 | 是否需抬 toolchain | 原因 |
 |---|---|---|
 | 核心逻辑、JMX 采集 | ❌ Java 8 | 纯 JDK API |
 | Bukkit API 采集(全版本) | ❌ Java 8 | Bukkit API 向后兼容 |
-| Folia 调度/采集 | ❌ Java 8 | `compileOnly folia-api` + 反射 + `Class.forName` 探测 |
+| Folia 调度/采集(主模块侧) | ❌ Java 8 | 平台门 + `Class.forName` 按名装配,类型引用不进入 Java 8 产物 |
+| Folia 服务端内部类型直调(`platform-bukkit-folia`) | ✅ Java 17(独立模块) | `TickData` 等嵌套类型是 record,Java 8 编译器无法引用其父类;Folia 本身要求 Java 17+,高版本字节码不构成兼容风险 |
 | `compileOnly` 高版本服务端但**走反射** | ❌ Java 8 | javac 不加载未被直接引用的 class |
 | **直接 `extends`/typed-reference 高版本 NMS 类** | ✅ 高 toolchain(独立模块) | javac 编译子类必须加载验证父类 class,JDK8 读不了 major≥53 |
 
@@ -126,15 +128,15 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 |---|---|---|
 | Paper(支持 `getTPS()`) | `Bukkit.getTPS()` | `Bukkit.getAverageTickTime()` + 每 tick `nanoTime` 直方图算分位 |
 | 老版本/纯 CraftBukkit(无 `getTPS()`) | `nmsProxy` 读 `MinecraftServer.recentTps[]`,或自建 tick 任务采样 | 自建 tick 采样 |
-| **Folia** | 无全局 TPS(per-region)→ **已观测 region 明细 + 全局标 N/A** | `ServerTickEndEvent` 的真实 tick duration；按相邻 `ServerTickStartEvent` 间隔计算 TPS |
+| **Folia** | **global region tick 健康度**：`RegionizedServer.getGlobalTickData()` 的原生 `TickData`（1m/5m/15m 窗口，官方 `/tps` 同口径，source=`FOLIA_GLOBAL_REGION`）+ per-region 明细；装配失败时降级 N/A | 同一原生 `TickData` 的 `timePerTickData` 分位段 |
 
 ### 7.4 已观测 region 指标(FR-12)
 
-`FoliaObservedRegionService` 仅在 `Folia.isFolia` 时动态注册 `ServerTickStartEvent` 与 `ServerTickEndEvent`。每个事件都在当前真实 region tick 线程经唯一的 `FoliaInternalRegionIdentityAdapter` 读取 `TickRegionScheduler#getCurrentRegion()`、运行期 region id、世界、中心区块和 `RegionStats#getPlayerCount()`；不再经玩家 Location 提交 `RegionScheduler` 任务。
+`FoliaObservedRegionService` 经 `ThreadedRegionizer.computeForAllRegions`（读锁保护、任意线程安全）枚举全部 region，直接读取每个 `RegionScheduleHandle` 原生 `TickData` 的 1m 窗口报告与 `RegionStats` 计数（实体/玩家/区块），不再监听 tick 事件手工计时。实现位于独立子模块 `platform-bukkit-folia`（Java 17 编译，compileOnly `cn.allinmc:folia-server`/`folia-api`）：枚举、TickData、RegionStats 访问走编译期直编的 `threadedregions` 补丁类型（跨映射同名），唯一必须穿过 `net.minecraft` 的「世界句柄与中心区块坐标」由 `FoliaRegionBridge` 在运行时按实际成员解析——同一份字节码兼容 Mojang/Spigot 等任意映射，不再按映射系拆变体。运行时按 `Folia.isFolia` 经 `Class.forName` 装配——按名加载只是平台隔离手段，加载后接口内调用走普通虚方法分派。
 
-玩家数大于零的 region 才写入 `ObservedRegionTracker` 的有界滚动窗口。窗口以 region id、世界和中心区块区分；合并、拆分或坐标变化会创建新的单调 `regionSequence`，旧窗口在 `folia.observed-region-expire-seconds`（默认 60 秒）后自然过期。每条 `ObservedRegionMetrics` 提供原始 Folia region id、序号、坐标、玩家数、样本数及 TPS/MSPT avg/p95/p99；`ObservedRegionWorldMetrics` 按全部真实 tick 样本合并，不把多个 region 伪装为全局值。
+玩家数大于零的 region 才写入 `FoliaRegionTickBuffer` 的有界滚动窗口。窗口以 region id、世界和中心区块区分；合并、拆分或坐标变化会创建新的单调 `regionSequence`，旧窗口在 `folia.observed-region-expire-seconds`（默认 60 秒）后自然过期。每条 `ObservedRegionMetrics` 提供原始 Folia region id、序号、坐标、玩家数、样本数及 TPS/MSPT avg/p95/p99；`ObservedRegionWorldMetrics` 按全部真实 tick 样本合并，不把多个 region 伪装为全局值。
 
-同一快照由 `/probe tps`、Prometheus、Web 总览和 FR-08 `ServerProbeApi.read()` 读取；四个出口的全局 TPS/MSPT 均保持 N/A。实现与真实验收证据见 [FR-12 规格](specs/folia-observed-regions.md) 和 [ADR-23](adr/0023-folia-current-region-identity.md)。
+同一快照由 `/probe tps`、Prometheus、Web 总览和 FR-08 `ServerProbeApi.read()` 读取；全局 TPS/MSPT 呈现 global region 的 tick 健康度（不含各 region 的计算负载），逐 region 明细独立成段。实现与真实验收证据见 [FR-12 规格](specs/folia-observed-regions.md) 和 [ADR-23](adr/0023-folia-current-region-identity.md)。
 
 ### 7.5 实体/区块采集
 - 非 Folia:`submit{}`(同步)遍历 `world.getEntities()`/`getLoadedChunks()`。

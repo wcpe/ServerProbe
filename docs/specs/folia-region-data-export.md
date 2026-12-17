@@ -2,6 +2,8 @@
 
 > 状态：开发中　·　关联 PRD：FR-49（增强已交付 FR-12）　·　分支：feature/fr-49-folia-region-export
 
+> **修订（2026-12）**：第 2 节「Folia 全局 TPS/MSPT 保持 N/A 的既有语义不得回归」中的 N/A 前提已被取代——全局栏位改报 global region 的 `TickData` 健康度（source=`FOLIA_GLOBAL_REGION`，详见 [ADR-0005](../adr/0005-tps-mspt-self-built-sampler.md) 修订注记）。不得回归的语义收紧为：region 序列指标绝不得回填/伪装进全局行。另外「最小反射层」的实现已重构为**映射无关**：`FoliaRegionReaderImpl` 只编译期绑定 `io.papermc.paper.threadedregions` 补丁类型（跨映射同名），`net.minecraft` 接触点（`CraftWorld#getHandle` 世界句柄、`regioniser` 字段、`getCenterChunk` 坐标）经运行时解析，`platform-bukkit-folia` 单模块兼容 Mojang/Spigot 等任意映射、不再有编译期桩与按映射系的变体模块。
+
 ## 1. 背景与目标
 
 FR-12 已交付 Folia 已观测 region 的 TPS/MSPT/玩家数导出（命令、Prometheus、Web、API 快照），但下游 JianManager（JM FR-583）要按 region 钻取实体/区块等明细时，现有导出字段不足，且 MCP 深诊通道（FR-15~48 系列）未暴露 region 级数据。本规格补齐 region 级数据面，让面板消费方获得稳定、文档化、可钻取的 region 字段集。属 P1。

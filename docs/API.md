@@ -77,7 +77,7 @@ val snapshot = api.latestSnapshot() ?: return // 尚无任何采样
 
 **`ServerMetrics`**(仅 Bukkit 端):`tick: TickSample`、`onlinePlayers`、`maxPlayers`、`uptimeMs`、`worlds: List<WorldMetrics>?`(未采集到或历史档不含时为 null)、`pingDistribution: List<PingBucket>?`(在线玩家 ping 分桶,FR2.4,无人/不支持时 null)、`observedRegions: List<ObservedRegionMetrics>?`(Folia 已观测 region 明细,FR-12,非 Folia/无数据时 null)、`observedRegionWorlds: List<ObservedRegionWorldMetrics>?`(按世界汇总,FR-12)。
 
-**`TickSample`**:`tps1m`/`tps5m`/`tps15m`、`msptAvg`/`msptP95`/`msptP99`(均 `Double?`,**null 表示 N/A**,如 Folia 无全局 TPS)、`source: TickSampleSource`。
+**`TickSample`**:`tps1m`/`tps5m`/`tps15m`、`msptAvg`/`msptP95`/`msptP99`(均 `Double?`,**null 表示 N/A**,如读取熔断或采样器不可用)、`source: TickSampleSource`(Folia 全局值为 `FOLIA_GLOBAL_REGION`,口径为 global region 的 `TickData` tick 健康度)。
 
 **`WorldMetrics`**:`name`、`loadedChunks`、`entityCount`、`tileEntityCount`(后两者在 **Folia 受限时为 -1**,表示 N/A)、`entitiesByType: Map<String, Int>?`(未开启分类统计或 Folia 受限时为 null)。
 
@@ -85,7 +85,7 @@ val snapshot = api.latestSnapshot() ?: return // 尚无任何采样
 
 **`ObservedRegionWorldMetrics`**(按世界汇总):`worldName`、`activeRegions`、`playerCount`/`entityCount`/`chunkCount`(各 region 最近值之和)、`sampleCount`、TPS/MSPT 六分位(样本加权合并)。
 
-**Prometheus 对应指标**(前缀 `serverprobe_`):region 级 `folia_observed_region_players`/`folia_observed_region_entities`/`folia_observed_region_chunks`/`folia_observed_region_samples`/`folia_observed_region_tps`/`folia_observed_region_mspt_seconds`(labels: `world`/`folia_region_id`/`region`/`observed`/`chunk_x`/`chunk_z`,分位值带 `quantile`);世界汇总级 `folia_observed_world_regions`/`folia_observed_world_players`/`folia_observed_world_entities`/`folia_observed_world_chunks`/`folia_observed_world_samples`/`folia_observed_world_tps`/`folia_observed_world_mspt_seconds`(label: `world`)。Folia 全局 `tps`/`mspt_seconds` 恒不导出。
+**Prometheus 对应指标**(前缀 `serverprobe_`):region 级 `folia_observed_region_players`/`folia_observed_region_entities`/`folia_observed_region_chunks`/`folia_observed_region_samples`/`folia_observed_region_tps`/`folia_observed_region_mspt_seconds`(labels: `world`/`folia_region_id`/`region`/`observed`/`chunk_x`/`chunk_z`,分位值带 `quantile`);世界汇总级 `folia_observed_world_regions`/`folia_observed_world_players`/`folia_observed_world_entities`/`folia_observed_world_chunks`/`folia_observed_world_samples`/`folia_observed_world_tps`/`folia_observed_world_mspt_seconds`(label: `world`)。Folia 全局 `tps`/`mspt_seconds` 由 global region 采样器供给,采样失败降级时不导出;region 序列指标绝不回填进全局行。
 
 **`ProxyMetrics`**(仅代理端):`totalOnline: Int`、`backends: List<BackendServer>`(`BackendServer` = `name` + `online`)。
 
@@ -191,7 +191,7 @@ Authorization: Bearer <token>
 | --- | --- | --- | --- |
 | `health` | 总体概览:TPS(1m)/MSPT(avg)/堆已用·最大/CPU/在线人数/运行时长。 | `serverprobe.command.health` | 服务器维度字段在代理端为 N/A。尚无采样时提示采集中。 |
 | `startup` | 最近一次启动画像:总时长、慢插件 Top-N、各世界耗时、与上次对比;挂载 agent 后追加库下载/主线程热点/配置·事件·命令耗时 Top-N。 | `serverprobe.command.startup` | 无画像时提示"尚无启动画像"。Top-N 取 `startup-top-n`(默认 5)。agent 增强段需 `-javaagent`。 |
-| `tps` | TPS(1/5/15 分钟)与 MSPT(avg/p95/p99),并附近 N 份快照的聚合补充行(FR-03)。 | `serverprobe.command.tps` | 字段 null(Folia/不可用)显示 N/A;代理端无此指标。聚合窗口取 `aggregation.window`(默认 12)。 |
+| `tps` | TPS(1/5/15 分钟)与 MSPT(avg/p95/p99),并附近 N 份快照的聚合补充行(FR-03)。 | `serverprobe.command.tps` | 字段 null(采样熔断/不可用)显示 N/A;Folia 全局值取 global region tick 健康度并附已观测 region 明细;代理端无此指标。聚合窗口取 `aggregation.window`(默认 12)。 |
 | `gc` | GC(young/old 的 count/timeMs)+ 堆/非堆/各内存池。 | `serverprobe.command.gc` | JVM 指标全平台通用,代理端同样可用。 |
 | `world` | 各世界:已加载区块数、实体数、方块实体数(FR-02)。 | `serverprobe.command.world` | 代理端无此指标;worlds 未采样时提示采集中;Folia 受限项(-1)显示 N/A。 |
 | `proxy` | 代理端总在线 + 各子服在线明细、子服 RTT/可达性、玩家路由与每玩家 ping。 | `serverprobe.command.proxy` | 仅代理端有数据;在服务端提示"此为服务端,请在 BungeeCord 执行"。 |

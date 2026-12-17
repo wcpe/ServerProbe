@@ -135,7 +135,7 @@
 | 验收项 | 判据 | 维度 | 状态 |
 |---|---|---|---|
 | 启动剖析（FR-01） | `/probe startup` 输出总时长、慢插件 Top-N、各世界耗时、与上次对比；挂 `-javaagent` 后精确耗时升级、`/probe flamegraph` 导出自包含 HTML、`/probe http` 回看外呼 | 真机 | ✅ 已确认（v0.2.0） |
-| 指标采集（FR-02） | `/probe health/tps/gc/world/ping/proxy/cpu` 输出真实数据；TPS/MSPT 在 Paper/低版本/Folia 各路径降级正确；Folia 全局 TPS 为 N/A | 真机 | ✅ 已确认（v0.2.0） |
+| 指标采集（FR-02） | `/probe health/tps/gc/world/ping/proxy/cpu` 输出真实数据；TPS/MSPT 在 Paper/低版本/Folia 各路径降级正确；Folia 全局 TPS 为 N/A（**2026-12 修订**：改判 global region tick 健康度有值，见 ADR-0005 修订注记） | 真机 | ✅ 已确认（v0.2.0） |
 | 存储聚合（FR-03） | 启动画像 JSON + 指标历史 JSONL 落盘、滚动与清理正确；TPS 滑窗 / MSPT 分位 / GC 差分聚合正确 | 单测 + 真机 | ✅ 已确认（v0.2.0） |
 | 数据呈现（FR-04） | 四通道可用；Prometheus token + IP 鉴权、端口占用优雅降级；Web 面板三页鉴权 + 绑定地址 | 真机 | ✅ 已确认（v0.2.0） |
 | 告警（FR-05） | 阈值触发、防抖（持续 N 周期）、恢复状态机、三通道输出 | 单测 + 真机 | ✅ 已确认（v0.2.0） |

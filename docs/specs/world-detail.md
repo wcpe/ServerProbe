@@ -2,6 +2,8 @@
 
 > 状态：已交付@v0.4.0　·　关联 PRD：FR-17
 
+> **修订（2026-12）**：第 4 节验收标准「全局 TPS 仍 N/A」的前提已被取代——Folia 全局栏位改报 global region 的 tick 健康度（source=`FOLIA_GLOBAL_REGION`，详见 [ADR-0005](../adr/0005-tps-mspt-self-built-sampler.md) 修订注记）。本 FR 的实体/方块实体数 N/A（-1）降级语义不受影响。
+
 ## 1. 背景与目标
 
 FR-14 的 `server_status` 只输出最新指标快照，其中 `worlds` 是聚合值（loadedChunks / entityCount / tileEntityCount / entitiesByType），没有"某区块有哪些实体"“某世界实体类型分布明细”等细粒度信息。排查"实体泄漏 / 区块卡死 / 某世界负载异常"时缺乏证据。本 FR 在 `server_status` 输出中增强世界明细（不新建专用工具，保持工具数稳定）。

@@ -2,6 +2,10 @@
 
 > 状态：已交付@v0.3.0　·　关联 PRD：FR-12
 
+> **修订（2026-12）**：本文第 1、2、4、5 节中「Folia 全局 TPS/MSPT 始终为 N/A」的历史描述已被取代。Folia 的 global region 维护与 region 同构的 `TickData`，其 `getTickReport1m/5m/15m` 即官方 `/tps` 全局行口径；「全局 TPS/MSPT」栏位改报 global region 的 tick 健康度（source=`FOLIA_GLOBAL_REGION`），详见 [ADR-0005](../adr/0005-tps-mspt-self-built-sampler.md) 修订注记。已观测 region 明细与世界汇总语义不变。同时实现收敛为**映射无关**的 `platform-bukkit-folia` 单模块：枚举与 TickData/RegionStats 读取编译期绑定 `threadedregions` 补丁类型，`net.minecraft` 接触点经运行时解析（零编译期桩、无按映射系的变体模块）。
+>
+> **修订（2026-12-17，真机回归）**：region 枚举必须经 `net.minecraft` 世界类型中转，而 1.20.x 生产 reobf 运行时是 Spigot 映射（`WorldServer`/`F()`），早期按 Mojang 映射硬编码的实现（`ServerLevel`/`getAllLevels`）在该运行时加载即 `NoClassDefFoundError`——apps 集群（folia-1.20.1 reobf）真机复现 region 指标全灭，且 `getCenterChunk()` 的返回类型在两套映射里连类名都不同（`ChunkPos`/`ChunkCoordIntPair`）。最终方案不是按映射系拆变体，而是把这几处接触点改为 `FoliaRegionBridge` 的运行时成员解析（`CraftWorld#getHandle`/`regioniser`/坐标候选：`x()/z()`→`getX()/getZ()`→字段 `x/z`→字段 `e/f`→恰好两个 int 实例字段兜底），实现字节码零 `net/minecraft` 引用（`FoliaRegionBridgeTest` 守护），e2e 的 Folia 1.21.4（Mojang 映射）与生产的 1.20.x（Spigot 映射）共用同一份字节码。本规格其余语义不变。
+
 ## 1. 背景与目标
 
 Folia 没有全局主线程或全局 TPS。把 Paper 的单值指标套到 Folia 会产生错误结论。本功能只监测含在线玩家的真实 ticking region，明确标为“已观测 region”，输出 region 明细和按世界汇总。
