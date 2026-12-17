@@ -183,11 +183,16 @@ object ReadApiConsumer {
         val control: ObservedRegionMetrics,
     )
 
-    /** Folia 的全局 Tick 值必须保持 N/A，不能退回 Paper 的伪全局读数。 */
-    fun foliaGlobalTickUnavailable(): Boolean? {
+    /**
+     * Folia 的全局 Tick 值必须呈现 global region 的 tick 健康度（原生 TickData 口径），
+     * 而不是退回 Paper 的伪全局读数或标 N/A。
+     *
+     * 返回 null 表示尚无快照；true 表示六个数值字段全部非 null。
+     */
+    fun foliaGlobalTickPresent(): Boolean? {
         val tick = ServerProbeAPI.read().latestSnapshot()?.server?.tick ?: return null
-        return tick.tps1m == null && tick.tps5m == null && tick.tps15m == null &&
-            tick.msptAvg == null && tick.msptP95 == null && tick.msptP99 == null
+        return tick.tps1m != null && tick.tps5m != null && tick.tps15m != null &&
+            tick.msptAvg != null && tick.msptP95 != null && tick.msptP99 != null
     }
 
     /** 已观测 region 的保留窗口过期后，明细与世界汇总应同时清空。 */

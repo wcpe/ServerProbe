@@ -18,6 +18,9 @@ dependencies {
     implementation(kotlin("stdlib"))
     // 夹具核心（WS 服务端 / 断言 / 结果文件）：平台无关，随 harness jar 一起打进去。
     implementation(project(":e2e:fixture-core"))
+    // Folia 内部 region id 直编访问器（Java 17）：类打进同一 harness jar，
+    // 调用指令只在 Folia region 任务线程执行（JVM 延迟链接保证非 Folia 不触碰）。
+    implementation(project(":e2e:harness-folia"))
     testImplementation(kotlin("test"))
 }
 
@@ -27,10 +30,14 @@ java {
     targetCompatibility = JavaVersion.VERSION_1_8
 }
 
-// paper-api 1.20.1 须在 JVM 17 上解析；目标属性保持 17，仅让编译产物落到 Java 8 字节码。
-configurations.compileClasspath {
-    attributes {
-        attribute(org.gradle.api.attributes.java.TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 17)
+// paper-api 1.20.1 须在 JVM 17 上解析；harness-folia 也是 Java 17 产物（调用点由 Folia
+// 平台门保护）。目标属性统一放宽到 17，仅让编译产物落到 Java 8 字节码；kotlin-stdlib
+// 等其余依赖本就同时满足 8/17，不受该属性影响。
+configurations.configureEach {
+    if (name.endsWith("Classpath")) {
+        attributes {
+            attribute(org.gradle.api.attributes.java.TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 17)
+        }
     }
 }
 

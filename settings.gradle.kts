@@ -63,7 +63,8 @@ include("platform:platform-bukkit-paper")
 include("platform:platform-bukkit-nms")
 include("project:core")
 include("platform:platform-bukkit")
-// Folia region 采集实现：Java 21 编译（TickData 的嵌套类型是 record），产物合入发行 jar。
+// Folia region 采集与全局 tick 采样实现：Java 17 编译（直接依赖服务端产物，
+// TickData 的嵌套类型是 record），产物合入发行 jar。
 // 与主模块的 Java 8 目标隔离，只在 Folia 上经运行时装配加载。
 include("platform:platform-bukkit-folia")
 include("platform:platform-bungee")
@@ -74,6 +75,9 @@ include("plugin")
 // E2E 验收桩（原独立 Gradle 工程收编为子项目，产物仍为 mc-testkit-*-harness jar）
 include("e2e:fixture-core")
 include("e2e:harness")
+// Folia 服务端内部类型访问（Java 17，直编 folia-server）：类被主 harness 打进同一 jar，
+// 调用点由 Folia 平台门保护（JVM 延迟链接保证非 Folia/旧版本服务器不触碰）。
+include("e2e:harness-folia")
 include("e2e:harness-managed-bungee")
 include("e2e:harness-managed-velocity")
 include("e2e:harness-network-bukkit")
