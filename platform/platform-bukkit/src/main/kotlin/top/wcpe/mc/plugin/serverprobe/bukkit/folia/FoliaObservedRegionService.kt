@@ -33,7 +33,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 采集线程经 [snapshot] 读取 `@Volatile` 缓存。
  *
  * ## 降级
- * 反射解析失败时输出一次性中文 WARN（含具体原因），跳过 region 指标但**不影响其余采集**。
+ * 读取器装配失败（内部类型链接漂移等）时输出一次性中文 WARN（含具体原因），
+ * 跳过 region 指标但**不影响其余采集**。实现位于 `platform-bukkit-folia` 模块：
+ * 仅编译期绑定 `io.papermc.paper.threadedregions` 补丁类型（跨映射同名），少数必须
+ * 经过 `net.minecraft` 的接触点由运行时映射无关桥接解析，同一份字节码兼容任意映射。
  */
 @Service
 @PlatformSide(Platform.BUKKIT)
@@ -65,7 +68,7 @@ class FoliaObservedRegionService {
         buffer = FoliaRegionTickBuffer(
             expireAfterMs = ProbeConfig.foliaObservedRegionExpireSeconds() * MILLIS_PER_SECOND
         )
-        // 装配读取器：实现类在独立子模块（Java 21 编译，只在 Folia 上加载）。
+        // 装配读取器：实现类在独立子模块（Java 17 编译，只在 Folia 上加载）。
         // 装配失败不阻断——region 指标是增强信息，取不到不影响探针本体。
         val loaded = FoliaRegionReaderLoader.load()
         if (loaded == null) {
@@ -109,8 +112,21 @@ class FoliaObservedRegionService {
     /** 周期采样循环：枚举所有世界 region → 喂入 buffer + 汇总世界统计。 */
     private fun sampleLoop() {
         while (!stopped.get()) {
+            var circuitBroken = false
             runCatching { sampleOnce() }.onFailure { error ->
-                ProbeLogger.warn("Folia region 采样失败（已降级继续）：${error.javaClass.simpleName}: ${error.message}")
+                if (error is LinkageError) {
+                    // 链接失败（服务端成员漂移/映射错配）是不可自愈的部署事实：
+                    // 熔断退出采样线程，一次性告警，避免每秒刷屏。
+                    circuitBroken = true
+                    ProbeLogger.warn(
+                        "Folia region 采样链路失败（region 指标降级 N/A，不再重试）：${error.javaClass.simpleName}: ${error.message}"
+                    )
+                } else {
+                    ProbeLogger.warn("Folia region 采样失败（已降级继续）：${error.javaClass.simpleName}: ${error.message}")
+                }
+            }
+            if (circuitBroken) {
+                return
             }
             try {
                 Thread.sleep(SAMPLE_PERIOD_MS)

@@ -41,7 +41,7 @@ class FoliaRegionTickBuffer(
     private val regions = ConcurrentHashMap<Long, ObservedRegion>()
 
     /**
-     * 单个 region 的一次枚举输入（已从 Folia 反射类型提取为纯数据）。
+     * 单个 region 的一次枚举输入（已从 Folia 内部类型提取为纯数据）。
      *
      * @property internalId regionizer 的 region id。
      * @property worldName bukkit 世界名。
