@@ -179,10 +179,11 @@ object ProbeCommand {
     }
 
     /**
-     * `/probe tps`:TPS(1/5/15 分钟)与 MSPT(avg/p95/p99)。Folia 全局值保持 N/A，并额外输出
+     * `/probe tps`:TPS(1/5/15 分钟)与 MSPT(avg/p95/p99)。Folia 上全局值取自 global region 的
+     * tick 健康度（`RegionizedServer.getGlobalTickData()` 口径，source=`FOLIA_GLOBAL_REGION`），并额外输出
      * 已观测 region 的世界汇总和明细，避免将局部真实 tick 伪装成全局指标。
      *
-     * 取 `latestSnapshot()?.server?.tick`:字段为 null(Folia 无全局 TPS 或不可用)时显示 N/A;
+     * 取 `latestSnapshot()?.server?.tick`:字段为 null(global tick 句柄读取失败熔断或采样器不可用)时显示 N/A;
      * server 为 null(代理端语义)时提示该端无此指标。
      */
     @CommandBody(permission = "serverprobe.command.tps")
@@ -594,7 +595,7 @@ object ProbeCommand {
     }
 
     /**
-     * 渲染 tps 详情。可空字段为 null 时显示 N/A(Folia 无全局值或不可用)。
+     * 渲染 tps 详情。可空字段为 null 时显示 N/A(global tick 读取熔断或采样器不可用)。
      *
      * @param sender 命令发送者。
      * @param server 服务器指标，包含全局 tick 与 Folia 已观测 region。

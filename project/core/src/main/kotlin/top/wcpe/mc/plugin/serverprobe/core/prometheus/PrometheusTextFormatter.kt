@@ -21,7 +21,7 @@ import top.wcpe.mc.plugin.serverprobe.core.startup.SlowPluginRanking
  * ## 不可用字段的处理(遵循 Prometheus 惯例)
  * 探针模型以哨兵值/可空表达"该指标在当前 JDK/平台不可用":
  * - 数值型哨兵 `-1`(如 `heapMaxBytes`、世界各计数)、`-1.0`(如 CPU 占用率)→ **不导出该行**;
- * - 可空字段 `null`(如 Folia 下的 TPS/MSPT)→ **不导出该行**。
+ * - 可空字段 `null`(如 tick 采样器装配失败后的 TPS/MSPT)→ **不导出该行**。
  *
  * 即"无数据不产出时间序列",而非导出一个误导性的占位值;消费方(Grafana/告警)据序列存在与否即可判断可用性。
  *
@@ -174,7 +174,7 @@ object PrometheusTextFormatter {
      * 追加服务器区块指标(/仅服务端非空)。
      *
      * 涵盖:TPS(1m/5m/15m)、MSPT 分位(avg/p95/p99,ms→s)、在线/容量、运行时长、各世界计数。
-     * TPS/MSPT 为 null(如 Folia 全局 N/A)按惯例跳过;世界各计数 -1(Folia 受限)亦跳过。
+     * TPS/MSPT 为 null(采样器降级)按惯例跳过;世界各计数 -1(Folia 受限)亦跳过。
      */
     private fun appendServer(writer: MetricWriter, server: top.wcpe.mc.plugin.serverprobe.api.model.metrics.ServerMetrics) {
         val tick = server.tick

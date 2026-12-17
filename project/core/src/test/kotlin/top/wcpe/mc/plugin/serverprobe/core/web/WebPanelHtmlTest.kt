@@ -35,7 +35,7 @@ class WebPanelHtmlTest {
     fun `总览页渲染 Folia 已观测 region 且转义世界名`() {
         val html = WebPanelHtml.renderHome(foliaSnapshot())
 
-        assertTrue(html.contains("Folia 全局 TPS/MSPT：N/A"))
+        assertTrue(html.contains("全局 TPS/MSPT 为 global region 的 tick 健康度"))
         assertTrue(html.contains("已观测 region 世界汇总"))
         assertTrue(html.contains("已观测 region 明细"))
         assertTrue(html.contains("&lt;危险世界&gt;"))

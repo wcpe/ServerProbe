@@ -2,12 +2,14 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.sampler
 
 import taboolib.platform.Folia
 import top.wcpe.mc.plugin.serverprobe.api.sampler.ServerTickSampler
+import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaTickSamplerLoader
 
 /**
  * tick 采样器工厂:按运行环境探测并装配唯一的 [ServerTickSampler]。
  *
  * 选路优先级(从高到低):
- * 1. **Folia**([Folia.isFolia]):无全局 TPS/MSPT → [UnavailableTickSampler];
+ * 1. **Folia**([Folia.isFolia]):global region tick 健康度(原生 TickData 口径)→
+ *    [FoliaTickSamplerLoader] 按名装配的实现;装配失败时降级 [UnavailableTickSampler];
  * 2. **Paper**:[TickReflection.paperTps] 反射可取到 TPS → [PaperTickSampler];
  * 3. **Legacy**:NMS `recentTps`反射链路可用([TickReflection.isRecentTpsAvailable])→ [LegacyTickSampler];
  * 4. **Self**:以上皆不可用 → [SelfTickSampler](最终兜底)。
@@ -25,7 +27,10 @@ object TickSamplerFactory {
      */
     fun create(): TickSamplerSelection {
         if (Folia.isFolia) {
-            return TickSamplerSelection(UnavailableTickSampler(), null)
+            // Folia 无全局主线程,「全局 TPS」语义为 global region 的 tick 健康度
+            // (原生 TickData,与官方 /tps 同口径);实现类引用服务端内部类型,按名装配。
+            val sampler = FoliaTickSamplerLoader.load() ?: UnavailableTickSampler()
+            return TickSamplerSelection(sampler, null)
         }
         if (TickReflection.paperTps() != null) {
             // Paper 路径 TPS 走官方 API;1.16 之前的 Paper 缺 MSPT API,以自建直方图兜底

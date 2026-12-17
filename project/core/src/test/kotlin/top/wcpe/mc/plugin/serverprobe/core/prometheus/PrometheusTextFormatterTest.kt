@@ -122,7 +122,7 @@ class PrometheusTextFormatterTest {
         assertFalse(text.contains("serverprobe_world_tile_entities"), "世界 tile_entities=-1 不应导出")
     }
 
-    /** Folia 全局值保持 N/A，但已观测 region 明细与世界汇总必须独立导出。 */
+    /** Folia 全局 tick 字段为 null（熔断/降级）时不导出全局行，但已观测 region 明细与世界汇总必须独立导出。 */
     @Test
     fun `Folia 已观测 region 指标独立导出且不伪造全局值`() {
         val text = PrometheusTextFormatter.format(unavailableFieldsSnapshot().toBuilder()

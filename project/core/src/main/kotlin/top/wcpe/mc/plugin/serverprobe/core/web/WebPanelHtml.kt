@@ -68,7 +68,7 @@ object WebPanelHtml {
             return
         }
         append("<h2>Folia 已观测 region</h2>")
-        append("<p class=\"muted\">Folia 全局 TPS/MSPT：N/A</p>")
+        append("<p class=\"muted\">全局 TPS/MSPT 为 global region 的 tick 健康度（原生 TickData 口径），不含各 region 的计算负载。</p>")
         if (worlds.isNullOrEmpty() && regions.isNullOrEmpty()) {
             append("<p class=\"muted\">暂无已观测 region。</p>")
             return
