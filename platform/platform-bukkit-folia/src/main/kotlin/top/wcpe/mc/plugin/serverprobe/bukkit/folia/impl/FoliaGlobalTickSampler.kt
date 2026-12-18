@@ -28,34 +28,47 @@ import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
  * 与 Paper/NMS 通路一致的一次性熔断：内部类型链接失败（服务端实现漂移）捕获一次
  * [LinkageError] 即永久熔断，此后直接返回全 null 样本，不再逐拍重试、不刷屏。
  * 运行期环境不变，状态只进不退。
+ *
+ * 除 [LinkageError] 外的异常**不在此处吞掉**：一律向上冒泡，由采集编排的统一兜底
+ * （[top.wcpe.mc.plugin.serverprobe.core.orchestrator.MetricOrchestrator] 的 `runCatching`
+ * + `ProbeLogger.error`）记录，避免 `Error`（OOM / StackOverflow）被静默吞成「全 null 样本」。
+ *
+ * 窗口内无 tick 数据时 `getTickReport*` 会返回 null（Folia `TickData.generateTickReport`
+ * 在 `timeData.isEmpty() && inProgress == null` 时直接返回 null），这属正常瞬态——按
+ * 「该窗口无值」处理，不视为链路故障、不触发熔断。
  */
 class FoliaGlobalTickSampler : ServerTickSampler {
 
     override fun getSource(): TickSampleSource = TickSampleSource.FOLIA_GLOBAL_REGION
 
+    /** 采样链路熔断标记：只进不退（false→true），运行期环境不变。 */
+    @Volatile
+    private var broken: Boolean = false
+
     override fun sample(): TickSample {
         if (broken) {
             return emptySample()
         }
-        return runCatching { sampleGlobalRegion() }
-            .onFailure { error ->
-                if (error is LinkageError) {
-                    broken = true
-                    ProbeLogger.warn(
-                        "Folia global region tick 采样链路失败（全局 TPS/MSPT 降级 N/A）：${error.javaClass.simpleName}: ${error.message}"
-                    )
-                }
-            }
-            .getOrNull() ?: emptySample()
+        return try {
+            sampleGlobalRegion()
+        } catch (error: LinkageError) {
+            // 一次性熔断：内部类型链接失败（服务端实现漂移）只告警一次，此后直接返回空样本。
+            broken = true
+            ProbeLogger.warn(
+                "Folia global region tick 采样链路失败（全局 TPS/MSPT 降级 N/A）：${error.javaClass.simpleName}: ${error.message}"
+            )
+            emptySample()
+        }
     }
 
     /** 读取 global region 三个窗口的 TickData 并组装采样结果。 */
     private fun sampleGlobalRegion(): TickSample {
         val handle: TickRegionScheduler.RegionScheduleHandle = RegionizedServer.getGlobalTickData()
         val nowNanos = System.nanoTime()
-        val report1m = handle.getTickReport1m(nowNanos)
-        val report5m = handle.getTickReport5m(nowNanos)
-        val report15m = handle.getTickReport15m(nowNanos)
+        // 窗口内无数据时返回 null（正常瞬态，如服务器刚启动）：按 null 传播给 tpsOf/msptOf 处理。
+        val report1m: TickData.TickReportData? = handle.getTickReport1m(nowNanos)
+        val report5m: TickData.TickReportData? = handle.getTickReport5m(nowNanos)
+        val report15m: TickData.TickReportData? = handle.getTickReport15m(nowNanos)
         return TickSample.builder()
             .tps1m(tpsOf(report1m))
             .tps5m(tpsOf(report5m))
@@ -67,7 +80,7 @@ class FoliaGlobalTickSampler : ServerTickSampler {
             .build()
     }
 
-    /** 全字段为 null 的样本（链路熔断或瞬时异常时使用）；source 保持固有值。 */
+    /** 全字段为 null 的样本（链路熔断后使用）；source 保持固有值。 */
     private fun emptySample(): TickSample = TickSample.builder()
         .tps1m(null)
         .tps5m(null)
@@ -82,18 +95,16 @@ class FoliaGlobalTickSampler : ServerTickSampler {
         /** 纳秒/毫秒换算系数。 */
         const val NANOS_PER_MILLI = 1.0E6
 
-        /** 采样链路熔断标记：只进不退（false→true），运行期环境不变。 */
-        @Volatile
-        var broken: Boolean = false
+        /** TPS 取全部分段均值；报告为 null（窗口内无数据）或均值非有限值时返回 null。 */
+        fun tpsOf(report: TickData.TickReportData?): Double? =
+            report?.tpsData()?.segmentAll()?.average()?.takeIf { it.isFinite() }
 
-        /** TPS 取全部分段均值；窗口内无有效 tick（均值非有限值）时为 null。 */
-        fun tpsOf(report: TickData.TickReportData): Double? =
-            report.tpsData().segmentAll().average().takeIf { it.isFinite() }
-
-        /** MSPT（毫秒）取指定分段的均值；窗口内无有效 tick 时为 null。 */
+        /** MSPT（毫秒）取指定分段的均值；报告为 null 或均值非有限值时返回 null。 */
         inline fun msptOf(
-            report: TickData.TickReportData,
+            report: TickData.TickReportData?,
             segment: (TickData.SegmentedAverage) -> TickData.SegmentData,
-        ): Double? = (segment(report.timePerTickData()).average() / NANOS_PER_MILLI).takeIf { it.isFinite() }
+        ): Double? = report?.let {
+            (segment(it.timePerTickData()).average() / NANOS_PER_MILLI).takeIf { value -> value.isFinite() }
+        }
     }
 }

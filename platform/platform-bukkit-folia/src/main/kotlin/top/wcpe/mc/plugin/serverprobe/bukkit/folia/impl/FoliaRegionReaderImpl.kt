@@ -42,7 +42,10 @@ class FoliaRegionReaderImpl : FoliaRegionReader {
 
     override fun tickReport1m(handle: Any, nowNanos: Long): FoliaRegionReader.TickReport? {
         val data = handle as? TickRegions.TickRegionData ?: return null
-        return runCatching { extractReport(data.regionSchedulingHandle.getTickReport1m(nowNanos)) }.getOrNull()
+        // 窗口内无数据时 getTickReport1m 返回 null（Folia TickData.generateTickReport 的正常瞬态）→ 本 region 无值。
+        // 不用 runCatching 吞异常：若成员链接失败（LinkageError）须上抛给采样循环触发熔断，不能静默降级。
+        val report: TickData.TickReportData? = data.regionSchedulingHandle.getTickReport1m(nowNanos)
+        return report?.let(::extractReport)
     }
 
     /** 组装单个 region 的只读快照。 */
