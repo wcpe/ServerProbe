@@ -53,17 +53,27 @@ object BytecodeGate {
     private val JAR_EXEMPT_SUFFIXES = listOf("module-info.class")
 
     /**
-     * Folia 实现模块的豁免前缀。
+     * Folia 实现模块的豁免前缀与上限。
      *
-     * Folia 实现直调服务端 record 类型（`TickData` 等），必须以 Java 17+ 编译。
+     * Folia 实现直调服务端 record 类型（`TickData` 等），必须以 Java 17 编译。
      * 这不违反「Java 8+」承诺：这些类只在 `Folia.isFolia` 为 true 时经运行时装配加载，
      * 而 Folia 本身要求 Java 17+；Java 8 服务器（Spigot/Paper）永远走不到加载路径。
-     * 豁免分两处：模块 class 输出目录（按 displayPath 前缀）与发行 jar 内的包路径。
+     * 豁免分两处、**按同一 impl 包前缀判定**（模块产物与发行 jar 内对称）：
+     * 模块 class 输出目录下的 `top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/` 与
+     * 发行 jar 内的同名包路径。
+     *
+     * **豁免有上限** [FOLIA_MAX_MAJOR]（Java 17 = 61）：Folia 1.20.1 内嵌的 ASM 是 9.4，
+     * 只支持到 major 64（Java 20）；若将来有人把该模块 toolchain 再抬高（如 Java 21 = 65），
+     * 必须在这里被拦下——历史上 major 65 已真实触发过 `Unsupported class file major version 65`。
+     *
      * 与扫描期过滤的豁免项不同，它们仍计入 entries 分布（产物缺失检测依赖其可见性），
      * 只是不参与违规判定。
      */
     private const val FOLIA_MODULE_CLASSES_PREFIX = "platform/platform-bukkit-folia/build/classes/"
     private const val FOLIA_IMPL_PACKAGE_PREFIX = "top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/"
+
+    /** Folia 实现允许的最高 class major version（Java 17 = 61；须 ≤ asm-9.4 的 64）。 */
+    private const val FOLIA_MAX_MAJOR = 61
 
     /** class 文件头里 major version 的字节偏移（第 7~8 字节，big-endian）。 */
     private const val MAJOR_HEADER_BYTES = 8
@@ -132,16 +142,31 @@ object BytecodeGate {
     /**
      * 判定条目是否属于 Folia 实现（Java 17 字节码豁免）。
      *
-     * 模块产物按 displayPath 前缀（`platform/platform-bukkit-folia/build/classes/`）；
-     * jar 内产物按包路径前缀（`jar!top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/`）。
+     * 两侧**统一按 impl 包前缀**判定：模块产物（displayPath 以
+     * [FOLIA_MODULE_CLASSES_PREFIX] 开头）要求其后的类路径含 [FOLIA_IMPL_PACKAGE_PREFIX]；
+     * jar 内产物要求 `jar!` 之后以该包开头。
+     * **且 major 不得超过 [FOLIA_MAX_MAJOR]**——豁免只对 Java 17（61）生效，超出即违规。
      * 该实现包只在 Folia（Java 17+）上经平台门装配，Java 8 服务器永远不加载。
      */
     private fun isFoliaExempt(entry: Entry): Boolean {
-        if (entry.displayPath.startsWith(FOLIA_MODULE_CLASSES_PREFIX)) {
-            return true
+        if (entry.major > FOLIA_MAX_MAJOR) {
+            return false
         }
-        val jarEntry = entry.displayPath.substringAfter('!', missingDelimiterValue = "")
-        return jarEntry.startsWith(FOLIA_IMPL_PACKAGE_PREFIX)
+        return isFoliaImplPath(entry.displayPath)
+    }
+
+    /** 按类路径判定是否落入 Folia impl 包；模块 class 输出目录与发行 jar 两侧共用同一判据。 */
+    private fun isFoliaImplPath(displayPath: String): Boolean {
+        val jarEntry = displayPath.substringAfter('!', missingDelimiterValue = "")
+        if (jarEntry.isNotEmpty()) {
+            // 发行 jar 内条目：`jar!top/wcpe/.../impl/Foo.class`
+            return jarEntry.startsWith(FOLIA_IMPL_PACKAGE_PREFIX)
+        }
+        if (!displayPath.startsWith(FOLIA_MODULE_CLASSES_PREFIX)) {
+            return false
+        }
+        // 模块 class 输出目录：`.../build/classes/kotlin/main/top/wcpe/.../impl/Foo.class`
+        return displayPath.removePrefix(FOLIA_MODULE_CLASSES_PREFIX).contains(FOLIA_IMPL_PACKAGE_PREFIX)
     }
 
     /** 收集单个 class 输出目录下的全部 class（目录不存在或为空则返回空表，由调用方计为缺失）。 */

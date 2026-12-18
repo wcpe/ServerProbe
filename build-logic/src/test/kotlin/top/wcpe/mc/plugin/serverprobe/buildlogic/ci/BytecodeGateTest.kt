@@ -131,9 +131,11 @@ class BytecodeGateTest {
     fun `Folia 实现豁免版本上限`(@TempDir root: File) {
         val classRoots = mainClassRoots(root)
         classRoots.forEach { dir -> writeClass(File(dir, "Demo.class"), 52) }
-        // Folia 模块产物以 Java 17 编译：模块输出目录内的高版本 class 全部豁免
+        // Folia 模块产物以 Java 17 编译：impl 包内的高版本 class 豁免
+        // 注意必须落在 `build/classes/java/main` 下——mainClassRoots 只枚举该目录（实际接线用
+        // sourceSets.main.output.classesDirs 含 java 与 kotlin 两侧）；写在 kotlin/main 下不会被扫描。
         writeClass(
-            File(root, "platform/platform-bukkit-folia/build/classes/kotlin/main/top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/FoliaImpl.class"),
+            File(root, "platform/platform-bukkit-folia/build/classes/java/main/top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/FoliaImpl.class"),
             61,
         )
         val jar = File(root, "plugin/build/libs/ServerProbe-1.0.jar")
@@ -159,5 +161,42 @@ class BytecodeGateTest {
             outcome.entries.any { it.displayPath.startsWith("platform/platform-bukkit-folia/build/classes/") },
             "Folia 产物仍须计入 entries（产物缺失检测依赖其可见性）",
         )
+    }
+
+    @DisplayName("Folia 豁免边界：major 超 61 判违规，模块输出内非 impl 包不豁免")
+    @Test
+    fun `Folia 豁免上限与包前缀边界`(@TempDir root: File) {
+        val classRoots = mainClassRoots(root)
+        classRoots.forEach { dir -> writeClass(File(dir, "Demo.class"), 52) }
+        // impl 包但 major 65（Java 21）→ 超出豁免上限（61），必须判违规
+        writeClass(
+            File(
+                root,
+                "platform/platform-bukkit-folia/build/classes/java/main/top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/TooNewImpl.class",
+            ),
+            65,
+        )
+        // 模块输出目录内但不在 impl 包 → 不豁免
+        writeClass(
+            File(
+                root,
+                "platform/platform-bukkit-folia/build/classes/java/main/top/wcpe/mc/plugin/serverprobe/bukkit/folia/Other.class",
+            ),
+            61,
+        )
+        val jar = File(root, "plugin/build/libs/ServerProbe-1.0.jar")
+        writeJar(jar, mapOf("top/demo/Main.class" to 52))
+
+        val outcome = BytecodeGate.evaluate(classRoots, listOf(jar), BytecodeGate.MODULES, root)
+
+        assertEquals(
+            listOf(
+                "platform/platform-bukkit-folia/build/classes/java/main/top/wcpe/mc/plugin/serverprobe/bukkit/folia/Other.class",
+                "platform/platform-bukkit-folia/build/classes/java/main/top/wcpe/mc/plugin/serverprobe/bukkit/folia/impl/TooNewImpl.class",
+            ).sorted(),
+            outcome.violations.map { it.displayPath }.sorted(),
+            "impl 包 major 65 与非 impl 包 major 61 都必须判违规",
+        )
+        assertFalse(outcome.passed())
     }
 }
