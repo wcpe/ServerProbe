@@ -2,6 +2,7 @@ package top.wcpe.mc.plugin.serverprobe.e2e
 
 import top.wcpe.mc.plugin.serverprobe.ServerProbeStorageApi
 import top.wcpe.mc.plugin.serverprobe.api.ServerProbeAPI
+import top.wcpe.mc.plugin.serverprobe.api.enums.TickSampleSource
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.MetricSnapshot
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.ObservedRegionMetrics
 import top.wcpe.mc.plugin.serverprobe.api.model.startup.StartupProfile
@@ -187,11 +188,13 @@ object ReadApiConsumer {
      * Folia 的全局 Tick 值必须呈现 global region 的 tick 健康度（原生 TickData 口径），
      * 而不是退回 Paper 的伪全局读数或标 N/A。
      *
-     * 返回 null 表示尚无快照；true 表示六个数值字段全部非 null。
+     * 返回 null 表示尚无快照；true 表示 **source 为 FOLIA_GLOBAL_REGION** 且六个数值字段全部非 null。
+     * 断言 source 是为了区分「Folia 全局口径」与误接的其它采样通路（如 Paper API 有值但语义不是全局健康度）。
      */
     fun foliaGlobalTickPresent(): Boolean? {
         val tick = ServerProbeAPI.read().latestSnapshot()?.server?.tick ?: return null
-        return tick.tps1m != null && tick.tps5m != null && tick.tps15m != null &&
+        return tick.source == TickSampleSource.FOLIA_GLOBAL_REGION &&
+            tick.tps1m != null && tick.tps5m != null && tick.tps15m != null &&
             tick.msptAvg != null && tick.msptP95 != null && tick.msptP99 != null
     }
 
