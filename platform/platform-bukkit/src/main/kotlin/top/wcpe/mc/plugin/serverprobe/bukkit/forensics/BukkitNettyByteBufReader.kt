@@ -13,6 +13,22 @@ import java.security.MessageDigest
  */
 internal object BukkitNettyByteBufReader {
 
+    /**
+     * 取证存储关闭期间的轻量读取：只取长度与回退类型判别所需的数个字节前缀。
+     *
+     * 此时逐包明细不会入队（enqueue 恒 false），摘要/载荷字节纯属被丢弃的计算——
+     * 每包一次 SHA-256 全量哈希、64 字符 hex 与至多 maxPayloadBytes 的候选数组分配，
+     * 在包洪流下是火焰图实测热点。流量聚合只需要 originalLength 与包类型，
+     * 包类型在解码侧配对获得，回退类型只需 VarInt 头部数个字节即可判定。
+     */
+    fun readLightweight(message: Any, direction: PacketDirection): RawPacketCapture? {
+        if (message !is ByteBuf) return null
+        val length = message.readableBytes().coerceAtLeast(0)
+        val prefix = ByteArray(length.coerceAtMost(MAX_VAR_INT_BYTES).coerceAtLeast(0))
+        if (prefix.isNotEmpty()) message.getBytes(message.readerIndex(), prefix)
+        return RawPacketCapture(length, "", EMPTY_PAYLOAD, fallbackType(direction, prefix))
+    }
+
     /** 读取摘要和至多 [maxPayloadBytes] 的前缀；非 ByteBuf 消息返回 null。 */
     fun read(message: Any, direction: PacketDirection, maxPayloadBytes: Int): RawPacketCapture? {
         if (message !is ByteBuf) return null
@@ -96,4 +112,5 @@ internal object BukkitNettyByteBufReader {
     private const val VALUE_MASK = 0x7F
     private const val CONTINUATION_MASK = 0x80
     private const val UNKNOWN_PACKET_ID = "unknown"
+    private val EMPTY_PAYLOAD = ByteArray(0)
 }
