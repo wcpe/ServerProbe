@@ -33,4 +33,4 @@
 ## 关联兼容性验收
 
 - Spigot 1.8.8 + Java 8：同一 jar 正常启用，JVM、TPS/MSPT、玩家与世界指标可采集；
-- Folia 1.21.4 + JDK21：同一 jar 正常启用，JVM、玩家与世界指标可采集，全局 TPS 按设计降级为 N/A。
+- Folia 1.21.4 + JDK21：同一 jar 正常启用，JVM、玩家与世界指标可采集；全局 TPS/MSPT 使用 `FOLIA_GLOBAL_REGION` 的 global region `TickData` 健康度（不含各 region 计算负载），并保留已观测 region 明细；桥接失败时才按 null/N/A 降级。

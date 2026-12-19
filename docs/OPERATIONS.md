@@ -168,7 +168,8 @@ incision:
 
 **⑤ Folia 下的预期降级(非故障)**
 
-- TPS / MSPT 全局标 **N/A**(Folia 无全局主线程 tick)。
+- TPS / MSPT 全局栏位取 `FOLIA_GLOBAL_REGION` 的 global region `TickData` 健康度；它只反映非区域化工作的 tick，不含各普通 region 的计算负载。原生最差 5%/1% 段均值映射为 p95/p99，属于近似分位语义而非逐 tick 精确分位。
+- global region 桥接或采样链路失败时，全局字段按 null/N/A 降级并记录 WARN；不得用已观测 region 汇总回填全局栏位。
 - 世界采集走路线 1:仅区块数,实体 / 方块实体计数置 **N/A**。
 - 启动期 agent 主线程栈采样标 **N/A**(无单一主线程)。
 

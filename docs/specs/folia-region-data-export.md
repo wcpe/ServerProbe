@@ -2,7 +2,7 @@
 
 > 状态：开发中　·　关联 PRD：FR-49（增强已交付 FR-12）　·　分支：feature/fr-49-folia-region-export
 
-> **修订（2026-12）**：第 2 节「Folia 全局 TPS/MSPT 保持 N/A 的既有语义不得回归」中的 N/A 前提已被取代——全局栏位改报 global region 的 `TickData` 健康度（source=`FOLIA_GLOBAL_REGION`，详见 [ADR-0005](../adr/0005-tps-mspt-self-built-sampler.md) 修订注记）。不得回归的语义收紧为：region 序列指标绝不得回填/伪装进全局行。另外「最小反射层」的实现已重构为**映射无关**：`FoliaRegionReaderImpl` 只编译期绑定 `io.papermc.paper.threadedregions` 补丁类型（跨映射同名），`net.minecraft` 接触点（`CraftWorld#getHandle` 世界句柄、`regioniser` 字段、`getCenterChunk` 坐标）经运行时解析，`platform-bukkit-folia` 单模块兼容 Mojang/Spigot 等任意映射、不再有编译期桩与按映射系的变体模块。
+> **现行口径（2026-12-17，ADR-0033）**：Folia 全局栏位使用 `FOLIA_GLOBAL_REGION` 的 global region 原生 `TickData` 健康度（不含各普通 region 的计算负载），region 序列指标绝不得回填或伪装进全局行。`TickData` 最差 5%/1% 段均值映射为 p95/p99，属于近似分位语义。实现为映射无关的 `platform-bukkit-folia` 单模块：`FoliaRegionReaderImpl` 编译期绑定 `threadedregions` 补丁类型，`FoliaRegionBridge` 运行时解析 `net.minecraft` 接触点并按类缓存，字节码无映射类名、不再有编译期桩或按映射系的变体模块。详见 [ADR-0033](../adr/0033-folia-global-region-and-mapping-agnostic-bridge.md)。
 
 ## 1. 背景与目标
 
@@ -13,14 +13,14 @@ FR-12 已交付 Folia 已观测 region 的 TPS/MSPT/玩家数导出（命令、P
 - 在现有 observed-region 滚动窗口基础上，每 region 增加可获得的明细字段：区块数（区块持有/加载计数）、实体计数（如 Folia 内部统计可取得时）、线程归属标识；逐项审计 `TickRegionData`/`RegionStats` 在编译可见与最小反射层内能稳定拿到什么，拿不到的字段显式驳回并记录原因。
 - 同一组 region 明细字段必须在四个通道一致暴露：API 快照模型、Prometheus `/metrics`、MCP 深诊工具（新增或扩展 region 查询工具）、`/probe tps` 命令输出。
 - 导出字段命名与语义文档化进 `docs/API.md`（或既有指标文档位），包括单位、聚合口径（avg/p95/p99 或瞬时值）、过期语义（沿用 FR-12 的 region 保留期淘汰）。
-- Folia 全局 TPS/MSPT 保持 N/A 的既有语义不得回归；非 Folia 平台不得出现 region 序列指标。
+- Folia 全局栏位使用 `FOLIA_GLOBAL_REGION` 的 global region `TickData` 健康度（不含各 region 的计算负载）；region 序列指标不得回填或伪装进全局行，非 Folia 平台不得出现 region 序列指标。
 - 范围内：region 明细字段补齐、四通道一致导出、字段文档化、Folia 真机 e2e 双 region 场景扩展验收。
 - 不做（范围外）：region 历史持久化到 SQLite（属 FR-50 审计范围另行裁定）、无在线玩家 region 的枚举、伪全局聚合指标、JianManager 侧展示实现（那是 JM FR-583）。
 
 ## 3. 设计（怎么做）
 
 - 复用 FR-12 的 `ObservedRegionTracker` 滚动窗口与 `FoliaInternalRegionIdentityAdapter` 最小反射层：新增字段的采集点只在既有 per-region TickStart/TickEnd 事件路径做常量时间内存更新，不新增调度任务、不在热路径遍历实体列表（禁止 per-tick 全实体扫描——实体计数只能来自 Folia 内部已有计数或抽样，设计时逐字段论证成本）。
-- 反射例外沿用 ADR-0023 的既有裁决：目标不在编译 classpath 才允许反射，新增反射点必须缓存查找结果、区分目标不存在与签名变化；能在编译期静态拿到的（如 paper-api 已导出的类型）禁止反射。
+- 映射接触点沿用 ADR-0033 的裁决：只有 Bukkit 世界句柄、`regioniser` 和中心区块坐标等 `net.minecraft` 接触点进入 `FoliaRegionBridge` 运行时解析，查找结果按运行时类缓存；`threadedregions`、`TickData`、`RegionStats` 等可在编译期静态拿到的类型禁止反射。
 - Prometheus 指标命名沿用 `serverprobe_folia_observed_region_*` 前缀；新增 gauge 带 world/region 标签，瞬时值不加聚合后缀，聚合值带分位后缀，命名进文档后冻结。
 - MCP 侧扩展 `WorldDetailProvider` 或新增 region 工具，输出结构与 API 快照模型同构，字段名一一对应。
 - 架构决策如需新增（如实体计数的采集策略取舍）：写 `docs/adr/XXXX-folia-region-entity-count.md` 占位名，真号落地时统一分配。
@@ -37,7 +37,7 @@ FR-12 已交付 Folia 已观测 region 的 TPS/MSPT/玩家数导出（命令、P
 ## 5. 验收标准
 
 - Folia 真机 e2e（mc-testkit 双 region bot 场景）PASS：target/control 两 region 的新增明细字段在 API 快照与 `/metrics` 两侧逐字段可断言，MCP region 工具输出同构数据。
-- 既有 FR-12 验收不回退：全局 N/A 语义、过期淘汰、regionSequence 单调性单测全绿。
+- 既有 FR-12 验收不回退：`FOLIA_GLOBAL_REGION` source 与 global region 健康度、全局行不回填 region 数据、过期淘汰、regionSequence 单调性及 p95/p99 近似语义单测全绿。
 - 导出字段清单（名称、单位、口径、过期语义）在文档中可查，且与实现逐字一致。
 - 新增反射点逐一过禁反射判据（必要例外+缓存+失败可诊断）；热路径无新增分配热点（JFR 抽查 region 事件路径帧占比无异常放大）。
 - 单元测试含 `@DisplayName` 中文名，覆盖新字段的统计、汇总与生命周期。

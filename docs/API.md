@@ -77,15 +77,15 @@ val snapshot = api.latestSnapshot() ?: return // 尚无任何采样
 
 **`ServerMetrics`**(仅 Bukkit 端):`tick: TickSample`、`onlinePlayers`、`maxPlayers`、`uptimeMs`、`worlds: List<WorldMetrics>?`(未采集到或历史档不含时为 null)、`pingDistribution: List<PingBucket>?`(在线玩家 ping 分桶,FR2.4,无人/不支持时 null)、`observedRegions: List<ObservedRegionMetrics>?`(Folia 已观测 region 明细,FR-12,非 Folia/无数据时 null)、`observedRegionWorlds: List<ObservedRegionWorldMetrics>?`(按世界汇总,FR-12)。
 
-**`TickSample`**:`tps1m`/`tps5m`/`tps15m`、`msptAvg`/`msptP95`/`msptP99`(均 `Double?`,**null 表示 N/A**,如读取熔断或采样器不可用)、`source: TickSampleSource`(Folia 全局值为 `FOLIA_GLOBAL_REGION`,口径为 global region 的 `TickData` tick 健康度)。
+**`TickSample`**:`tps1m`/`tps5m`/`tps15m`、`msptAvg`/`msptP95`/`msptP99`(均 `Double?`,**null 表示 N/A**,如读取熔断或采样器不可用)、`source: TickSampleSource`。Folia 全局样本的 `source` 固定为 `FOLIA_GLOBAL_REGION`，取 global region 原生 `TickData` 健康度，仅反映非区域化工作的 tick、**不含各普通 region 的计算负载**；其 `msptP95`/`msptP99`（以及 Folia region 明细同名字段）分别是最差 5%/1% 段均值的**近似分位语义**，不是逐样本精确 p95/p99。
 
 **`WorldMetrics`**:`name`、`loadedChunks`、`entityCount`、`tileEntityCount`(后两者在 **Folia 受限时为 -1**,表示 N/A)、`entitiesByType: Map<String, Int>?`(未开启分类统计或 Folia 受限时为 null)。
 
-**`ObservedRegionMetrics`**(Folia 已观测 region 明细,FR-12/FR-49,字段命名冻结):`worldName`、`foliaRegionId`(仅当前进程内有效)、`regionSequence`(进程内单调递增,合并/拆分产生新序列)、`observed`(恒 true)、`centerChunkX`/`centerChunkZ`、`playerCount`、`entityCount`(最近采样周期实体总数,Folia RegionStats 口径,瞬时值非聚合)、`chunkCount`(最近采样周期已加载区块总数,同口径)、`sampleCount`、`tpsAvg`/`tpsP95`/`tpsP99`(最差 5%/1% 段均值口径,`Double?`)、`msptAvg`/`msptP95`/`msptP99`(毫秒,同口径)、`lastSeenMs`(epoch 毫秒)。过期语义:`folia.observed-region-expire-seconds`(默认 60 秒)无新样本后淘汰。审计驳回项:region 线程归属标识——region id 即稳定钻取键,线程映射随合并/拆分瞬时失效,无语义价值,不导出。
+**`ObservedRegionMetrics`**(Folia 已观测 region 明细,FR-12/FR-49,字段命名冻结):`worldName`、`foliaRegionId`(仅当前进程内有效)、`regionSequence`(进程内单调递增,合并/拆分产生新序列)、`observed`(恒 true)、`centerChunkX`/`centerChunkZ`、`playerCount`、`entityCount`(最近采样周期实体总数,Folia RegionStats 口径,瞬时值非聚合)、`chunkCount`(最近采样周期已加载区块总数,同口径)、`sampleCount`、`tpsAvg`/`tpsP95`/`tpsP99`（`TickData` 的全部/最差 5%/最差 1% 段均值；字段名沿用 p95/p99，但属于近似分位语义,`Double?`）、`msptAvg`/`msptP95`/`msptP99`(毫秒,同一段均值口径)、`lastSeenMs`(epoch 毫秒)。过期语义:`folia.observed-region-expire-seconds`(默认 60 秒)无新样本后淘汰。审计驳回项:region 线程归属标识——region id 即稳定钻取键,线程映射随合并/拆分瞬时失效,无语义价值,不导出。
 
-**`ObservedRegionWorldMetrics`**(按世界汇总):`worldName`、`activeRegions`、`playerCount`/`entityCount`/`chunkCount`(各 region 最近值之和)、`sampleCount`、TPS/MSPT 六分位(样本加权合并)。
+**`ObservedRegionWorldMetrics`**(按世界汇总):`worldName`、`activeRegions`、`playerCount`/`entityCount`/`chunkCount`(各 region 最近值之和)、`sampleCount`(各 region 报告的 collected ticks 之和)、TPS/MSPT 的 avg/p95/p99 六个统计字段(对当前已观测 region 的代表值计算，不把多个 region 样本拼成全局值，也不等同于 global region 健康度)。Folia region 的 p95/p99 代表值仍是最差段均值近似，不是逐 tick 精确分位。
 
-**Prometheus 对应指标**(前缀 `serverprobe_`):region 级 `folia_observed_region_players`/`folia_observed_region_entities`/`folia_observed_region_chunks`/`folia_observed_region_samples`/`folia_observed_region_tps`/`folia_observed_region_mspt_seconds`(labels: `world`/`folia_region_id`/`region`/`observed`/`chunk_x`/`chunk_z`,分位值带 `quantile`);世界汇总级 `folia_observed_world_regions`/`folia_observed_world_players`/`folia_observed_world_entities`/`folia_observed_world_chunks`/`folia_observed_world_samples`/`folia_observed_world_tps`/`folia_observed_world_mspt_seconds`(label: `world`)。Folia 全局 `tps`/`mspt_seconds` 由 global region 采样器供给,采样失败降级时不导出;region 序列指标绝不回填进全局行。
+**Prometheus 对应指标**(前缀 `serverprobe_`):region 级 `folia_observed_region_players`/`folia_observed_region_entities`/`folia_observed_region_chunks`/`folia_observed_region_samples`/`folia_observed_region_tps`/`folia_observed_region_mspt_seconds`(labels: `world`/`folia_region_id`/`region`/`observed`/`chunk_x`/`chunk_z`,分位值带 `quantile`);世界汇总级 `folia_observed_world_regions`/`folia_observed_world_players`/`folia_observed_world_entities`/`folia_observed_world_chunks`/`folia_observed_world_samples`/`folia_observed_world_tps`/`folia_observed_world_mspt_seconds`(label: `world`)。Folia 全局 `tps`/`mspt_seconds` 仅由 `FOLIA_GLOBAL_REGION` 的 global region 采样器供给，表示非区域化工作 tick 健康度、不含各 region 计算负载；采样失败降级时不导出。region 序列指标绝不回填进全局行，Folia 的 p95/p99 行按最差段均值近似解释。
 
 **`ProxyMetrics`**(仅代理端):`totalOnline: Int`、`backends: List<BackendServer>`(`BackendServer` = `name` + `online`)。
 
@@ -169,12 +169,12 @@ Authorization: Bearer <token>
 - **统一前缀** `serverprobe_`。
 - 每条时间序列附带两个公共 label:`serverId`(实例标识)、`platform`(`BUKKIT`/`BUNGEE`/`VELOCITY`)。
 - 时间单位一律转换为**秒**(`*_seconds` / `*_seconds_total`)。
-- **不可用字段不导出时间序列**:数值哨兵 -1(如 `heapMaxBytes`、世界各计数)、-1.0(CPU 占用率)、可空字段 null(如 Folia 下 TPS/MSPT)对应行**整行跳过**,而非导出占位值。
+- **不可用字段不导出时间序列**:数值哨兵 -1(如 `heapMaxBytes`、世界各计数)、-1.0(CPU 占用率)、可空字段 null(如采样器熔断或尚无报告时的 Folia TPS/MSPT)对应行**整行跳过**,而非导出占位值。Folia 可用的全局行使用 `FOLIA_GLOBAL_REGION` 口径，不把 region 明细回填为全局值。
 
 覆盖维度(去前缀短名,实际名带 `serverprobe_` 前缀):
 
 - **JVM**:`heap_used_bytes`、`heap_committed_bytes`、`heap_max_bytes`、`nonheap_used_bytes`、`nonheap_committed_bytes`、`nonheap_max_bytes`、`memory_pool_used_bytes`/`memory_pool_max_bytes`(label `pool`)、`gc_count_total`/`gc_time_seconds_total`(label `gc`,counter)、`gc_young_count_total`/`gc_young_time_seconds_total`/`gc_old_count_total`/`gc_old_time_seconds_total`(counter)、`threads`/`threads_daemon`/`threads_peak`/`threads_deadlocked`、`classes_loaded`(gauge)/`classes_loaded_total`(counter)、`process_cpu_load`/`system_cpu_load`、`uptime_seconds`。
-- **服务器**(仅服务端):`tps`(label `window` = 1m/5m/15m)、`mspt_seconds`(label `quantile` = avg/p95/p99)、`players_online`、`players_max`、`server_uptime_seconds`、`world_loaded_chunks`/`world_entities`/`world_tile_entities`(label `world`)。
+- **服务器**(仅服务端):`tps`(labels `window` = 1m/5m/15m、`source` = `TickSampleSource` 固定枚举名，含 `FOLIA_GLOBAL_REGION`)、`mspt_seconds`(labels `quantile` = avg/p95/p99、`source` = `TickSampleSource` 固定枚举名，含 `FOLIA_GLOBAL_REGION`)、`players_online`、`players_max`、`server_uptime_seconds`、`world_loaded_chunks`/`world_entities`/`world_tile_entities`(label `world`)。`source` 仅为 TPS/MSPT 时间序列的 tick 来源维度，不是所有指标的公共 label。
 - **启动画像**(FR-25,仅内存存在最近一次启动画像时导出;代理端无画像不导出):`startup_total_seconds`、`startup_plugin_seconds`(label `plugin`,**与 `/probe startup` 的慢插件榜同源同截**:来源经 `SlowPluginRanking` 择优——Incision 精确 > agent 实测 > 日志解析近似——并同样截断到 `startup.top-n` 条)、`startup_world_seconds`(label `world`)。
 - **代理端**(仅代理端):`proxy_players_online`、`proxy_backend_players_online`(label `backend`)。
 
@@ -191,7 +191,7 @@ Authorization: Bearer <token>
 | --- | --- | --- | --- |
 | `health` | 总体概览:TPS(1m)/MSPT(avg)/堆已用·最大/CPU/在线人数/运行时长。 | `serverprobe.command.health` | 服务器维度字段在代理端为 N/A。尚无采样时提示采集中。 |
 | `startup` | 最近一次启动画像:总时长、慢插件 Top-N、各世界耗时、与上次对比;挂载 agent 后追加库下载/主线程热点/配置·事件·命令耗时 Top-N。 | `serverprobe.command.startup` | 无画像时提示"尚无启动画像"。Top-N 取 `startup-top-n`(默认 5)。agent 增强段需 `-javaagent`。 |
-| `tps` | TPS(1/5/15 分钟)与 MSPT(avg/p95/p99),并附近 N 份快照的聚合补充行(FR-03)。 | `serverprobe.command.tps` | 字段 null(采样熔断/不可用)显示 N/A;Folia 全局值取 global region tick 健康度并附已观测 region 明细;代理端无此指标。聚合窗口取 `aggregation.window`(默认 12)。 |
+| `tps` | TPS(1/5/15 分钟)与 MSPT(avg/p95/p99),并附近 N 份快照的聚合补充行(FR-03)。 | `serverprobe.command.tps` | 字段 null(采样熔断/不可用)显示 N/A;Folia 全局值取 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度（不含各 region 的计算负载）并附已观测 region 明细；Folia p95/p99 为最差段均值近似；代理端无此指标。聚合窗口取 `aggregation.window`(默认 12)。 |
 | `gc` | GC(young/old 的 count/timeMs)+ 堆/非堆/各内存池。 | `serverprobe.command.gc` | JVM 指标全平台通用,代理端同样可用。 |
 | `world` | 各世界:已加载区块数、实体数、方块实体数(FR-02)。 | `serverprobe.command.world` | 代理端无此指标;worlds 未采样时提示采集中;Folia 受限项(-1)显示 N/A。 |
 | `proxy` | 代理端总在线 + 各子服在线明细、子服 RTT/可达性、玩家路由与每玩家 ping。 | `serverprobe.command.proxy` | 仅代理端有数据;在服务端提示"此为服务端,请在 BungeeCord 执行"。 |

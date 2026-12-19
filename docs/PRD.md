@@ -53,12 +53,12 @@
 | FR-09 | 业务对接 agent（JBIS）：经反向 WS 桥承接业务命令路由到业务插件 Provider 执行并回执、业务事件上报，事故域隔离 | P2 | 已交付@v0.2.0 |
 | FR-10 | 内置业务集成模块化：MultiCurrencyEconomy / AllinInventorySync 独立 Gradle 模块，发布时合入单 jar（**已由 FR-37 移除**，改为第三方插件自注册） | P2 | 已交付@v0.3.0 |
 | FR-11 | 全平台网络流量与数据包取证：双向 bytes/s、packets/s、包类型计数，本地 SQLite 白名单取证 | P2 | 已交付@v0.3.0 |
-| FR-12 | Folia 已观测 region TPS/MSPT 明细与世界汇总 | P2 | 已交付@v0.3.0 |
+| FR-12 | Folia 已观测 region TPS/MSPT 明细与世界汇总；全局栏位独立使用 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度，不含各 region 计算负载 | P2 | 已交付@v0.3.0 |
 | FR-13 | Velocity 3.1.1–4.x 平台支持（单 jar、双编译门、Java 8 入口） | P2 | 已交付@v0.3.0 |
 | FR-14 | 外部 MCP 深度诊断控制：内嵌 Arthas Core（默认关闭、明确授权控制面） | P2 | 已交付@v0.3.0 |
 | FR-15 | MCP 插件维度诊断入口：列出全部已加载插件（名称/版本/ClassLoader/状态），按插件查看类清单、线程栈、CPU 热点，无需手敲类名 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机） |
 | FR-16 | MCP 日志流式检索：tail 读取 `logs/latest.log`，支持关键字过滤与分页，只读 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机） |
-| FR-17 | MCP 区块/实体明细：`server_status` 按世界输出区块分布、实体类型分布与总数；Folia/低版本降级 N/A | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows 真机；Folia 降级待验） |
+| FR-17 | MCP 区块/实体明细：`server_status` 按世界输出区块分布、实体类型分布与总数；Folia 仅实体/方块实体字段按既有 N/A 口径降级，global tick 仍使用 `FOLIA_GLOBAL_REGION` | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows 真机；Folia 实体字段降级待验） |
 | FR-18 | MCP 二进制产物安全回传：新增 `artifact_read_binary`（Base64 编码二进制分块读取），heapdump/profiler 产物可下载 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机） |
 | FR-19 | MCP 补丁前自动备份：`redefine`/`retransform` 前自动备份原始字节码，可回滚/对比 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机，含非法名拒绝） |
 | FR-20 | MCP 在线玩家诊断明细：按玩家名查询在线玩家的位置/血量/背包摘要/所在区块与事件链路聚合；默认开启（随 MCP 开关），鉴权+审计+不落库 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机，离线降级） |
@@ -135,7 +135,7 @@
 | 验收项 | 判据 | 维度 | 状态 |
 |---|---|---|---|
 | 启动剖析（FR-01） | `/probe startup` 输出总时长、慢插件 Top-N、各世界耗时、与上次对比；挂 `-javaagent` 后精确耗时升级、`/probe flamegraph` 导出自包含 HTML、`/probe http` 回看外呼 | 真机 | ✅ 已确认（v0.2.0） |
-| 指标采集（FR-02） | `/probe health/tps/gc/world/ping/proxy/cpu` 输出真实数据；TPS/MSPT 在 Paper/低版本/Folia 各路径降级正确；Folia 全局 TPS 为 N/A（**2026-12 修订**：改判 global region tick 健康度有值，见 ADR-0005 修订注记） | 真机 | ✅ 已确认（v0.2.0） |
+| 指标采集（FR-02） | `/probe health/tps/gc/world/ping/proxy/cpu` 输出真实数据；TPS/MSPT 在 Paper/低版本/Folia 各路径降级正确；Folia 全局字段使用 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度（不含各 region 的计算负载），链路失败才按 null/N/A 降级 | 真机 | ✅ 已确认（v0.2.0） |
 | 存储聚合（FR-03） | 启动画像 JSON + 指标历史 JSONL 落盘、滚动与清理正确；TPS 滑窗 / MSPT 分位 / GC 差分聚合正确 | 单测 + 真机 | ✅ 已确认（v0.2.0） |
 | 数据呈现（FR-04） | 四通道可用；Prometheus token + IP 鉴权、端口占用优雅降级；Web 面板三页鉴权 + 绑定地址 | 真机 | ✅ 已确认（v0.2.0） |
 | 告警（FR-05） | 阈值触发、防抖（持续 N 周期）、恢复状态机、三通道输出 | 单测 + 真机 | ✅ 已确认（v0.2.0） |
@@ -145,7 +145,7 @@
 | 业务桥（FR-09） | fixture 完成桥握手、命令路由/回执、业务事件、失败/超时后恢复；Provider 事故域隔离 | 真机 E2E | ✅ 已确认（v0.2.0） |
 | 内置集成（FR-10） | 真实 MCE 1.2.0 / AIS 2.1.0-SNAPSHOT 注入与双缺失/单缺失场景 E2E 通过（该能力已由 FR-37 移除，历史验收记录保留） | 真机 E2E | — 能力已由 FR-37 移除（v0.8.0 起不再提供） |
 | 网络取证（FR-11） | 六平台真实协议 E2E 全 PASS（速率/包类型/白名单/脱敏/分页/清理/驱动缺失降级）；v0.8.0 起默认关闭、按需经 `/probe forensics on` 开启 | 真机 E2E | ✅ 已确认（v0.8.0） |
-| Folia region（FR-12） | 双真实 bot 验证隔离 region、受控负载 p95、世界汇总、全局 N/A、离开后过期 | 真机 E2E | ✅ 已确认（v0.8.0） |
+| Folia region（FR-12） | 双真实 bot 验证隔离 region、受控负载 p95、世界汇总、`FOLIA_GLOBAL_REGION` 全局 tick 健康度与 source、离开后过期；全局栏位不回填 region 计算负载 | 真机 E2E | ✅ 已确认（v0.8.0） |
 | Velocity（FR-13） | 3.1.1 / 3.5.1 / 4.1.0（JDK25）三组真机矩阵 PASS | 真机 E2E | ✅ 已确认（v0.8.0） |
 | MCP 诊断（FR-14） | Java 8/21/25 × 六平台七组真机场景 PASS；默认关闭不监听；动态 attach 失败降级 | 真机 E2E + 单测 | ✅ 已确认（v0.8.0） |
 | MCP 运行期开关（FR-24） | 全程不重启：状态查询、控制台放行、端点开启后工具可用（验收时 42，当前 44）、Arthas 加载/卸载/二次加载、端口释放与重开、重复开关幂等；5 轮开关零线程泄漏；`mcp.enabled=true` 时启动期行为不变 | 真机 + 单测 | ✅ 已确认（v0.8.0） |
@@ -171,8 +171,8 @@
 
 | 术语 | 含义 |
 |---|---|
-| TPS | 每秒 tick 数（理想 20）；**Folia 为 per-region，无全局值** |
-| MSPT | 单 tick 耗时（毫秒），>50ms 即掉 tick；关注 p95/p99 |
+| TPS | 每秒 tick 数（理想 20）；Folia 的全局栏位为 `FOLIA_GLOBAL_REGION` 的 global region 健康度（不含各 region 计算负载），另有 per-region 明细 |
+| MSPT | 单 tick 耗时（毫秒），>50ms 即掉 tick；Paper/自采样为分位统计，Folia 的 p95/p99 是 `TickData` 最差 5%/1% 段均值的近似语义 |
 | 启动画像（Startup Profile） | 一次启动的结构化耗时报告（总时长 + 分段 + 慢插件榜 + 世界耗时 + JVM 参数快照） |
 | 指标快照（Metric Snapshot） | 某时刻一组运维指标的采样值 |
 | 采集器（Collector） | 采集某类指标的组件，平台无关接口 + 平台/版本实现 |

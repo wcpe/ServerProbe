@@ -4,8 +4,6 @@
 
 已被 [ADR-0023](0023-folia-current-region-identity.md) 取代（原决策历史保留）
 
-> **修订注记（2026-12）**：本文「Folia 全局 TPS/MSPT 始终为 N/A」的表述已被取代，现行口径见 [ADR-0005](0005-tps-mspt-self-built-sampler.md) 修订注记（全局栏位改报 global region `TickData` 健康度）。
-
 ## 背景
 
 Folia 没有全局主线程或全局 TPS；公共调度器只能把工作放到指定位置，不能代表 region tick 时延。FR12 要求每个有在线玩家的真实 region 产出 TPS/MSPT 的均值、p95、p99，并避免枚举所有无玩家 region。

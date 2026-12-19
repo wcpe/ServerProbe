@@ -128,15 +128,15 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 |---|---|---|
 | Paper(支持 `getTPS()`) | `Bukkit.getTPS()` | `Bukkit.getAverageTickTime()` + 每 tick `nanoTime` 直方图算分位 |
 | 老版本/纯 CraftBukkit(无 `getTPS()`) | `nmsProxy` 读 `MinecraftServer.recentTps[]`,或自建 tick 任务采样 | 自建 tick 采样 |
-| **Folia** | **global region tick 健康度**：`RegionizedServer.getGlobalTickData()` 的原生 `TickData`（1m/5m/15m 窗口，官方 `/tps` 同口径，source=`FOLIA_GLOBAL_REGION`）+ per-region 明细；装配失败时降级 N/A | 同一原生 `TickData` 的 `timePerTickData` 分位段 |
+| **Folia** | **global region tick 健康度**：`RegionizedServer.getGlobalTickData()` 的原生 `TickData`（1m/5m/15m 窗口，官方 `/tps` 同口径，source=`FOLIA_GLOBAL_REGION`），只反映非区域化工作、**不含各 region 的计算负载**；另有 per-region 明细；装配失败时降级 N/A | 同一原生 `TickData` 的 `timePerTickData` 全部/最差 5%/最差 1% 段均值，字段 p95/p99 为近似分位而非逐 tick 精确分位 |
 
 ### 7.4 已观测 region 指标(FR-12)
 
 `FoliaObservedRegionService` 经 `ThreadedRegionizer.computeForAllRegions`（读锁保护、任意线程安全）枚举全部 region，直接读取每个 `RegionScheduleHandle` 原生 `TickData` 的 1m 窗口报告与 `RegionStats` 计数（实体/玩家/区块），不再监听 tick 事件手工计时。实现位于独立子模块 `platform-bukkit-folia`（Java 17 编译，compileOnly `cn.allinmc:folia-server`/`folia-api`）：枚举、TickData、RegionStats 访问走编译期直编的 `threadedregions` 补丁类型（跨映射同名），唯一必须穿过 `net.minecraft` 的「世界句柄与中心区块坐标」由 `FoliaRegionBridge` 在运行时按实际成员解析——同一份字节码兼容 Mojang/Spigot 等任意映射，不再按映射系拆变体。运行时按 `Folia.isFolia` 经 `Class.forName` 装配——按名加载只是平台隔离手段，加载后接口内调用走普通虚方法分派。
 
-玩家数大于零的 region 才写入 `FoliaRegionTickBuffer` 的有界滚动窗口。窗口以 region id、世界和中心区块区分；合并、拆分或坐标变化会创建新的单调 `regionSequence`，旧窗口在 `folia.observed-region-expire-seconds`（默认 60 秒）后自然过期。每条 `ObservedRegionMetrics` 提供原始 Folia region id、序号、坐标、玩家数、样本数及 TPS/MSPT avg/p95/p99；`ObservedRegionWorldMetrics` 按全部真实 tick 样本合并，不把多个 region 伪装为全局值。
+玩家数大于零的 region 才写入 `FoliaRegionTickBuffer` 的有界滚动窗口。窗口以 region id、世界和中心区块区分；合并、拆分或坐标变化会创建新的单调 `regionSequence`，旧窗口在 `folia.observed-region-expire-seconds`（默认 60 秒）后自然过期。每条 `ObservedRegionMetrics` 提供原始 Folia region id、序号、坐标、玩家数、样本数及 TPS/MSPT avg/p95/p99；其中 p95/p99 是 Folia 原生 `TickData` 最差 5%/1% 段均值的近似分位语义。`ObservedRegionWorldMetrics` 对当前已观测 region 的代表值计算汇总，不把多个 region 样本拼成 global region 或伪装为全局值。
 
-同一快照由 `/probe tps`、Prometheus、Web 总览和 FR-08 `ServerProbeApi.read()` 读取；全局 TPS/MSPT 呈现 global region 的 tick 健康度（不含各 region 的计算负载），逐 region 明细独立成段。实现与真实验收证据见 [FR-12 规格](specs/folia-observed-regions.md) 和 [ADR-23](adr/0023-folia-current-region-identity.md)。
+同一快照由 `/probe tps`、Prometheus、Web 总览和 FR-08 `ServerProbeApi.read()` 读取；全局 TPS/MSPT 使用 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度（不含各 region 的计算负载），逐 region 明细独立成段，region 序列指标绝不回填全局行。映射相关的世界句柄、regionizer 和中心区块坐标由 `FoliaRegionBridge` 运行时解析，详见 [ADR-0033](adr/0033-folia-global-region-and-mapping-agnostic-bridge.md)；实现与真实验收证据见 [FR-12 规格](specs/folia-observed-regions.md) 和 [ADR-23](adr/0023-folia-current-region-identity.md)。
 
 ### 7.5 实体/区块采集
 - 非 Folia:`submit{}`(同步)遍历 `world.getEntities()`/`getLoadedChunks()`。
@@ -232,6 +232,7 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 | ADR-26 | Velocity 采用共享源码与双实际兼容编译门 | 已接受 | [0026](adr/0026-velocity-shared-source-dual-compile-gates.md) |
 | ADR-27 | SQLite JDBC 驱动改为发行 jar 内嵌闭包 | 已接受 | [0027](adr/0027-sqlite-jdbc-embedded-runtime-closure.md) |
 | ADR-32 | Kotlin 运行时环境内嵌发行 jar | 已接受 | [0032](adr/0032-kotlin-runtime-embedded.md) |
+| ADR-33 | Folia global region tick 口径与映射无关桥接 | 已接受；局部取代 ADR-0005 的 Folia 全局实现与 ADR-0023 的「全局 N/A」后果 | [0033](adr/0033-folia-global-region-and-mapping-agnostic-bridge.md) |
 
 > ADR-11 的详细**技术论证**见下文 §13(架构叙述视角);其**决策记录**见 [ADR-11](adr/0011-optional-premain-startup-agent.md)。
 
