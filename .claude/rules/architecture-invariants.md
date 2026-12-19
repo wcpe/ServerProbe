@@ -27,7 +27,7 @@
 
 ## 4. 技术栈锁定
 
-- 语言/框架：**Kotlin 2.1.0 / TabooLib 6.3.0 / taboolib-ioc 0.0.6**；核心编译 **Java 8 target**（覆盖 1.8–1.21.x 全 JRE）。**`api` 模块为纯 Java + Lombok**（对外公开契约、零 Kotlin metadata，ADR-13）；core/platform/plugin 仍 Kotlin。
+- 语言/框架：**Kotlin 2.1.0 / TabooLib 6.3.0-wcpe.11 / taboolib-ioc 1.3.1**；核心编译 **Java 8 target**（覆盖 1.8–1.21.x 全 JRE）。**`api` 模块为纯 Java + Lombok**（对外公开契约、零 Kotlin metadata，ADR-13）；core/platform/plugin 仍 Kotlin。**toolchain 例外**：`platform-bukkit-folia`（Java 17）——直接编译期绑定 `io.papermc.paper.threadedregions` 补丁/record 类型（`TickData` 等）且只在 Folia（Java 17+）上经平台门装配，Java 8 服务器永不加载，见 ARCHITECTURE §2 模块表与 ADR-0033。**映射无关（不变量）**：region 采集只允许编译期绑定 `threadedregions` 补丁类型（跨映射同名）；必须经过 `net.minecraft` 的少数接触点（`CraftWorld#getHandle` 世界句柄、`regioniser` 字段、中心区块坐标）由 `FoliaRegionBridge` 在运行时按实际成员解析（record 访问器 `x()/z()` → `getX()/getZ()` → 字段 `x/z` → 字段 `e/f` → 恰好两个 int 实例字段的顺序兜底），Mojang/Spigot/未来新映射共用同一份字节码——**禁止**把 `net.minecraft` 类型名写回实现字节码（由 `FoliaRegionBridgeTest` 的字节码扫描守护），解析失败必须抛 `FoliaRegionAccessError`（`LinkageError`）一次性熔断，绝不静默吞成空数据。
 - 调度一律走 TabooLib `submit()/submitAsync()`（已原生适配 Folia），**严禁直接 `Bukkit.getScheduler()`**（ADR-4）。
 - TPS/MSPT 经自研 `ServerTickSampler` 抽象多实现（ADR-5）；NMS 访问优先反射（`nmsClass`/`getProperty`），避免直接 `extends` 高版本类型而被迫抬 toolchain（ADR-3）。
 - 分发形态：**单 jar 多端**（ADR-6）；启动 agent 与插件为**二合一 jar**（ADR-11）。

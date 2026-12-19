@@ -41,13 +41,15 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      # 与 ci.yml 一致：Gradle 运行于 JDK 21，编译 toolchain 用 JDK 8
-      - name: 安装 JDK 8 与 21
+      # 与 ci.yml 一致：Gradle 运行于 JDK 21，编译 toolchain 用 JDK 8 与 17
+      #（platform-bukkit-folia 与 e2e:harness-folia 强制 toolchain 17）。
+      - name: 安装 JDK 8、17 与 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: |
             8
+            17
             21
 
       - name: 配置 Gradle(含缓存)
@@ -57,4 +59,4 @@ jobs:
       # 受检产物（各模块 main 源集 + 发行 jar）已声明为任务输入，Gradle 会自行先构建它们，
       # 因此不需要单独跑一次 build。
       - name: 扫描字节码版本
-        run: ./gradlew verifyBytecodeGate --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_21_X64
+        run: ./gradlew verifyBytecodeGate --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64

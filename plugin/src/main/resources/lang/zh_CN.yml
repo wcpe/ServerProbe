@@ -54,6 +54,8 @@ command-startup-compare-none: "§8无基线对比(首次启动,尚无上一份�
 
 # tps 详情
 command-tps-title: "§6===== §eTPS / MSPT §6====="
+command-tps-source: "§7数据来源: §f{0}"
+command-tps-source-folia: "§8FOLIA_GLOBAL_REGION 表示 global region tick 健康度,不含各 region 的计算负载。"
 command-tps-line: "§7TPS  §71分钟: §f{0}  §75分钟: §f{1}  §715分钟: §f{2}"
 command-mspt-line: "§7MSPT §7平均: §f{0}  §7p95: §f{1}  §7p99: §f{2}"
 # tps 聚合补充行(近 N 份快照跨快照统计)

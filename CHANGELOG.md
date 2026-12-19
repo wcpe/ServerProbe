@@ -14,15 +14,21 @@
 ### 新增
 
 - Folia 已观测 region 明细补齐实体/区块计数（FR-49）：region 明细与世界汇总新增 `entityCount`/`chunkCount` 字段，API 快照、Prometheus（`serverprobe_folia_observed_region_entities`/`_chunks` 与世界汇总级同名指标）、Web 面板、`/probe tps` 命令与 MCP 世界明细四通道一致透出；字段口径与命名文档化进 docs/API.md。
+- Folia 全局 tick 口径统一为 `FOLIA_GLOBAL_REGION`：全局 TPS/MSPT 读取 global region 原生 `TickData`，与官方 `/tps` 全局行同源但不含各 region 的计算负载；Folia p95/p99 明确为最差 5%/1% 段均值的近似分位语义，region 明细不回填全局行。
+- Folia region 采集改为映射无关桥接：`platform-bukkit-folia` 通过 `FoliaRegionBridge` 运行时解析 Mojang/Spigot reobf 的世界句柄、regionizer 与中心区块坐标，同一份字节码不再按映射拆变体；解析失败可诊断并熔断，不静默生成空数据。
+
+### 修复
+
+- Folia 验证链路修复：E2E 改为断言 `FOLIA_GLOBAL_REGION` source、按世界/中心区块匹配 region，补齐 Spigot reobf 与 Mojang 映射桥接的字节码守护，并将映射解析失败从静默空数据改为可观测的一次性降级；同步校正 API、命令、Prometheus、Web 和规格验收口径。
 
 ## [0.8.0] - 2026-12-09
 
 ### 新增
 
 - FR-50 深钻数据面补齐：新增 network_forensics_query/network_forensics_status 取证查询 MCP 工具与 channel 频道过滤；thread_top/thread_dump 支持线程名与状态过滤；log_tail/log_search 支持级别过滤；player_lookup 补 ping 字段；MCP 深钻契约文档化至 docs/MCP.md。
-||||||| parent of 1b66b25 (docs(fr51): 基准负载发生器入库化与文档同步)
 
-- FR-51 全面性能优化（画像驱动）：代理身份解析反射查找按类缓存消除每包全方法表拷贝；十六进制编码线程缓冲复用消除每包中间数组分配；四维画像基线与对比方法论入库（e2e-bot/src/floodLoad.js 可复跑）。- **serverops 业务域运维动作集**：Bukkit 端经业务桥暴露服务器、玩家、世界、插件与固定清单配置文件的读写动作；写动作默认关闭，必须由实例本机 `config.yml` 显式设置 `serverops.write-enabled=true`，控制台执行还需额外设置 `serverops.command-execute-enabled=true`，两类键结构性禁止远程配置下发。配置写回保留注释、权限与备份，坏 YAML 拒绝落盘；主线程动作超时后未开始的会取消，已开始的以 `OPERATION_IN_PROGRESS` 和 `operation.status` 暴露最终状态。
+- FR-51 全面性能优化（画像驱动）：代理身份解析反射查找按类缓存消除每包全方法表拷贝；十六进制编码线程缓冲复用消除每包中间数组分配；四维画像基线与对比方法论入库（e2e-bot/src/floodLoad.js 可复跑）。
+- **serverops 业务域运维动作集**：Bukkit 端经业务桥暴露服务器、玩家、世界、插件与固定清单配置文件的读写动作；写动作默认关闭，必须由实例本机 `config.yml` 显式设置 `serverops.write-enabled=true`，控制台执行还需额外设置 `serverops.command-execute-enabled=true`，两类键结构性禁止远程配置下发。配置写回保留注释、权限与备份，坏 YAML 拒绝落盘；主线程动作超时后未开始的会取消，已开始的以 `OPERATION_IN_PROGRESS` 和 `operation.status` 暴露最终状态。
 - **托管模式（外部控制面托管，需求 FR-42~FR-47）**：身份文件 `agent-identity.json` 即托管开关（原子写、截断不崩、存量 `bridge` 段自动迁移并备份）；探针配置全部键改为经配置源解析（托管缓存 > `config.yml` > 默认值），配置键按安全/危险/禁止远程三档分级；下行 `config_push` 做版本与档位校验后后台原子应用，三项自检失败自动回退上一版并回执原因；周期上行 `config_state` 区分网络不可达（`degraded`）与凭据被拒（`unauthorized`，不降级到文件配置）；指标改为经反向 WS 推送 `metric_snapshot`（另支持 `metrics_now` 按需推送）。
 - **托管模式零监听端口**：托管下 `metrics` / `web` / `mcp` 三个本地监听面按**运行模式**强制关断（不看配置值），独立模式行为与改造前一致。
 - **MCP 经插件桥**：托管模式新增 `core.mcp` 动作，`payload` 为完整 JSON-RPC 2.0 请求、回执 `output` 为 JSON-RPC 响应；工具面/工件工作区/审计与本地端点共用同一装配，零监听端口下保住事故诊断能力。

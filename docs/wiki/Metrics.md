@@ -24,8 +24,8 @@
 
 | 指标 | 说明 |
 |---|---|
-| TPS | 1/5/15 分钟；Paper 走 `Bukkit.getTPS()`，低版本 NMS 反射或自采样兜底；**Folia 全局 N/A** |
-| MSPT | 均值/p95/p99；Paper 原生或自研 tick 时钟直方图兜底 |
+| TPS | 1/5/15 分钟；Paper 走 `Bukkit.getTPS()`，低版本 NMS 反射或自采样兜底；**Folia 全局值取 global region 的 tick 健康度**（source=`FOLIA_GLOBAL_REGION`，不含各 region 计算负载） |
+| MSPT | 均值/p95/p99；Paper 原生或自研 tick 时钟直方图兜底；Folia 使用 global/region 原生 `TickData`，p95/p99 为最差 5%/1% 段均值的近似分位 |
 | 在线人数 | 当前/最大 |
 | 世界负载 | 各世界已加载区块数、实体数、方块实体数（限频采样） |
 

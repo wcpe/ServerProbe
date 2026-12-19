@@ -140,8 +140,8 @@ val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse
             // 非 Paper 运行时首次调用即熔断降级，类本身可安全加载于全平台。
             ":platform:platform-bukkit-paper",
             ":platform:platform-bukkit-nms",
-            // Folia region 采集实现（Java 21 字节码）：只在 Folia 上经运行时装配加载，
-            // 其余平台的类加载器不会触碰它。字节码门禁对该包单独放行。
+            // Folia region 采集与全局 tick 采样实现（Java 17 字节码）：只在 Folia 上经运行时装配加载，
+            // 其余平台的类加载器不会触碰它。字节码门禁对该模块产物单独豁免。
             ":platform:platform-bukkit-folia",
             ":platform:platform-bungee",
             ":platform:platform-velocity",

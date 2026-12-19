@@ -10,7 +10,7 @@ import top.wcpe.mc.plugin.serverprobe.api.model.metrics.TickSample;
  * 本接口抽象多种采样途径,运行时按环境探测后选择对应实现:
  * - Paper:经官方 {@code getTPS()} 等 API;
  * - 老版本/纯 CraftBukkit:经 NMS 反射读取或自建采样;
- * - Folia:无全局值,标 N/A({@link #sample} 各数值字段返回 null)。
+ * - Folia:经原生 TickData 读取 global region 的 tick 健康度(实现装配失败时降级 N/A)。
  */
 public interface ServerTickSampler {
 

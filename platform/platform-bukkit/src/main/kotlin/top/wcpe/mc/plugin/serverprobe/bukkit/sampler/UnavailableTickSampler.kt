@@ -7,11 +7,11 @@ import top.wcpe.mc.plugin.serverprobe.api.sampler.ServerTickSampler
 /**
  * 无全局 tick 数据采样器(source = [TickSampleSource.UNAVAILABLE])。
  *
- * 用于 Folia:其调度为 per-region,不存在全局 TPS/MSPT 概念,且相关全局 API 已被移除。
- * 本实现不调用任何被移除的全局 API,[sample] 直接返回六个数值字段全为 null 的 [TickSample],
+ * 这是**降级兜底**实现:Folia 路径的全局 tick 采样器装配失败(实现类缺失或链接失败)时,
+ * 由 [TickSamplerFactory] 选用。正常情况下 Folia 的全局 TPS/MSPT 走
+ * [TickSampleSource.FOLIA_GLOBAL_REGION](global region 原生 TickData 口径),
+ * 本实现只在降级链路上出现,[sample] 返回六个数值字段全为 null 的 [TickSample],
  * 由呈现层据 source 标注 N/A。
- *
- * per-region 明细将于 M2 以纯增字段补充(见 [TickSample] KDoc)。
  */
 class UnavailableTickSampler : ServerTickSampler {
 

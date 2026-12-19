@@ -22,8 +22,8 @@ ServerProbe 的核心设计目标（G3）：**单 jar 覆盖 Bukkit 系 1.8–1.
 
 | 能力 | Bukkit 系 | Folia | 代理端 |
 |---|---|---|---|
-| TPS | Paper API / NMS 反射 / 自采样 | **全局 N/A** + 已观测 region 明细 | 无此概念 |
-| MSPT | Paper / 自研直方图兜底 | per-region 明细 | 无此概念 |
+| TPS | Paper API / NMS 反射 / 自采样 | global region 健康度（`FOLIA_GLOBAL_REGION`，原生 TickData，不含各 region 计算负载）+ 已观测 region 明细 | 无此概念 |
+| MSPT | Paper / 自研直方图兜底 | global region `TickData` 健康度 + 已观测 region 明细；p95/p99 为最差 5%/1% 段均值的近似分位 | 无此概念 |
 | 调度 | TabooLib `submit` | TabooLib `submit`（原生适配） | 各自调度 |
 | 世界/实体 | Bukkit API | `callRegion{}` 逐区域 | 不采集 |
 | 网络取证 | ✅ | ✅ | ✅ |

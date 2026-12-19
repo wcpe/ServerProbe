@@ -13,7 +13,7 @@
 
 - **定位启动慢**：记录启动总时长、生命周期、世界加载和插件启用耗时，并可与上次启动画像对比。
 - **采集运行指标**：JVM、GC、线程、CPU、TPS、MSPT、在线人数与世界负载统一采集、聚合和落盘。
-- **正确观测 Folia**：全局 TPS/MSPT 明确为 N/A；对含玩家的真实 region 输出 TPS/MSPT 分位、世界汇总与过期状态。
+- **正确观测 Folia**：全局栏位使用 `FOLIA_GLOBAL_REGION` 的 global region `TickData` 健康度（不含各 region 的计算负载），并对含玩家的真实 region 输出独立明细、世界汇总与过期状态；Folia 的 p95/p99 为原生最差段均值的近似语义。
 - **网络取证**：Bukkit 系、BungeeCord 与 Velocity 全平台采集双向流量与包速率；本地 SQLite 保存重要包证据，Prometheus 只输出脱敏聚合，完整 IP/载荷仅经鉴权的 Web 面板与只读 API 可查。
 - **观测代理网络**：BungeeCord 与 Velocity 提供子服在线、RTT、可达性、玩家路由和玩家 ping。
 - **业务插件自助接入**：探针只做业务面板与业务插件之间的路由中介，不内置任何业务域实现；第三方插件经 `api` 的 `ServerProbeAPI.businessHost()` 自行注册命令与事件。
@@ -38,7 +38,7 @@
 |---|---|
 | `/probe health` | 查看健康概览 |
 | `/probe startup` | 查看启动画像与历史对比 |
-| `/probe tps`、`/probe gc`、`/probe world` | 查看 TPS、GC 与世界指标；Folia 的 `/probe tps` 另含已观测 region 明细 |
+| `/probe tps`、`/probe gc`、`/probe world` | 查看 TPS、GC 与世界指标；Folia 的 `/probe tps` 使用 `FOLIA_GLOBAL_REGION` 全局健康度并另含已观测 region 明细 |
 | `/probe ping`、`/probe proxy`、`/probe cpu` | 查看网络、代理与 CPU 归因 |
 | `/probe flamegraph`、`/probe http` | 查看启动火焰图与近期外呼（需启动 agent） |
 | `/probe mcp <on\|off\|status>`、`/probe mcp arthas <on\|off>` | 运行期起停 MCP 控制面与内嵌 Arthas（仅控制台/RCON；只作用于当前运行期，不写回配置） |
@@ -87,7 +87,7 @@ incision:
 | Paper 26.2 + JDK 25 | 加载、只读 API 门面快照与启动画像（MC 新版本号方案） |
 | Spigot 1.8.8 + Java 8 | 加载、JVM、TPS/MSPT、玩家与世界指标 |
 | Spigot 1.20.1 | 网络取证、MCP 诊断（Arthas 3.1.1 路径见 Java 8 验收） |
-| Folia 1.21.4 + JDK 21 | 加载、JVM/玩家/世界指标；全局 TPS 按设计为 N/A；已观测 region 明细（详见 [`docs/specs/folia-observed-regions.md`](docs/specs/folia-observed-regions.md)）、网络取证与 MCP 诊断 |
+| Folia 1.21.4 + JDK 21 | 加载、JVM/玩家/世界指标；`FOLIA_GLOBAL_REGION` 全局 tick 健康度（不含各 region 的计算负载）；已观测 region 明细（详见 [`docs/specs/folia-observed-regions.md`](docs/specs/folia-observed-regions.md)）、网络取证与 MCP 诊断 |
 | BungeeCord 1.19-R0.1 #1700 + Java 8 | 加载、`/probe proxy` 与 Prometheus；另经验收网络取证与 MCP 诊断 |
 | BungeeCord #2088 + 两个 Paper 后端 | 在线数、RTT/可达性、切服路由与玩家 ping |
 | Velocity 3.1.1 / 3.5.1 / 4.1.0（JDK25） | 加载、指标、后端 RTT/可达性、切服路由、玩家 ping、网络取证（详见 [`docs/specs/velocity-platform.md`](docs/specs/velocity-platform.md)）；MCP 诊断 |

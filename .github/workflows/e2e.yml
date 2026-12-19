@@ -1,12 +1,12 @@
-# E2E 真机验收：在 mc-testkit 拉起的真实服务端（Paper/Spigot/BungeeCord/Velocity）上执行断言。
+# E2E 真机验收：在 mc-testkit 拉起的真实服务端（Paper/Spigot/Folia/BungeeCord/Velocity）上执行断言。
 # Spigot 冷启动明显偏慢，已单列成一步并在失败时自动重试一次（见该步骤注释），无需人工预热。
 #
 # 与 ci.yml 分开的原因：触发条件与代价不同。本工作流只做手动触发与推送 v* 标签时运行——
 # 单次要下载多个服务端 jar 并逐个启动真实服务器，耗时数十分钟且受网络波动影响，
 # 挂到 push/PR 上会让每个 PR 等待半小时并产生非代码缺陷导致的假红。
 #
-# 覆盖范围：无 bot、无需外部闭源插件的 8 个场景（第 1 批 3 个 + 第 2 批 5 个）。
-# 依赖 bot（mineflayer/Node）与真实业务插件的场景仍保留为本地验收，不进 CI。
+# 覆盖范围：无需外部闭源插件的场景，按批次串行执行；Folia 场景使用 mc-testkit 自带的
+# mineflayer/Node bot，依赖真实业务插件的场景仍保留为本地验收，不进 CI。
 #
 # 判据：唯一真源是 build/mc-testkit/results/<场景>.properties 中的 status=PASS，
 # gradle 退出码不能证明服务端内的断言通过，故末尾单独做结果文件断言。
@@ -53,6 +53,16 @@ jobs:
             17
             21
 
+      # bot 场景依赖 e2e-bot/package-lock.json 锁定的 mineflayer/minecraft-protocol，二者要求 Node >=22；
+      # mc-testkit 会在 launch*Bot 任务中自动执行 npm install，这里只固定 Node，不重复安装依赖。
+      - name: 安装 Node.js 22（E2E bot 场景）
+        if: inputs.scope != 'batch1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: e2e-bot/package-lock.json
+
       - name: 配置 Gradle(含缓存)
         uses: gradle/actions/setup-gradle@v4
 
@@ -88,6 +98,10 @@ jobs:
           :plugin:jar
           :e2e:fixture-core:jar
           :e2e:harness:jar
+          :e2e:harness-folia:jar
+          :e2e:harness-network-bukkit:jar
+          :e2e:harness-network-bungee:jar
+          :e2e:harness-network-velocity:jar
           :e2e:harness-managed-bungee:jar
           :e2e:harness-managed-velocity:jar
           :e2e:harness-mcp-bukkit:jar
@@ -154,6 +168,27 @@ jobs:
           echo "::error::Spigot 场景连续 2 次失败，不再重试"
           exit 1
 
+      # 第 2 批场景（Folia 1.21.4 · Mojang 映射）：两个场景按工作流步骤串行执行。
+      # folia-observed-regions 同时断言全局 tick 的 source=FOLIA_GLOBAL_REGION 与真实 region 明细；
+      # network-forensics-folia 验证 Mojang 映射下的入站自定义载荷取证。
+      # 这里固定的是 mc-testkit 的 Folia 1.21.4 验收场景；生产 1.20.1 reobf 不伪装成 CI 场景，
+      # 由部署验收覆盖。第二步显式 always()，避免第一场景失败时跳过网络取证结果。
+      - name: 第 2 批场景（Folia 1.21.4 · 已观测 region）
+        if: inputs.scope != 'batch1'
+        run: >-
+          ./gradlew
+          e2eFoliaObservedRegionsWithBot
+          --no-daemon --console=plain
+          -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
+
+      - name: 第 2 批场景（Folia 1.21.4 · 网络取证）
+        if: always() && inputs.scope != 'batch1'
+        run: >-
+          ./gradlew
+          e2eNetworkForensicsFoliaWithBot
+          --no-daemon --console=plain
+          -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
+
       # 第 3 批：托管模式·代理端（身份文件与模拟控制面都在代理进程内，无外部依赖）。
       # 两条必须**分两次 gradle 调用**：它们共用 build/mc-testkit/run-proxy，同一次调用内后一条铺代理模板
       # 会冲掉前一条的代理日志，结果文件也会在下一轮开始时被清空，失败时无法排障。
@@ -208,7 +243,7 @@ jobs:
           # 结果文件名为 <scenario>.properties，scenario 是 kebab-case 场景名（与 harness 内
           # 桩判定 MC_TESTKIT_E2E_SCENARIO 的字面量一致，不由 gradle 任务名推导）。
           # 清单按手动触发的范围收窄；标签推送没有 inputs，按全量校验。
-          EXPECTED_SCENARIOS: ${{ inputs.scope == 'batch1' && 'read-api storage-spi bridge-fixture' || 'read-api storage-spi bridge-fixture mcp-diagnostics-paper mcp-diagnostics-paper-java21 mcp-diagnostics-spigot mcp-diagnostics-bungee mcp-diagnostics-velocity managed-config-bungee managed-config-velocity managed-auth-reject' }}
+          EXPECTED_SCENARIOS: ${{ inputs.scope == 'batch1' && 'read-api storage-spi bridge-fixture' || 'read-api storage-spi bridge-fixture mcp-diagnostics-paper mcp-diagnostics-paper-java21 mcp-diagnostics-spigot mcp-diagnostics-bungee mcp-diagnostics-velocity managed-config-bungee managed-config-velocity managed-auth-reject folia-observed-regions network-forensics-folia' }}
         # 判定逻辑在 build-logic 的 serverprobe.ci-verification（原内联脚本的等价实现）：
         # 结果文件非 PASS、或期望场景根本没有结果文件，均以非零退出码失败。
         run: ./gradlew verifyE2eResults --console=plain

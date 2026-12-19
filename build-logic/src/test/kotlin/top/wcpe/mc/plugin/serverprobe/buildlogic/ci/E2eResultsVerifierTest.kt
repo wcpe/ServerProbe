@@ -61,6 +61,22 @@ class E2eResultsVerifierTest {
         assertTrue(outcome.lines.contains("[FAIL] a -> status=None"), "实际:${outcome.lines}")
     }
 
+    @DisplayName("忽略 mc-testkit 进程台账，但未知无状态结果仍判失败")
+    @Test
+    fun `进程台账不作为结果`(@TempDir root: File) {
+        val dir = File(root, "results")
+        writeResult(dir, "a", "status=PASS\n")
+        writeResult(dir, "process-ledger", "backend/folia.pid=1234\n")
+        writeResult(dir, "unexpected", "message=未知结果\n")
+
+        val outcome = E2eResultsVerifier.verify(dir, listOf("a"))
+
+        assertEquals(true, outcome.failed, "未知结果文件不能被静默忽略")
+        assertTrue(outcome.lines.contains("[PASS] a"), "实际:${outcome.lines}")
+        assertTrue(outcome.lines.contains("[FAIL] unexpected -> status=None"), "实际:${outcome.lines}")
+        assertTrue(outcome.lines.none { it.contains("[FAIL] process-ledger") }, "进程台账不应参与结果判定：${outcome.lines}")
+    }
+
     @DisplayName("期望清单为空时判失败（清单没传不能让校验形同虚设）")
     @Test
     fun `空期望清单判失败`(@TempDir root: File) {

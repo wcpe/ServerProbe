@@ -10,7 +10,7 @@
 
 ## Q3：Folia 的 TPS/MSPT 怎么处理？
 
-Folia 没有全局主线程或全局 TPS。全局值**明确为 N/A**；对含在线玩家的真实 ticking region 输出 TPS/MSPT avg/p95/p99 明细、按世界汇总与过期状态（`/probe tps` 查看）。
+Folia 没有全局主线程，但存在运行时间/天气等非区域化工作的 **global region**，它维护与 region 同构的 `TickData`。`source=FOLIA_GLOBAL_REGION` 的全局栏位与官方 `/tps` 全局行同口径，只反映 global region tick 健康度、**不含各 region 的计算负载**；同时对含在线玩家的真实 ticking region 输出 TPS/MSPT avg/p95/p99 明细、按世界汇总与过期状态（`/probe tps` 查看）。Folia 的 p95/p99 是原生 `TickData` 最差 5%/1% 段均值的近似分位，不是逐 tick 精确分位。
 
 ## Q4：数据存在哪里？用数据库吗？
 

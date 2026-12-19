@@ -1,7 +1,9 @@
 package top.wcpe.mc.plugin.serverprobe.core.prometheus
 
+import top.wcpe.mc.plugin.serverprobe.api.enums.TickSampleSource
 import top.wcpe.mc.plugin.serverprobe.api.model.diagnostics.PluginCpuMetric
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.MetricSnapshot
+import top.wcpe.mc.plugin.serverprobe.api.model.metrics.TickSample
 import top.wcpe.mc.plugin.serverprobe.api.model.startup.StartupProfile
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketTrafficReport
 import top.wcpe.mc.plugin.serverprobe.core.startup.SlowPluginRanking
@@ -16,12 +18,13 @@ import top.wcpe.mc.plugin.serverprobe.core.startup.SlowPluginRanking
  * ## 命名与标签约定
  * - 指标统一前缀 `serverprobe_`(避免与其它 exporter 命名冲突)。
  * - 每条时间序列附带两个公共 label:`serverId`(实例标识)、`platform`(BUKKIT/BUNGEE/VELOCITY)。
+ * - TPS/MSPT 序列额外附带 `source`，值严格取 [TickSampleSource] 枚举名，不接受外部标签。
  * - label 值按 Prometheus 规范转义 `\`、`"`、换行符([escapeLabelValue])。
  *
  * ## 不可用字段的处理(遵循 Prometheus 惯例)
  * 探针模型以哨兵值/可空表达"该指标在当前 JDK/平台不可用":
  * - 数值型哨兵 `-1`(如 `heapMaxBytes`、世界各计数)、`-1.0`(如 CPU 占用率)→ **不导出该行**;
- * - 可空字段 `null`(如 Folia 下的 TPS/MSPT)→ **不导出该行**。
+ * - 可空字段 `null`(如 tick 采样器装配失败后的 TPS/MSPT)→ **不导出该行**。
  *
  * 即"无数据不产出时间序列",而非导出一个误导性的占位值;消费方(Grafana/告警)据序列存在与否即可判断可用性。
  *
@@ -174,18 +177,19 @@ object PrometheusTextFormatter {
      * 追加服务器区块指标(/仅服务端非空)。
      *
      * 涵盖:TPS(1m/5m/15m)、MSPT 分位(avg/p95/p99,ms→s)、在线/容量、运行时长、各世界计数。
-     * TPS/MSPT 为 null(如 Folia 全局 N/A)按惯例跳过;世界各计数 -1(Folia 受限)亦跳过。
+     * TPS/MSPT 为 null(采样器降级)按惯例跳过;世界各计数 -1(Folia 受限)亦跳过。
      */
     private fun appendServer(writer: MetricWriter, server: top.wcpe.mc.plugin.serverprobe.api.model.metrics.ServerMetrics) {
         val tick = server.tick
-        // TPS(gauge,label window);各窗口值为 null 时不导出该行
-        writer.gaugeIfPresent("tps", tick.tps1m, listOf("window" to "1m"))
-        writer.gaugeIfPresent("tps", tick.tps5m, listOf("window" to "5m"))
-        writer.gaugeIfPresent("tps", tick.tps15m, listOf("window" to "15m"))
-        // MSPT(gauge,label quantile;ms→s);各分位值为 null 时不导出该行
-        writer.gaugeIfPresent("mspt_seconds", tick.msptAvg?.div(MILLIS_PER_SECOND), listOf("quantile" to "avg"))
-        writer.gaugeIfPresent("mspt_seconds", tick.msptP95?.div(MILLIS_PER_SECOND), listOf("quantile" to "p95"))
-        writer.gaugeIfPresent("mspt_seconds", tick.msptP99?.div(MILLIS_PER_SECOND), listOf("quantile" to "p99"))
+        val sourceLabel = listOf("source" to sourceName(tick))
+        // TPS(gauge,label source/window);各窗口值为 null 时不导出该行
+        writer.gaugeIfPresent("tps", tick.tps1m, sourceLabel + ("window" to "1m"))
+        writer.gaugeIfPresent("tps", tick.tps5m, sourceLabel + ("window" to "5m"))
+        writer.gaugeIfPresent("tps", tick.tps15m, sourceLabel + ("window" to "15m"))
+        // MSPT(gauge,label source/quantile;ms→s);各分位值为 null 时不导出该行
+        writer.gaugeIfPresent("mspt_seconds", tick.msptAvg?.div(MILLIS_PER_SECOND), sourceLabel + ("quantile" to "avg"))
+        writer.gaugeIfPresent("mspt_seconds", tick.msptP95?.div(MILLIS_PER_SECOND), sourceLabel + ("quantile" to "p95"))
+        writer.gaugeIfPresent("mspt_seconds", tick.msptP99?.div(MILLIS_PER_SECOND), sourceLabel + ("quantile" to "p99"))
 
         // 在线 / 容量 / 运行时长(gauge)
         writer.gauge("players_online", server.onlinePlayers.toDouble())
@@ -207,6 +211,10 @@ object PrometheusTextFormatter {
 
         appendObservedRegions(writer, server)
     }
+
+    /** 返回稳定的 tick 来源枚举名；历史快照缺失 source 时按不可用处理。 */
+    private fun sourceName(tick: TickSample): String =
+        (tick.source ?: TickSampleSource.UNAVAILABLE).name
 
     /** 追加 Folia 已观测 region 及世界汇总，绝不回填全局 TPS/MSPT。 */
     private fun appendObservedRegions(writer: MetricWriter, server: top.wcpe.mc.plugin.serverprobe.api.model.metrics.ServerMetrics) {

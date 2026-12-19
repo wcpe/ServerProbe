@@ -44,11 +44,46 @@ class FoliaRegionTickBufferTest {
     }
 
     @Test
-    fun `中心坐标缺失的 region 不纳入已观测`() {
+    fun `首次中心坐标缺失的 region 不纳入已观测`() {
         val buffer = FoliaRegionTickBuffer(expireAfterMs = 60_000)
         buffer.offer(input(internalId = 11L, playerCount = 2).copy(centerChunkX = null), 1_000L)
 
         assertTrue(buffer.snapshot(1_000L).regions.isEmpty())
+    }
+
+    @Test
+    fun `merge 或 split 瞬态缺失中心坐标时保留既有序列`() {
+        val buffer = FoliaRegionTickBuffer(expireAfterMs = 60_000)
+        buffer.offer(input(internalId = 11L, playerCount = 2), 1_000L)
+        val first = buffer.snapshot(1_000L).regions.single()
+
+        // merge/split 期间中心坐标可能暂时取不到，但 region 仍在本轮枚举中。
+        buffer.offer(input(internalId = 11L, playerCount = 3).copy(centerChunkX = null, centerChunkZ = null), 2_000L)
+        val transient = buffer.snapshot(2_000L).regions.single()
+        assertEquals(first.regionSequence, transient.regionSequence)
+        assertEquals(100, transient.centerChunkX)
+        assertEquals(200, transient.centerChunkZ)
+        assertEquals(2_000L, transient.lastSeenMs)
+        assertEquals(3, transient.playerCount)
+
+        // 坐标恢复后若确实变更，才建立新的 region 序列。
+        buffer.offer(input(internalId = 11L, playerCount = 3).copy(centerChunkX = 300, centerChunkZ = 400), 3_000L)
+        val regions = buffer.snapshot(3_000L).regions
+        val latest = regions.first { it.centerChunkX == 300 }
+        assertTrue(latest.regionSequence != first.regionSequence)
+    }
+
+    @Test
+    fun `destroy 瞬态结束后 retainAlive 清理旧观测`() {
+        val buffer = FoliaRegionTickBuffer(expireAfterMs = 60_000)
+        buffer.offer(input(internalId = 11L, playerCount = 1), 1_000L)
+
+        // destroy 时中心坐标可能先短暂缺失，随后 region 从枚举结果消失。
+        buffer.offer(input(internalId = 11L, playerCount = 1).copy(centerChunkX = null, centerChunkZ = null), 2_000L)
+        assertEquals(1, buffer.snapshot(2_000L).regions.size)
+        buffer.retainAlive(emptySet())
+
+        assertTrue(buffer.snapshot(2_000L).regions.isEmpty())
     }
 
     @Test

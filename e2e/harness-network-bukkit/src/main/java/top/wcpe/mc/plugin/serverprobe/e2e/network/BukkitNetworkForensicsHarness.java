@@ -3,9 +3,6 @@ package top.wcpe.mc.plugin.serverprobe.e2e.network;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.lang.reflect.InvocationTargetException;
-import java.util.function.Consumer;
-
 /** Spigot/Paper/Folia 通用的异步验收桩。 */
 public final class BukkitNetworkForensicsHarness extends JavaPlugin {
 
@@ -39,15 +36,13 @@ public final class BukkitNetworkForensicsHarness extends JavaPlugin {
             : SPIGOT_CUSTOM_PAYLOAD_TYPE;
     }
 
-    /** Folia 禁止 Bukkit 调度器：仅在全局区域调度器上启动独立验收线程；轮询若占用 region 线程会冻结全局 tick 并饿死探针调度任务。 */
+    /** Folia 禁止 Bukkit 调度器：仅在全局区域调度器上启动独立验收线程；轮询若占用 region 线程会冻结全局 tick 并饿死探针调度任务。
+     *
+     * <p>直编译期调用：paper-api 自带 {@code Server#getGlobalRegionScheduler}，非 Folia 服务器
+     * 由 {@link #isFolia()} 平台门保证走不到这里——JVM 符号引用延迟到首次执行才链接。 */
     private void scheduleFoliaGlobal(Runnable verification) {
-        try {
-            Object scheduler = Bukkit.getServer().getClass().getMethod("getGlobalRegionScheduler").invoke(Bukkit.getServer());
-            scheduler.getClass().getMethod("runDelayed", org.bukkit.plugin.Plugin.class, Consumer.class, long.class)
-                .invoke(scheduler, this, (Consumer<Object>) ignored -> startVerifierThread(verification), 100L);
-        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException exception) {
-            throw new IllegalStateException("Folia 全局区域调度器不可用", exception);
-        }
+        Bukkit.getServer().getGlobalRegionScheduler().runDelayed(
+            this, task -> startVerifierThread(verification), 100L);
     }
 
     private static void startVerifierThread(Runnable verification) {

@@ -54,6 +54,8 @@ command-startup-compare-none: "§8No baseline (first startup, no previous profil
 
 # tps detail
 command-tps-title: "§6===== §eTPS / MSPT §6====="
+command-tps-source: "§7Source: §f{0}"
+command-tps-source-folia: "§8FOLIA_GLOBAL_REGION is global-region tick health; it excludes computation load from other regions."
 command-tps-line: "§7TPS  §71m: §f{0}  §75m: §f{1}  §715m: §f{2}"
 command-mspt-line: "§7MSPT §7avg: §f{0}  §7p95: §f{1}  §7p99: §f{2}"
 # tps aggregation supplement (cross-snapshot stats over recent N snapshots)
