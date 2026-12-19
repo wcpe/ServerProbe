@@ -66,7 +66,7 @@ dependencies {
     testImplementation("cn.allinmc:folia-server:${property("folia.server.version")}:mojang-mapped")
     testImplementation("ink.ptms.core:v12004:12004:universal")
     // Bukkit 接口动态代理的静态类型初始化与 platform-bukkit 测试使用同一 Guava 版本。
-    testImplementation("com.google.guava:guava:33.4.0-jre")
+    testImplementation("com.google.guava:guava:33.8.0-jre")
 }
 
 tasks.test {
