@@ -97,7 +97,7 @@ dependencies {
     // plugin 模块的测试覆盖命令层纯函数（ProbeFormat 的单位换算与区域无关性）。
     // TabooLib 传递的 junit 5.8.1 与 5.14.4 冲突，故引擎与 launcher 版本配对显式锁死，
     // 保证 JUnit Platform 正常加载。
-    testImplementation("org.junit.jupiter:junit-jupiter:5.14.4")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.14.5")
 }
 
