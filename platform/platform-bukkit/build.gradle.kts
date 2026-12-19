@@ -48,7 +48,7 @@ dependencies {
     testImplementation("ink.ptms.core:v12004:12004:universal")
     // universal 里的 org.bukkit 类在初始化时依赖 guava（NamespacedKey/Preconditions），
     // compileOnly 不进测试运行期，因此测试侧显式补齐。
-    testImplementation("com.google.guava:guava:33.4.0-jre")
+    testImplementation("com.google.guava:guava:33.8.0-jre")
     // 服务端运行期自带 SnakeYAML；单测 JVM 需要显式补齐才能用 Bukkit 同族解析器校验候选 YAML。
     testImplementation("org.yaml:snakeyaml:2.2")
     // serverops JSON 写出依赖 core 的 Gson 路径，测试运行期同样需要。
