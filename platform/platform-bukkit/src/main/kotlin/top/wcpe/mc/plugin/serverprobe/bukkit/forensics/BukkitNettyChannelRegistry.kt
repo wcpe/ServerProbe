@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal class BukkitNettyChannelRegistry(
     private val recorder: BukkitPacketForensicsRecorder,
     private val maxPayloadBytes: Int,
+    private val payloadCaptureActive: () -> Boolean = { true },
 ) {
 
     private val attached = ConcurrentHashMap<Any, AttachedChannel>()
@@ -103,7 +104,15 @@ internal class BukkitNettyChannelRegistry(
     }
 
     private fun capture(message: Any, direction: PacketDirection): RawPacketCapture? =
-        runCatching { BukkitNettyByteBufReader.read(message, direction, maxPayloadBytes) }.getOrNull()
+        runCatching {
+            // 取证存储关闭时明细不会入队，逐包 SHA-256/hex/载荷拷贝全是丢弃的计算；
+            // 降级为长度+回退类型判别所需的轻量读取，流量聚合语义不变。
+            if (payloadCaptureActive()) {
+                BukkitNettyByteBufReader.read(message, direction, maxPayloadBytes)
+            } else {
+                BukkitNettyByteBufReader.readLightweight(message, direction)
+            }
+        }.getOrNull()
 
     private fun identityOf(player: Player): BukkitPacketIdentity = BukkitPacketIdentity(
         playerUuid = player.uniqueId.toString(),
