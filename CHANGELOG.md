@@ -11,6 +11,10 @@
 
 ## [未发布]
 
+### 性能
+
+- 取证关闭期间数据包捕获降级为轻量读取：存储未激活时逐包明细本就不会入队，但捕获侧仍逐包执行 SHA-256 全量摘要、hex 编码与候选载荷数组拷贝，产物被直接丢弃。现按取证活跃状态逐包动态分流，关闭时只读取长度与回退类型判别所需的 VarInt 头部字节；/probe forensics on 后自动恢复完整捕获，无需重连。
+
 ### 修复
 
 - **CPU 归因采样把采样线程烧到满载**：`PluginClassLoaderRegistry.ownerOf` 对每个未命中的类名遍历全部插件 ClassLoader 调 `loadClass` 探测，失败要构造 `ClassNotFoundException`（填栈 trace）并逐个扫描 jar；按 1 秒 × 260 线程 × 40 帧采样，不断冒出的新类名会让异步采样线程长期高位（真机火焰图大半是 `ZipFile.getEntry` 与 `fill_in_stackTrace`）。改为注册时一次性枚举各插件 ClassLoader 的 classpath（jar/目录）建「类名 → 插件」静态索引，`ownerOf` 退化为纯查表、不触发类加载；无法枚举 classpath 的非 `URLClassLoader` 才回退旧探测路径。
