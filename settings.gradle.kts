@@ -48,6 +48,13 @@ dependencyResolutionManagement {
         maven("https://repo.papermc.io/repository/maven-public/")
         maven("https://oss.sonatype.org/content/repositories/snapshots/")
         maven("https://jitpack.io")
+        // PaperMC 系服务端(paper-api/folia-api)传递依赖的 bungeecord-chat 只在 PaperMC 仓库完整可用：
+        // 聚合镜像与各公共仓库均缺该坐标的 jar，若元数据先命中别处会导致“有 POM 无 jar”解析失败。
+        // 故对该模块启用 exclusiveContent，强制只从 PaperMC 仓库解析。
+        exclusiveContent {
+            forRepository { maven("https://repo.papermc.io/repository/maven-public/") }
+            filter { includeModule("net.md-5", "bungeecord-chat") }
+        }
     }
 }
 
