@@ -33,8 +33,9 @@ mc-testkit 是跨平台 Gradle 插件：自带服务端下载、启动与停止�
 > 与 `assert.*` 键），失败时 `assertions.failed.names` 会点名具体哪一条没过——
 > 不要只看 `status=PASS`。
 
-GitHub Actions 上跑的是其中无 bot、无外部闭源插件的场景（手动触发或推送 `v*` 标签时），
-见 `.github/workflows/e2e.yml`；依赖 bot 与真实业务插件的场景仍保留为本地验收。
+GitHub Actions 在手动触发或推送 `v*` 标签时运行；选择 `batch1` 时仅执行第 1 批，非 `batch1` 的任务还会将
+`e2eFoliaObservedRegionsWithBot` 与 `e2eNetworkForensicsFoliaWithBot` 两个 Folia bot 场景按工作流步骤串行执行，
+见 `.github/workflows/e2e.yml`。依赖真实业务闭源插件的场景仍保留为本地验收。
 
 每个场景的唯一结论是 `build/mc-testkit/results/<场景>.properties` 中的 `status=PASS`。
 

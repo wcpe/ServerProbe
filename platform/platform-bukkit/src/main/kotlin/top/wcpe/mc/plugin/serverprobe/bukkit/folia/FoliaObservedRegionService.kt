@@ -126,6 +126,8 @@ class FoliaObservedRegionService {
                 }
             }
             if (circuitBroken) {
+                // 熔断后旧汇总已失去时效，必须同步失效，避免世界采集器永久上报历史值。
+                worldStats = emptyMap()
                 return
             }
             try {

@@ -1,7 +1,9 @@
 package top.wcpe.mc.plugin.serverprobe.core.prometheus
 
+import top.wcpe.mc.plugin.serverprobe.api.enums.TickSampleSource
 import top.wcpe.mc.plugin.serverprobe.api.model.diagnostics.PluginCpuMetric
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.MetricSnapshot
+import top.wcpe.mc.plugin.serverprobe.api.model.metrics.TickSample
 import top.wcpe.mc.plugin.serverprobe.api.model.startup.StartupProfile
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketTrafficReport
 import top.wcpe.mc.plugin.serverprobe.core.startup.SlowPluginRanking
@@ -16,6 +18,7 @@ import top.wcpe.mc.plugin.serverprobe.core.startup.SlowPluginRanking
  * ## 命名与标签约定
  * - 指标统一前缀 `serverprobe_`(避免与其它 exporter 命名冲突)。
  * - 每条时间序列附带两个公共 label:`serverId`(实例标识)、`platform`(BUKKIT/BUNGEE/VELOCITY)。
+ * - TPS/MSPT 序列额外附带 `source`，值严格取 [TickSampleSource] 枚举名，不接受外部标签。
  * - label 值按 Prometheus 规范转义 `\`、`"`、换行符([escapeLabelValue])。
  *
  * ## 不可用字段的处理(遵循 Prometheus 惯例)
@@ -178,14 +181,15 @@ object PrometheusTextFormatter {
      */
     private fun appendServer(writer: MetricWriter, server: top.wcpe.mc.plugin.serverprobe.api.model.metrics.ServerMetrics) {
         val tick = server.tick
-        // TPS(gauge,label window);各窗口值为 null 时不导出该行
-        writer.gaugeIfPresent("tps", tick.tps1m, listOf("window" to "1m"))
-        writer.gaugeIfPresent("tps", tick.tps5m, listOf("window" to "5m"))
-        writer.gaugeIfPresent("tps", tick.tps15m, listOf("window" to "15m"))
-        // MSPT(gauge,label quantile;ms→s);各分位值为 null 时不导出该行
-        writer.gaugeIfPresent("mspt_seconds", tick.msptAvg?.div(MILLIS_PER_SECOND), listOf("quantile" to "avg"))
-        writer.gaugeIfPresent("mspt_seconds", tick.msptP95?.div(MILLIS_PER_SECOND), listOf("quantile" to "p95"))
-        writer.gaugeIfPresent("mspt_seconds", tick.msptP99?.div(MILLIS_PER_SECOND), listOf("quantile" to "p99"))
+        val sourceLabel = listOf("source" to sourceName(tick))
+        // TPS(gauge,label source/window);各窗口值为 null 时不导出该行
+        writer.gaugeIfPresent("tps", tick.tps1m, sourceLabel + ("window" to "1m"))
+        writer.gaugeIfPresent("tps", tick.tps5m, sourceLabel + ("window" to "5m"))
+        writer.gaugeIfPresent("tps", tick.tps15m, sourceLabel + ("window" to "15m"))
+        // MSPT(gauge,label source/quantile;ms→s);各分位值为 null 时不导出该行
+        writer.gaugeIfPresent("mspt_seconds", tick.msptAvg?.div(MILLIS_PER_SECOND), sourceLabel + ("quantile" to "avg"))
+        writer.gaugeIfPresent("mspt_seconds", tick.msptP95?.div(MILLIS_PER_SECOND), sourceLabel + ("quantile" to "p95"))
+        writer.gaugeIfPresent("mspt_seconds", tick.msptP99?.div(MILLIS_PER_SECOND), sourceLabel + ("quantile" to "p99"))
 
         // 在线 / 容量 / 运行时长(gauge)
         writer.gauge("players_online", server.onlinePlayers.toDouble())
@@ -207,6 +211,10 @@ object PrometheusTextFormatter {
 
         appendObservedRegions(writer, server)
     }
+
+    /** 返回稳定的 tick 来源枚举名；历史快照缺失 source 时按不可用处理。 */
+    private fun sourceName(tick: TickSample): String =
+        (tick.source ?: TickSampleSource.UNAVAILABLE).name
 
     /** 追加 Folia 已观测 region 及世界汇总，绝不回填全局 TPS/MSPT。 */
     private fun appendObservedRegions(writer: MetricWriter, server: top.wcpe.mc.plugin.serverprobe.api.model.metrics.ServerMetrics) {

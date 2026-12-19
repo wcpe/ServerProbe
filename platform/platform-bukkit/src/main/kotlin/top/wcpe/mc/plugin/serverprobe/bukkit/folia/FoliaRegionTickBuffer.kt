@@ -45,7 +45,7 @@ class FoliaRegionTickBuffer(
      *
      * @property internalId regionizer 的 region id。
      * @property worldName bukkit 世界名。
-     * @property centerChunkX/Z region 中心区块坐标（region 被 kill 时为 null）。
+     * @property centerChunkX/Z region 中心区块坐标；merge/split/destroy 瞬态可能暂时为 null。
      * @property playerCount 最近 tick 的在线玩家数。
      * @property entityCount 最近 tick 的实体总数（RegionStats 口径）。
      * @property chunkCount 最近 tick 的已加载区块总数（RegionStats 口径）。
@@ -75,26 +75,40 @@ class FoliaRegionTickBuffer(
     )
 
     /**
-     * 登记一个 region 的当前观测。仅当 `playerCount > 0` 且中心坐标可用时纳入「已观测 region」。
+     * 登记一个 region 的当前观测。仅当 `playerCount > 0` 且能得到中心坐标时纳入「已观测 region」。
+     *
+     * 已有序列在 merge/split/destroy 瞬态读不到坐标时沿用上一次有效坐标并刷新观测；首次就没有
+     * 坐标时仍不创建序列，避免伪造位置。region 是否已经从枚举中消失由 [retainAlive] 决定。
      *
      * @param input 当前 region 输入。
      * @param nowMs 当前 epoch 毫秒。
      */
     fun offer(input: RegionTickInput, nowMs: Long) {
-        val centerX = input.centerChunkX
-        val centerZ = input.centerChunkZ
-        if (input.playerCount <= 0 || centerX == null || centerZ == null) {
-            // 无玩家或中心坐标缺失的 region 不作为「已观测 region」发布；
-            // 若它此前被观测过，保留旧状态让其自然过期（lastSeenMs 不刷新）。
+        if (input.playerCount <= 0) {
+            // 无玩家的 region 不作为「已观测 region」发布，已有状态保留并自然过期。
             return
         }
         regions.compute(input.internalId) { _, current ->
-            if (current != null && current.sameSeries(input)) {
+            val center = current?.centerFor(input)
+                ?: if (input.centerChunkX != null && input.centerChunkZ != null) {
+                    input.centerChunkX to input.centerChunkZ
+                } else {
+                    null
+                }
+            if (center == null) {
+                // 首次观测没有完整坐标时不创建状态；后续由坐标恢复或 retainAlive 清理决定。
+                return@compute current
+            }
+            if (current != null && current.sameSeries(center.first, center.second)) {
                 current.refresh(input, nowMs)
                 current
             } else {
-                // 中心坐标变化（merge/split）或首次出现：建立新序列
-                ObservedRegion(input, nextSequence.incrementAndGet(), nowMs)
+                // 中心坐标变化（merge/split）或首次出现：建立新序列。
+                ObservedRegion(
+                    input.copy(centerChunkX = center.first, centerChunkZ = center.second),
+                    nextSequence.incrementAndGet(),
+                    nowMs,
+                )
             }
         }
     }
@@ -178,9 +192,17 @@ class FoliaRegionTickBuffer(
         var lastSeenMs = nowMs
             private set
 
+        /** 缺坐标时沿用缓存的完整中心；完整新坐标则交给调用方判定是否换序列。 */
+        fun centerFor(input: RegionTickInput): Pair<Int, Int> =
+            if (input.centerChunkX != null && input.centerChunkZ != null) {
+                input.centerChunkX to input.centerChunkZ
+            } else {
+                centerChunkX to centerChunkZ
+            }
+
         /** 中心坐标不变即同一序列（region id 相同前提下）。 */
-        fun sameSeries(input: RegionTickInput): Boolean =
-            centerChunkX == input.centerChunkX && centerChunkZ == input.centerChunkZ
+        fun sameSeries(centerX: Int, centerZ: Int): Boolean =
+            centerChunkX == centerX && centerChunkZ == centerZ
 
         fun refresh(input: RegionTickInput, nowMs: Long) {
             playerCount = input.playerCount

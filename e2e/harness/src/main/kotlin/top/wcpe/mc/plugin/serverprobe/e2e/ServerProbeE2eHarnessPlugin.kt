@@ -34,6 +34,31 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
+/**
+ * 判定加压后目标 region 的真实隔离证据是否成立。
+ *
+ * 目标自身必须相对完整窗口基线上升，target-control 差额也必须扩大；同时对照不能出现明显上升。
+ * 这三项共同排除“目标没升、对照自然回落”制造的假阳性。
+ */
+internal fun foliaIsolationEvidencePasses(
+    baselineTargetP95: Double,
+    baselineControlP95: Double,
+    currentTargetP95: Double,
+    currentControlP95: Double,
+    minimumIncrease: Double,
+    maxControlDrift: Double,
+): Boolean {
+    val targetDelta = currentTargetP95 - baselineTargetP95
+    val controlDelta = currentControlP95 - baselineControlP95
+    val baselineGap = baselineTargetP95 - baselineControlP95
+    val currentGap = currentTargetP95 - currentControlP95
+    val gapDelta = currentGap - baselineGap
+    return currentGap >= minimumIncrease &&
+        targetDelta >= minimumIncrease &&
+        gapDelta >= minimumIncrease &&
+        controlDelta <= maxControlDrift
+}
+
 /** ServerProbe 的独立第三方 E2E 消费者，负责与 的真实判定。 */
 class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
 
@@ -490,8 +515,15 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
 
     /** 验收 Region 明细、真实样本与每世界加权汇总均通过公共读取接口可见。 */
     private fun checkObservedRegions(remaining: Int) {
-        if (ReadApiConsumer.foliaGlobalTickPresent() == false) {
-            fail("Folia 全局 TPS/MSPT 未呈现 global region 的 tick 健康度")
+        val globalTick = ReadApiConsumer.foliaGlobalTickPresent()
+        if (globalTick != true) {
+            if (globalTick == false) {
+                fail("Folia 全局 TPS/MSPT 未呈现 global region 的 tick 健康度")
+            } else if (remaining == 0) {
+                fail("Folia 全局 tick source 未在限定时间内就绪")
+            } else {
+                runLater { checkObservedRegions(remaining - 1) }
+            }
             return
         }
         val targetId = foliaTargetRegionId.get()
@@ -502,7 +534,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             smokeFoliaTpsCommand()
             // 先静置，再采基线：此刻 bot 刚登录、刚传送、区块刚生成，region p95 正在高位。
             // 若现在就把这个高位当成「无负载基线」，加压后服务器反而平稳下来，targetΔ 会为负。
-            runLater(FOLIA_BASELINE_SETTLE_TICKS) { captureFoliaBaseline(evidence, FOLIA_LOAD_OBSERVE_ATTEMPTS) }
+            runLater(FOLIA_BASELINE_SETTLE_TICKS) { captureFoliaBaseline(FOLIA_LOAD_OBSERVE_ATTEMPTS) }
             return
         }
         if (remaining == 0) {
@@ -512,38 +544,108 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         runLater { checkObservedRegions(remaining - 1) }
     }
 
-    /** 静置之后才采基线：此时启动期的一次性开销已离开采样窗口，读数反映真实的空载水平。 */
-    private fun captureFoliaBaseline(evidence: Map<String, String>, remaining: Int) {
+    /** 静置之后才采基线；TickReport 仍可能包含启动/区块生成历史，目标值仅作诊断参照。 */
+    private fun captureFoliaBaseline(remaining: Int) {
         val pair = currentFoliaPair()
         if (pair != null) {
+            logger.info(
+                "Folia 隔离基线已采集：targetP95=${pair.target.msptP95} controlP95=${pair.control.msptP95}；" +
+                    "target 的 1 分钟 TickReport 可能包含启动/区块生成历史，targetDelta 仅作诊断，不作为负载通过条件",
+            )
             foliaBaseline = pair
             foliaLoadEnabled.set(true)
             // 加压后必须跑满一个完整采样窗口，否则 p95 里仍混着基线样本，抬升会被稀释。
-            runLater(FOLIA_LOAD_SETTLE_TICKS) { checkFoliaRegionIsolation(FOLIA_LOAD_OBSERVE_ATTEMPTS, evidence) }
+            runLater(FOLIA_LOAD_SETTLE_TICKS) { checkFoliaRegionIsolation(FOLIA_LOAD_OBSERVE_ATTEMPTS) }
             return
         }
         if (remaining == 0) {
             fail("Folia 静置后未能重取基线样本")
             return
         }
-        runLater { captureFoliaBaseline(evidence, remaining - 1) }
+        runLater { captureFoliaBaseline(remaining - 1) }
     }
 
     /** 只在目标 region 的真实 tick 上运行有界 CPU 负载，以验证分区指标隔离。 */
-    private fun checkFoliaRegionIsolation(remaining: Int, evidence: Map<String, String>) {
+    private fun checkFoliaRegionIsolation(remaining: Int) {
         val baseline = foliaBaseline ?: error("Folia 负载基线尚未形成")
+        val globalTick = ReadApiConsumer.foliaGlobalTickPresent()
+        if (globalTick == false) {
+            fail("Folia 全局 TPS/MSPT 未呈现 global region 的 tick 健康度")
+            return
+        }
+        if (globalTick == null) {
+            if (remaining == 0) {
+                fail("Folia 全局 tick source 在受控负载期间丢失")
+            } else {
+                runLater { checkFoliaRegionIsolation(remaining - 1) }
+            }
+            return
+        }
+        val evidence = ReadApiConsumer.readObservedRegionEvidence()
         val pair = currentFoliaPair()
         val isolation = pair?.let { regionIsolationEvidence(baseline, it) }
-        if (isolation != null && foliaLoadRuns.get() >= MIN_FOLIA_LOAD_RUNS) {
+        val loadRuns = foliaLoadRuns.get()
+        if (evidence != null && pair != null && isolation != null && loadRuns >= MIN_FOLIA_LOAD_RUNS) {
+            recordFoliaAssertions(globalTick, evidence, pair, isolation, loadRuns)
             kickFoliaPlayers()
-            runLater(FOLIA_EXPIRE_SETTLE_TICKS) { checkObservedRegionsExpired(evidence + isolation, FOLIA_EXPIRE_ATTEMPTS) }
+            runLater(FOLIA_EXPIRE_SETTLE_TICKS) {
+                checkObservedRegionsExpired(evidence + isolation, FOLIA_EXPIRE_ATTEMPTS)
+            }
             return
         }
         if (remaining == 0) {
             fail("Folia 受控 region 负载未形成隔离的 MSPT 证据（${foliaIsolationDiagnostic(baseline)}）")
             return
         }
-        runLater { checkFoliaRegionIsolation(remaining - 1, evidence) }
+        runLater { checkFoliaRegionIsolation(remaining - 1) }
+    }
+
+    /** 仅在所有实时证据最终成立时登记 Folia 场景断言，等待期间不写入失败断言。 */
+    private fun recordFoliaAssertions(
+        globalTick: Boolean,
+        evidence: Map<String, String>,
+        pair: ReadApiConsumer.FoliaRegionPair,
+        isolation: Map<String, String>,
+        loadRuns: Int,
+    ) {
+        val target = pair.target
+        val control = pair.control
+        val regionCount = evidence["regions"]?.toIntOrNull() ?: 0
+        val worldCount = evidence["worlds"]?.toIntOrNull() ?: 0
+        val aggregateSamples = evidence["samples"]?.toLongOrNull() ?: 0L
+        val lateralGap = (target.msptP95 ?: 0.0) - (control.msptP95 ?: 0.0)
+        val lateralGapDelta = isolation["lateralGapDelta"]?.toDoubleOrNull() ?: Double.NaN
+        val twoObservedRegions = target.worldName != control.worldName &&
+            target.isObserved && control.isObserved &&
+            target.playerCount > 0 && control.playerCount > 0 &&
+            target.sampleCount > 0 && control.sampleCount > 0
+        val aggregatePresent = regionCount >= REQUIRED_FOLIA_PLAYERS && worldCount >= REQUIRED_FOLIA_PLAYERS && aggregateSamples > 0
+        val isolationPassed = lateralGapDelta >= MIN_TARGET_MSPT_DELTA
+        resultWriter?.assertTrue(
+            "folia.global-tick-source",
+            globalTick,
+            "source=FOLIA_GLOBAL_REGION",
+        )
+        resultWriter?.assertTrue(
+            "folia.observed-region-pair",
+            twoObservedRegions,
+            "target=${target.worldName}:${target.foliaRegionId} control=${control.worldName}:${control.foliaRegionId}",
+        )
+        resultWriter?.assertTrue(
+            "folia.observed-region-aggregates",
+            aggregatePresent,
+            "regions=$regionCount worlds=$worldCount samples=$aggregateSamples",
+        )
+        resultWriter?.assertTrue(
+            "folia.controlled-load-runs",
+            loadRuns >= MIN_FOLIA_LOAD_RUNS,
+            "loadRuns=$loadRuns(需≥$MIN_FOLIA_LOAD_RUNS)",
+        )
+        resultWriter?.assertTrue(
+            "folia.region-isolation-gap",
+            isolationPassed,
+            "lateralGap=$lateralGap lateralGapDelta=$lateralGapDelta(需≥$MIN_TARGET_MSPT_DELTA)",
+        )
     }
 
     /**
@@ -561,8 +663,15 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             val targetP95 = pair.target.msptP95 ?: 0.0
             val controlP95 = pair.control.msptP95 ?: 0.0
             val lateralGap = targetP95 - controlP95
-            "targetP95=$targetP95 controlP95=$controlP95 lateralGap=$lateralGap(需≥$MIN_TARGET_MSPT_DELTA) " +
-                "baselineTarget=${baseline.target.msptP95} baselineControl=${baseline.control.msptP95}"
+            val baselineTargetP95 = baseline.target.msptP95 ?: 0.0
+            val baselineControlP95 = baseline.control.msptP95 ?: 0.0
+            val baselineLateralGap = baselineTargetP95 - baselineControlP95
+            val lateralGapDelta = lateralGap - baselineLateralGap
+            val controlDelta = controlP95 - baselineControlP95
+            "targetP95=$targetP95 controlP95=$controlP95 lateralGap=$lateralGap " +
+                "baselineLateralGap=$baselineLateralGap lateralGapDelta=$lateralGapDelta(需≥$MIN_TARGET_MSPT_DELTA) " +
+                "baselineTarget=$baselineTargetP95 baselineControl=$baselineControlP95 " +
+                "controlDelta=$controlDelta(需≤$MAX_CONTROL_MSPT_DRIFT)"
         }
         return "loadRuns=$runs(需≥$MIN_FOLIA_LOAD_RUNS), $deltas"
     }
@@ -575,31 +684,37 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
     /**
      * 判定分区隔离是否成立。
      *
-     * ## 为什么用「加压后的横向差」而不是「加压前 vs 加压后的纵向差」
-     * 纵向差曾经是本用例的判据，但它**结构性不可靠**：目标 region 的 MSPT 在开局几十秒内本身就在快速下降
-     * （实测：玩家进服 7s 时 p95=102.84ms → 静置后 45.45ms → 加压 32s 后 20.65ms）。
-     * 这个下降幅度（-80ms）远大于一次 15ms 负载能造成的抬升，于是再大的静置都赌不赢——
-     * targetΔ 实测过 2.99 / 4.46 / -12.31 / -24.81 / 2.64，横跳两个数量级。
-     *
-     * 横向则不受趋势影响：同一时刻两个 region 共处同一台机器、同一个启动阶段，
-     * 唯一系统性差异就是“其中一个在跑我们注入的自旋”。判据仍保留一份基线差分，
-     * 用于排除“两边一起被抬高”的情形。
+     * Folia 的 1 分钟 TickReport 可能携带启动/区块生成历史，目标 region 的绝对 p95 即使很高，
+     * 也不能单独证明测试负载生效。因此基线与加压阶段都覆盖完整窗口，判据要求同一对 region
+     * 的 target-control 差额至少扩大 MIN_TARGET_MSPT_DELTA；同时保留对照漂移和最少负载次数门槛。
      */
     private fun regionIsolationEvidence(
         baseline: ReadApiConsumer.FoliaRegionPair,
         current: ReadApiConsumer.FoliaRegionPair,
     ): Map<String, String>? {
+        val baselineTargetP95 = baseline.target.msptP95 ?: return null
+        val baselineControlP95 = baseline.control.msptP95 ?: return null
         val targetP95 = current.target.msptP95 ?: return null
         val controlP95 = current.control.msptP95 ?: return null
-        val targetDelta = targetP95 - (baseline.target.msptP95 ?: 0.0)
-        val controlDelta = controlP95 - (baseline.control.msptP95 ?: 0.0)
-        // 横向：加压后的目标 region 必须比对照 region 高出至少 MIN_TARGET_MSPT_DELTA。
+        val targetDelta = targetP95 - baselineTargetP95
+        val controlDelta = controlP95 - baselineControlP95
         val lateralGap = targetP95 - controlP95
-        if (lateralGap < MIN_TARGET_MSPT_DELTA) {
+        val baselineLateralGap = baselineTargetP95 - baselineControlP95
+        val lateralGapDelta = lateralGap - baselineLateralGap
+        // 受控负载必须让 target-control 差额相对同一对 region 的基线扩大，而非只看当前横向差。
+        if (!foliaIsolationEvidencePasses(
+                baselineTargetP95,
+                baselineControlP95,
+                targetP95,
+                controlP95,
+                MIN_TARGET_MSPT_DELTA,
+                MAX_CONTROL_MSPT_DRIFT,
+            )
+        ) {
             return null
         }
-        // 纵向：两边同时被抬高（外部噪声）不算隔离证据。
-        if (controlDelta > targetDelta / CONTROL_DELTA_DIVISOR) {
+        // 对照 region 未被加压，若它相对基线明显抬升，横向差可能来自外部噪声，不能算隔离证据。
+        if (controlDelta > MAX_CONTROL_MSPT_DRIFT) {
             return null
         }
         return mapOf(
@@ -608,6 +723,8 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             "targetP95" to targetP95.toString(),
             "controlP95" to controlP95.toString(),
             "lateralGap" to lateralGap.toString(),
+            "baselineLateralGap" to baselineLateralGap.toString(),
+            "lateralGapDelta" to lateralGapDelta.toString(),
             "targetP95Delta" to targetDelta.toString(),
             "controlP95Delta" to controlDelta.toString(),
             "loadRuns" to foliaLoadRuns.get().toString(),
@@ -621,8 +738,10 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
     }
 
     private fun checkObservedRegionsExpired(evidence: Map<String, String>, remaining: Int) {
-        if (ReadApiConsumer.observedRegionsExpired()) {
-            pass("Folia 真实 region tick 已形成明细、汇总并在离开后过期", evidence + ("expired" to "true"), requireAssertions = false)
+        val expired = ReadApiConsumer.observedRegionsExpired()
+        if (expired) {
+            resultWriter?.assertTrue("folia.observed-regions-expired", expired, "observedRegions=0 observedRegionWorlds=0")
+            pass("Folia 真实 region tick 已形成明细、汇总并在离开后过期", evidence + ("expired" to "true"), requireAssertions = true)
             return
         }
         if (remaining == 0) {
@@ -1754,22 +1873,15 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         private const val FOLIA_SETTLE_TICKS = 100L
 
         /**
-         * 采基线前的静置时长：必须让 bot 登录、传送、区块生成那阵的噪声先落下去。
-         *
-         * 这些动作会把 region 的 p95 顶到 30ms 以上，而负载开启、服务器平稳后反而回落到 20 多毫秒——
-         * 若在这些动作刚结束时采基线，“基线”会比“加压后”还高，targetΔ 直接为负。
-         * 200 ticks ≈ 10s，足以让启动期的一次性开销离开采样窗口。
+         * 采基线前的静置时长：必须让 bot 登录、传送、区块生成那阵的噪声离开 Folia 的 1 分钟 TickReport。
+         * 1200 ticks ≈ 60s，确保基线至少覆盖一个完整窗口，避免启动历史伪造 target-control 差额。
          */
-        private const val FOLIA_BASELINE_SETTLE_TICKS = 200L
+        private const val FOLIA_BASELINE_SETTLE_TICKS = 1_200L
 
         /**
-         * 负载持续时间。
-         *
-         * 判据改成「加压后的横向差」之后，不再需要填满 600 样本窗口——横向比较只看同时刻两个 region
-         * 的相对位置，旧样本不会把差异稀释掉（反正两边都一样混着旧样本）。
-         * 160 ticks ≈ 8s，足够让两个 region 的滑动 p95 都刷新到含负载样本。
+         * 负载持续时间：至少覆盖一个完整的 1 分钟 TickReport 窗口，才能与基线比较差额是否真正扩大。
          */
-        private const val FOLIA_LOAD_SETTLE_TICKS = 160L
+        private const val FOLIA_LOAD_SETTLE_TICKS = 1_200L
         private const val FOLIA_EXPIRE_SETTLE_TICKS = 60L
         private const val FOLIA_TARGET_BLOCK = 0
         private const val FOLIA_TELEPORT_Y = 100
@@ -1777,7 +1889,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         private const val FOLIA_LOAD_OBSERVE_ATTEMPTS = 30
         private const val MIN_FOLIA_LOAD_RUNS = 40
         private const val MIN_TARGET_MSPT_DELTA = 6.0
-        private const val CONTROL_DELTA_DIVISOR = 2.0
+        private const val MAX_CONTROL_MSPT_DRIFT = 6.0
         private const val FOLIA_LOAD_BUDGET_NANOS = 15_000_000L
         private const val LOAD_MULTIPLIER = 1_103_515_245L
         private const val LOAD_INCREMENT = 12_345L

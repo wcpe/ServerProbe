@@ -18,8 +18,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "TPS 偏低（{{ $labels.serverId }}）"
-          description: "1 分钟均值 TPS 为 {{ $value }}，低于 18 已持续 2 分钟。"
+          summary: "TPS 偏低（{{ $labels.serverId }}，source={{ $labels.source }}）"
+          description: "source={{ $labels.source }}；Folia 的 FOLIA_GLOBAL_REGION 仅表示 global region tick 健康度，不含其他 region 的计算负载；1 分钟均值 TPS 为 {{ $value }}，低于 18 已持续 2 分钟。"
 
       # TPS（1 分钟）过低 —— 对齐探针 tps-critical（< 15，CRITICAL）
       - alert: ServerProbeTpsCritical
@@ -28,8 +28,8 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "TPS 过低（{{ $labels.serverId }}）"
-          description: "1 分钟均值 TPS 为 {{ $value }}，低于 15 已持续 2 分钟。"
+          summary: "TPS 过低（{{ $labels.serverId }}，source={{ $labels.source }}）"
+          description: "source={{ $labels.source }}；Folia 的 FOLIA_GLOBAL_REGION 仅表示 global region tick 健康度，不含其他 region 的计算负载；1 分钟均值 TPS 为 {{ $value }}，低于 15 已持续 2 分钟。"
 
       # MSPT p95 过高 —— 对齐探针 mspt-p95（> 50ms，WARN）
       - alert: ServerProbeMsptHigh
@@ -38,8 +38,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "MSPT p95 过高（{{ $labels.serverId }}）"
-          description: "MSPT p95 为 {{ $value }}s（{{ printf \"%.0f\" (mulf $value 1000) }}ms），超过 50ms 阈值。>50ms 即掉 tick。"
+          summary: "MSPT p95 过高（{{ $labels.serverId }}，source={{ $labels.source }}）"
+          description: "source={{ $labels.source }}；Folia 的 FOLIA_GLOBAL_REGION 仅表示 global region tick 健康度，不含其他 region 的计算负载；Folia MSPT p95 是最差 5% tick 段均值的近似分位。MSPT p95 为 {{ $value }}s（{{ printf \"%.0f\" (mulf $value 1000) }}ms），超过 50ms 阈值。>50ms 即掉 tick。"
 
       # 堆内存占用过高 —— 对齐探针 heap-usage（> 90%，WARN）
       - alert: ServerProbeHeapUsageHigh

@@ -22,6 +22,9 @@ public enum TickSampleSource {
     /** 由探针自建 tick 采样器统计得出。 */
     SELF_SAMPLING,
 
+    /** 无法采集全局值(采样实现装配失败的兜底,全局标 N/A)。 */
+    UNAVAILABLE,
+
     /**
      * Folia 的 global region tick 健康度。
      *
@@ -31,8 +34,5 @@ public enum TickSampleSource {
      * 可作为服务器 tick 健康度的全局近似。注意它不含各 region 的计算负载,
      * 逐 region 明细见 ObservedRegionMetrics。
      */
-    FOLIA_GLOBAL_REGION,
-
-    /** 无法采集全局值(采样实现装配失败的兜底,全局标 N/A)。 */
-    UNAVAILABLE
+    FOLIA_GLOBAL_REGION
 }

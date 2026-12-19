@@ -20,11 +20,6 @@ object FoliaTickSamplerLoader {
     private const val IMPLEMENTATION_CLASS =
         "top.wcpe.mc.plugin.serverprobe.bukkit.folia.impl.FoliaGlobalTickSampler"
 
-    /** 装配失败原因（供一次性 WARN 输出）；成功或未尝试时为 null。 */
-    @Volatile
-    var lastLoadError: String? = null
-        private set
-
     /**
      * 装配全局 tick 采样器；实现不可用时返回 null。
      *
@@ -37,7 +32,7 @@ object FoliaTickSamplerLoader {
             .newInstance() as? ServerTickSampler
             ?: error("$IMPLEMENTATION_CLASS 未实现 ServerTickSampler")
     }.onFailure { error ->
-        lastLoadError = "${error.javaClass.simpleName}: ${error.message}"
-        ProbeLogger.warn("Folia 全局 tick 采样器装配失败（全局 TPS/MSPT 将降级 N/A）：$lastLoadError")
+        val reason = "${error.javaClass.simpleName}: ${error.message}"
+        ProbeLogger.warn("Folia 全局 tick 采样器装配失败（全局 TPS/MSPT 将降级 N/A）：$reason")
     }.getOrNull()
 }

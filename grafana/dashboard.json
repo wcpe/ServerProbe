@@ -40,11 +40,11 @@
       "id": 2,
       "type": "stat",
       "title": "TPS（1 分钟均值）",
-      "description": "serverprobe_tps{window=\"1m\"}。Folia 无全局 TPS（设计性 N/A），请看已观测 region 行。",
+      "description": "serverprobe_tps{window=\"1m\"}。Folia 使用 source=FOLIA_GLOBAL_REGION，仅表示 global region tick 健康度，不含其他 region 的计算负载；已观测 region 请看独立 region 行。",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "gridPos": { "h": 4, "w": 6, "x": 0, "y": 1 },
       "targets": [
-        { "expr": "serverprobe_tps{serverId=~\"$serverId\",window=\"1m\"}", "legendFormat": "{{serverId}}" }
+        { "expr": "serverprobe_tps{serverId=~\"$serverId\",window=\"1m\"}", "legendFormat": "{{source}} {{serverId}}" }
       ],
       "fieldConfig": {
         "defaults": {
@@ -65,11 +65,11 @@
       "id": 3,
       "type": "stat",
       "title": "MSPT p95",
-      "description": "serverprobe_mspt_seconds{quantile=\"p95\"}。>0.05（50ms）即掉 tick。",
+      "description": "serverprobe_mspt_seconds{quantile=\"p95\"}。Folia source=FOLIA_GLOBAL_REGION 时仅表示 global region tick 健康度，不含其他 region 的计算负载；MSPT p95 为最差 5% tick 段均值的近似分位。>0.05（50ms）即掉 tick。",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "gridPos": { "h": 4, "w": 6, "x": 6, "y": 1 },
       "targets": [
-        { "expr": "serverprobe_mspt_seconds{serverId=~\"$serverId\",quantile=\"p95\"}", "legendFormat": "{{serverId}}", "unit": "s" }
+        { "expr": "serverprobe_mspt_seconds{serverId=~\"$serverId\",quantile=\"p95\"}", "legendFormat": "{{source}} {{serverId}}", "unit": "s" }
       ],
       "fieldConfig": {
         "defaults": {
@@ -199,10 +199,11 @@
       "id": 12,
       "type": "timeseries",
       "title": "TPS（1m/5m/15m）",
+      "description": "Folia 使用 source=FOLIA_GLOBAL_REGION，仅表示 global region tick 健康度，不含其他 region 的计算负载；其他 region 请看已观测 region 指标。",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 23 },
       "targets": [
-        { "expr": "serverprobe_tps{serverId=~\"$serverId\"}", "legendFormat": "{{window}} {{serverId}}" }
+        { "expr": "serverprobe_tps{serverId=~\"$serverId\"}", "legendFormat": "{{window}} {{source}} {{serverId}}" }
       ],
       "fieldConfig": { "defaults": { "min": 0, "max": 20 }, "overrides": [] }
     },
@@ -210,10 +211,11 @@
       "id": 13,
       "type": "timeseries",
       "title": "MSPT 分位（avg/p95/p99）",
+      "description": "Folia source=FOLIA_GLOBAL_REGION 时仅表示 global region tick 健康度，不含其他 region 的计算负载；MSPT p95 为最差 5% tick 段均值的近似分位。",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 23 },
       "targets": [
-        { "expr": "serverprobe_mspt_seconds{serverId=~\"$serverId\"}", "legendFormat": "{{quantile}} {{serverId}}", "unit": "s" }
+        { "expr": "serverprobe_mspt_seconds{serverId=~\"$serverId\"}", "legendFormat": "{{quantile}} {{source}} {{serverId}}", "unit": "s" }
       ],
       "fieldConfig": { "defaults": { "unit": "s", "min": 0 }, "overrides": [] }
     },

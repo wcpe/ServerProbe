@@ -86,6 +86,7 @@ object BytecodeGate {
         val entries: List<Entry>,
         val jars: List<String>,
         val violations: List<Entry>,
+        val exemptions: List<Entry>,
         val missing: List<String>,
     ) {
         /** 各 major version 的分布（升序打印）。 */
@@ -131,10 +132,12 @@ object BytecodeGate {
         val jarEntries = existingJars.flatMap { jar -> jarClasses(jar, root) }
 
         val all = entries + jarEntries
+        val exemptions = all.filter { it.major > MAX_MAJOR && isFoliaExempt(it) }
         return Outcome(
             entries = all,
             jars = existingJars.map { it.relativePath(root) },
             violations = all.filter { it.major > MAX_MAJOR && !isFoliaExempt(it) },
+            exemptions = exemptions,
             missing = missing,
         )
     }

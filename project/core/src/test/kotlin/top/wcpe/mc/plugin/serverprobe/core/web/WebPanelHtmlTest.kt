@@ -35,6 +35,7 @@ class WebPanelHtmlTest {
     fun `总览页渲染 Folia 已观测 region 且转义世界名`() {
         val html = WebPanelHtml.renderHome(foliaSnapshot())
 
+        assertTrue(html.contains("FOLIA_GLOBAL_REGION"))
         assertTrue(html.contains("全局 TPS/MSPT 为 global region 的 tick 健康度"))
         assertTrue(html.contains("已观测 region 世界汇总"))
         assertTrue(html.contains("已观测 region 明细"))
@@ -113,7 +114,7 @@ class WebPanelHtmlTest {
             .tick(TickSample.builder()
                 .tps1m(null).tps5m(null).tps15m(null)
                 .msptAvg(null).msptP95(null).msptP99(null)
-                .source(TickSampleSource.UNAVAILABLE)
+                .source(TickSampleSource.FOLIA_GLOBAL_REGION)
                 .build())
             .onlinePlayers(2)
             .maxPlayers(20)

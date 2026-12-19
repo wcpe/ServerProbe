@@ -16,6 +16,9 @@ object E2eResultsVerifier {
     /** 结果文件后缀。 */
     private const val SUFFIX = ".properties"
 
+    /** mc-testkit 的进程台账元数据，不是场景结果文件。 */
+    private const val PROCESS_LEDGER_FILE = "process-ledger.properties"
+
     /** 判定字段。 */
     private const val KEY_STATUS = "status"
     private const val VALUE_PASS = "PASS"
@@ -35,7 +38,9 @@ object E2eResultsVerifier {
         var failed = false
         val present = LinkedHashMap<String, Map<String, String>>()
 
-        val files = resultsDir?.listFiles { file -> file.isFile && file.name.endsWith(SUFFIX) }
+        val files = resultsDir?.listFiles { file ->
+            file.isFile && file.name.endsWith(SUFFIX) && file.name != PROCESS_LEDGER_FILE
+        }
             ?.sortedBy { it.name }
             .orEmpty()
         files.forEach { file ->

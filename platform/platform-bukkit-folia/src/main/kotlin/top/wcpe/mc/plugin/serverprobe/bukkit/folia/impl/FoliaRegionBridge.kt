@@ -71,8 +71,8 @@ internal object FoliaRegionBridge {
             clazz.methods.firstOrNull {
                 it.name == "getHandle" && it.parameterCount == 0 && !Modifier.isStatic(it.modifiers)
             }?.also { open(it) }
-                ?: throw FoliaRegionAccessError(
-                    "Bukkit 世界类 ${clazz.name} 缺少无参 getHandle()，无法取得内部世界句柄（映射/服务端实现不兼容）"
+                ?: accessFailure(
+                    "Bukkit 世界类 ${clazz.name} 缺少无参 getHandle()，无法取得内部世界句柄（映射/服务端实现不兼容）",
                 )
         }
         val handle = try {
@@ -80,10 +80,10 @@ internal object FoliaRegionBridge {
         } catch (error: InvocationTargetException) {
             throw propagate(error, "调用 ${worldClass.name}#getHandle() 失败")
         } catch (error: ReflectiveOperationException) {
-            throw FoliaRegionAccessError("调用 ${worldClass.name}#getHandle() 失败：${error.message}")
+            accessFailure("调用 ${worldClass.name}#getHandle() 失败：${error.message}", error)
         }
         return handle
-            ?: throw FoliaRegionAccessError("${worldClass.name}#getHandle() 返回 null，无法取得内部世界句柄")
+            ?: accessFailure("${worldClass.name}#getHandle() 返回 null，无法取得内部世界句柄")
     }
 
     /**
@@ -102,11 +102,11 @@ internal object FoliaRegionBridge {
         val value = try {
             field.get(handle)
         } catch (error: IllegalAccessException) {
-            throw FoliaRegionAccessError("读取 ${handleClass.name}#${field.name} 失败：${error.message}")
-        } ?: throw FoliaRegionAccessError("${handleClass.name}#${field.name} 为 null，无法枚举 Folia region")
+            accessFailure("读取 ${handleClass.name}#${field.name} 失败：${error.message}", error)
+        } ?: accessFailure("${handleClass.name}#${field.name} 为 null，无法枚举 Folia region")
         return value as? ThreadedRegionizer<TickRegions.TickRegionData, TickRegions.TickRegionSectionData>
-            ?: throw FoliaRegionAccessError(
-                "${handleClass.name}#${field.name} 不是 ThreadedRegionizer（实际 ${value.javaClass.name}）"
+            ?: accessFailure(
+                "${handleClass.name}#${field.name} 不是 ThreadedRegionizer（实际 ${value.javaClass.name}）",
             )
     }
 
@@ -128,11 +128,9 @@ internal object FoliaRegionBridge {
         val chunk = try {
             method.invoke(region)
         } catch (error: InvocationTargetException) {
-            // getCenterChunk() 内部异常（如 region 已进入销毁态）按「中心坐标暂不可用」处理，
-            // 与旧实现 runCatching 的口径一致；成员解析失败仍会抛 FoliaRegionAccessError。
-            return null
+            return centerChunkInvocationFailure(error)
         } catch (error: ReflectiveOperationException) {
-            throw FoliaRegionAccessError("调用 ${regionClass.name}#getCenterChunk() 失败：${error.message}")
+            accessFailure("调用 ${regionClass.name}#getCenterChunk() 失败：${error.message}", error)
         } ?: return null
         return FoliaChunkPositions.coordinatesOf(chunk)
     }
@@ -147,8 +145,8 @@ internal object FoliaRegionBridge {
                 }
             }
         }
-        throw FoliaRegionAccessError(
-            "内部世界类 ${clazz.name} 缺少 regioniser 字段（既无同名成员，也无 ThreadedRegionizer 类型字段）"
+        return accessFailure(
+            "内部世界类 ${clazz.name} 缺少 regioniser 字段（既无同名成员，也无 ThreadedRegionizer 类型字段）",
         )
     }
 
@@ -178,15 +176,32 @@ internal object FoliaRegionBridge {
         member.trySetAccessible()
     }
 
-    /** 拆包调用目标异常：Error/RuntimeException 原样上抛，其余包装为 [FoliaRegionAccessError]。 */
-    private fun propagate(error: InvocationTargetException, message: String): Throwable {
+    /** 中心区块读取的瞬态异常只允许普通异常降级，所有 Error 都必须熔断传播。 */
+    private fun centerChunkInvocationFailure(error: InvocationTargetException): Pair<Int, Int>? {
         val target = error.targetException
-        return when (target) {
-            is Error -> target
-            is RuntimeException -> target
-            else -> FoliaRegionAccessError("$message：${target.javaClass.simpleName}: ${target.message}")
+        if (target is Error) {
+            throw target
         }
+        return null
     }
+
+    /** 把反射调用目标异常拆包；链路错误与运行时异常保持原样，其余统一包装。 */
+    private fun propagate(error: InvocationTargetException, message: String): Nothing {
+        val target = error.targetException
+        val propagated = when {
+            target is Error -> target
+            target is RuntimeException -> target
+            else -> FoliaRegionAccessError(
+                "$message：${target.javaClass.simpleName}: ${target.message}",
+                target,
+            )
+        }
+        throw propagated
+    }
+
+    /** 统一创建可熔断的成员访问错误，避免在各入口重复抛出语句。 */
+    private fun accessFailure(message: String, cause: Throwable? = null): Nothing =
+        throw FoliaRegionAccessError(message, cause)
 
     private fun hierarchy(clazz: Class<*>): Sequence<Class<*>> =
         generateSequence(clazz) { it.superclass }.takeWhile { it != Any::class.java }
@@ -221,7 +236,7 @@ internal object FoliaChunkPositions {
         override fun read(chunk: Any): Pair<Int, Int> = try {
             xField.getInt(chunk) to zField.getInt(chunk)
         } catch (error: IllegalAccessException) {
-            throw FoliaRegionAccessError("读取区块坐标字段失败：${error.message}")
+            throw FoliaRegionAccessError("读取区块坐标字段失败：${error.message}", error)
         }
     }
 
@@ -233,7 +248,8 @@ internal object FoliaChunkPositions {
             method.invoke(chunk) as Int
         } catch (error: ReflectiveOperationException) {
             throw FoliaRegionAccessError(
-                "调用 ${method.declaringClass.name}#${method.name}() 读取区块坐标失败：${error.message}"
+                "调用 ${method.declaringClass.name}#${method.name}() 读取区块坐标失败：${error.message}",
+                error,
             )
         }
     }
@@ -253,7 +269,7 @@ internal object FoliaChunkPositions {
         }
         throw FoliaRegionAccessError(
             "中心区块坐标无法解析：${clazz.name} 既无 x/z、e/f、x()/z()、getX()/getZ() 成员，" +
-                "也不存在恰好两个 int 实例字段（实际 ${intFields.size} 个）"
+                "也不存在恰好两个 int 实例字段（实际 ${intFields.size} 个）",
         )
     }
 
@@ -318,4 +334,4 @@ internal object FoliaChunkPositions {
  * 继承 [LinkageError]：对采样循环而言这属于「运行期环境导致的链路不可用」，会触发一次性
  * 熔断告警而不是每秒重试刷屏，也不会被静默吞成空数据。
  */
-internal class FoliaRegionAccessError(message: String) : LinkageError(message)
+internal class FoliaRegionAccessError(message: String, cause: Throwable? = null) : LinkageError(message, cause)

@@ -1,5 +1,6 @@
 package top.wcpe.mc.plugin.serverprobe.core.web
 
+import top.wcpe.mc.plugin.serverprobe.api.enums.TickSampleSource
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.MetricSnapshot
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.ObservedRegionMetrics
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.ObservedRegionWorldMetrics
@@ -54,10 +55,22 @@ object WebPanelHtml {
                 appendRow("进程 CPU", jvm.processCpuLoad.takeIf { it >= 0 }?.let { "%.1f%%".format(it * 100) } ?: "N/A")
                 appendRow("运行时长", fmtDuration(jvm.uptimeMs))
                 append("</table>")
+                appendTickSource(tick)
                 appendObservedRegions(server)
             }
         }
         return page("总览", body)
+    }
+
+    /** 输出 tick 来源与口径，避免把 Folia global region 健康度误解为整台服务器 TPS。 */
+    private fun StringBuilder.appendTickSource(tick: TickSample?) {
+        if (tick == null) return
+        val source = tick.source ?: TickSampleSource.UNAVAILABLE
+        append("<p class=\"muted\">TPS/MSPT 来源：<b>").append(esc(source.name)).append("</b>")
+        if (source == TickSampleSource.FOLIA_GLOBAL_REGION) {
+            append("；Folia global region tick 健康度，仅表示全局时间片，不含各 region 的计算负载")
+        }
+        append("。</p>")
     }
 
     /** 追加 Folia 已观测 region 的汇总与明细；没有该字段时代表当前平台不支持或尚未采集。 */

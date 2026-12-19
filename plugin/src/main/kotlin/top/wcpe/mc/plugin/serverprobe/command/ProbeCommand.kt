@@ -9,6 +9,7 @@ import taboolib.common.platform.function.getDataFolder
 import taboolib.module.lang.asLangText
 import taboolib.module.lang.sendLang
 import top.wcpe.mc.plugin.serverprobe.api.ProbeReadApi
+import top.wcpe.mc.plugin.serverprobe.api.enums.TickSampleSource
 import top.wcpe.mc.plugin.serverprobe.api.model.diagnostics.HttpCall
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.JvmMetrics
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.MetricSnapshot
@@ -603,7 +604,12 @@ object ProbeCommand {
     private fun sendTps(sender: ProxyCommandSender, server: ServerMetrics) {
         val tick = server.tick
         val na = sender.asLangText("command-na")
+        val source = tick.source ?: TickSampleSource.UNAVAILABLE
         sender.sendLang("command-tps-title")
+        sender.sendLang("command-tps-source", source.name)
+        if (source == TickSampleSource.FOLIA_GLOBAL_REGION) {
+            sender.sendLang("command-tps-source-folia")
+        }
         sender.sendLang(
             "command-tps-line",
             ProbeFormat.tpsOrNull(tick.tps1m) ?: na,

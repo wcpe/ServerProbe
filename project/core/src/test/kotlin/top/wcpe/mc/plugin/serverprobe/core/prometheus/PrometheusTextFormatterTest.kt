@@ -75,8 +75,8 @@ class PrometheusTextFormatterTest {
         assertContainsLine(text, """serverprobe_uptime_seconds{serverId="srv-1",platform="BUKKIT"} 60""")
 
         // 服务器:TPS(label window)、MSPT(label quantile;ms→s,50ms→0.05)、在线/容量
-        assertContainsLine(text, """serverprobe_tps{serverId="srv-1",platform="BUKKIT",window="1m"} 19.5""")
-        assertContainsLine(text, """serverprobe_mspt_seconds{serverId="srv-1",platform="BUKKIT",quantile="p99"} 0.05""")
+        assertContainsLine(text, """serverprobe_tps{serverId="srv-1",platform="BUKKIT",source="PAPER_API",window="1m"} 19.5""")
+        assertContainsLine(text, """serverprobe_mspt_seconds{serverId="srv-1",platform="BUKKIT",source="PAPER_API",quantile="p99"} 0.05""")
         assertContainsLine(text, """serverprobe_players_online{serverId="srv-1",platform="BUKKIT"} 7""")
 
         // 世界:label world,各计数 >=0 应导出
@@ -91,6 +91,22 @@ class PrometheusTextFormatterTest {
 
         // 服务端快照不应出现代理指标
         assertFalse(text.contains("serverprobe_proxy_players_online"), "服务端快照不应含代理指标")
+    }
+
+    /** Folia global region 来源以固定枚举值写入 tick 指标，不接受外部标签值。 */
+    @Test
+    fun `Folia 全局 tick 指标带固定 source 枚举标签`() {
+        val text = PrometheusTextFormatter.format(fullServerSnapshot(TickSampleSource.FOLIA_GLOBAL_REGION))
+
+        assertContainsLine(
+            text,
+            """serverprobe_tps{serverId="srv-1",platform="BUKKIT",source="FOLIA_GLOBAL_REGION",window="1m"} 19.5""",
+        )
+        assertContainsLine(
+            text,
+            """serverprobe_mspt_seconds{serverId="srv-1",platform="BUKKIT",source="FOLIA_GLOBAL_REGION",quantile="p99"} 0.05""",
+        )
+        assertFalse(text.contains("source=\"srv-1\""), "source 标签不能复用外部 serverId")
     }
 
     /** ② 不可用字段:Folia TPS=null、CPU=-1.0、max=-1、世界计数=-1 等一律不导出该行。 */
@@ -431,7 +447,7 @@ class PrometheusTextFormatterTest {
         .build()
 
     /** 全字段服务端快照:JVM + 服务器(含世界)齐全且均为可导出值。 */
-    private fun fullServerSnapshot(): MetricSnapshot = MetricSnapshot.builder()
+    private fun fullServerSnapshot(source: TickSampleSource = TickSampleSource.PAPER_API): MetricSnapshot = MetricSnapshot.builder()
         .schemaVersion(1)
         .timestampMs(1_700_000_000_000)
         .serverId("srv-1")
@@ -447,7 +463,7 @@ class PrometheusTextFormatterTest {
                         .msptAvg(30.0)
                         .msptP95(45.0)
                         .msptP99(50.0)
-                        .source(TickSampleSource.PAPER_API)
+                        .source(source)
                         .build()
                 )
                 .onlinePlayers(7)

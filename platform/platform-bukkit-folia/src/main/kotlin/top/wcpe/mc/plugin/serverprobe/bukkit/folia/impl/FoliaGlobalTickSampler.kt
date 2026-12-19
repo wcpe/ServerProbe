@@ -7,6 +7,7 @@ import top.wcpe.mc.plugin.serverprobe.api.enums.TickSampleSource
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.TickSample
 import top.wcpe.mc.plugin.serverprobe.api.sampler.ServerTickSampler
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Folia 全局 tick 采样器（source = [TickSampleSource.FOLIA_GLOBAL_REGION]）。
@@ -37,31 +38,31 @@ import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
  * 在 `timeData.isEmpty() && inProgress == null` 时直接返回 null），这属正常瞬态——按
  * 「该窗口无值」处理，不视为链路故障、不触发熔断。
  */
-class FoliaGlobalTickSampler : ServerTickSampler {
+class FoliaGlobalTickSampler(
+    /** 测试时注入读取函数；生产默认读取 Folia global region。 */
+    sampleProvider: (() -> TickSample)? = null,
+) : ServerTickSampler {
 
     override fun getSource(): TickSampleSource = TickSampleSource.FOLIA_GLOBAL_REGION
 
-    /** 采样链路熔断标记：只进不退（false→true），运行期环境不变。 */
-    @Volatile
-    private var broken: Boolean = false
-
-    override fun sample(): TickSample {
-        if (broken) {
-            return emptySample()
-        }
-        return try {
-            sampleGlobalRegion()
-        } catch (error: LinkageError) {
-            // 一次性熔断：内部类型链接失败（服务端实现漂移）只告警一次，此后直接返回空样本。
-            broken = true
+    private val circuit = FoliaGlobalTickCircuit(
+        read = sampleProvider ?: ::sampleGlobalRegion,
+        empty = ::emptySample,
+        onLinkageError = { error ->
             ProbeLogger.warn(
                 "Folia global region tick 采样链路失败（全局 TPS/MSPT 降级 N/A）：${error.javaClass.simpleName}: ${error.message}"
             )
-            emptySample()
-        }
-    }
+        },
+    )
 
-    /** 读取 global region 三个窗口的 TickData 并组装采样结果。 */
+    override fun sample(): TickSample = circuit.sample()
+
+    /**
+     * 读取 global region 三个窗口的 TickData 并组装采样结果。
+     *
+     * 每次采样都重新取得 handle，不缓存可能随服务端生命周期替换的句柄；服务端
+     * `getTickReport*` 自带 `synchronized(this)` 保护，因此这里不再包裹额外锁。
+     */
     private fun sampleGlobalRegion(): TickSample {
         val handle: TickRegionScheduler.RegionScheduleHandle = RegionizedServer.getGlobalTickData()
         val nowNanos = System.nanoTime()
@@ -92,19 +93,55 @@ class FoliaGlobalTickSampler : ServerTickSampler {
         .build()
 
     private companion object {
-        /** 纳秒/毫秒换算系数。 */
-        const val NANOS_PER_MILLI = 1.0E6
-
-        /** TPS 取全部分段均值；报告为 null（窗口内无数据）或均值非有限值时返回 null。 */
+        /** TPS 取全部分段均值；报告为 null 或均值非有限值时返回 null。 */
         fun tpsOf(report: TickData.TickReportData?): Double? =
-            report?.tpsData()?.segmentAll()?.average()?.takeIf { it.isFinite() }
+            FoliaGlobalTickSampleMath.finiteOrNull(report?.tpsData()?.segmentAll()?.average())
 
         /** MSPT（毫秒）取指定分段的均值；报告为 null 或均值非有限值时返回 null。 */
         inline fun msptOf(
             report: TickData.TickReportData?,
             segment: (TickData.SegmentedAverage) -> TickData.SegmentData,
         ): Double? = report?.let {
-            (segment(it.timePerTickData()).average() / NANOS_PER_MILLI).takeIf { value -> value.isFinite() }
+            FoliaGlobalTickSampleMath.msptMillisOrNull(segment(it.timePerTickData()).average())
+        }
+    }
+}
+
+/** 全局 tick 采样的有限值转换，独立于 Folia 类型以便无服务端类测试。 */
+internal object FoliaGlobalTickSampleMath {
+    /** 纳秒/毫秒换算系数。 */
+    private const val NANOS_PER_MILLI = 1.0E6
+
+    /** 空值或非有限值不进入对外指标。 */
+    fun finiteOrNull(value: Double?): Double? = value?.takeIf { it.isFinite() }
+
+    /** 将纳秒均值换算为毫秒，并过滤空值与非有限值。 */
+    fun msptMillisOrNull(nanos: Double?): Double? =
+        finiteOrNull(nanos?.div(NANOS_PER_MILLI))
+}
+
+/**
+ * 全局 tick 读取的 LinkageError 熔断器。
+ *
+ * 不引入阻塞锁：允许已经在途的读取继续完成，仅用 CAS 保证链路错误回调只执行一次。
+ */
+internal class FoliaGlobalTickCircuit<T>(
+    private val read: () -> T,
+    private val empty: () -> T,
+    private val onLinkageError: (LinkageError) -> Unit,
+) {
+    private val broken = AtomicBoolean(false)
+
+    /** 读取一次；链路错误后永久返回空样本。 */
+    fun sample(): T {
+        if (broken.get()) return empty()
+        return try {
+            read()
+        } catch (error: LinkageError) {
+            if (broken.compareAndSet(false, true)) {
+                onLinkageError(error)
+            }
+            empty()
         }
     }
 }

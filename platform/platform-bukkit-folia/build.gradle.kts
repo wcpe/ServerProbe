@@ -31,8 +31,11 @@
  * 本模块的 class 在 Paper/Spigot 上**不会被加载**（装配点在 `Folia.isFolia` 为 false 时
  * 直接返回），因此其中的 Folia 类型引用不会触发 `NoClassDefFoundError`。
  */
+import java.io.File
+
 plugins {
     kotlin("jvm")
+    id("io.gitlab.arturbosch.detekt")
 }
 
 dependencies {
@@ -59,10 +62,24 @@ dependencies {
     // 坐标解析与映射无关字节码守护的单测（不依赖真实服务端）
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    // 桥接层行为测试需要在测试编译与运行期解析真实 Folia 类型；生产依赖仍保持 compileOnly。
+    testImplementation("cn.allinmc:folia-server:${property("folia.server.version")}:mojang-mapped")
+    testImplementation("ink.ptms.core:v12004:12004:universal")
+    // Bukkit 接口动态代理的静态类型初始化与 platform-bukkit 测试使用同一 Guava 版本。
+    testImplementation("com.google.guava:guava:33.4.0-jre")
 }
 
 tasks.test {
     useJUnitPlatform()
+    // 测试只读接收 main 的全部 Java/Kotlin class 输出根，避免只取当前类的 codeSource 漏扫。
+    val mainClassesDirs = project.extensions.getByType<org.gradle.api.tasks.SourceSetContainer>()
+        .getByName("main")
+        .output
+        .classesDirs
+    systemProperty(
+        "serverprobe.folia.mainClassesDirs",
+        mainClassesDirs.files.joinToString(File.pathSeparator) { it.absolutePath },
+    )
 }
 
 // Java 17 字节码：Folia 1.20.1 起运行于 Java 17+，record 类型直接引用；
@@ -83,4 +100,14 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
         freeCompilerArgs.add("-Xjvm-default=all")
     }
+}
+
+// Folia 模块不套 Java 8 基础约定，但静态检查仍与其他模块共用同一规则配置。
+configure<io.gitlab.arturbosch.detekt.extensions.DetektExtension> {
+    buildUponDefaultConfig = true
+    parallel = true
+    config.setFrom(rootProject.files("config/detekt/detekt.yml"))
+}
+tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
+    jvmTarget = "17"
 }
