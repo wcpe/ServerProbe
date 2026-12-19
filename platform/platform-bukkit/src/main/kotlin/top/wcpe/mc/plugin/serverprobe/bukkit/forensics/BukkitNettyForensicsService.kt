@@ -45,6 +45,7 @@ class BukkitNettyForensicsService : PacketTrafficSource, BukkitNettyForensicsLif
                 capturePolicy = capturePolicy(),
             ),
             maxPayloadBytes = ProbeConfig.networkForensicsMaxPayloadBytes(),
+            payloadCaptureActive = forensics::isActive,
         )
         Bukkit.getOnlinePlayers().forEach(::attach)
         traffic.register(this)
