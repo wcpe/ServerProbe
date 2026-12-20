@@ -118,14 +118,9 @@ feat: 加世界采集，顺便修个端口 bug 并重构采样器
 
 ### 5.3 发布提交与标签
 
-正式版本由此前已经进入主线的多个 `feat`、`fix`、`refactor`、`test`、`docs`、`build` 等逻辑提交组成。发版时另建独立 release commit，并在该提交上创建独立 tag：
+正式版本由此前已经进入主线的多个 `feat`、`fix`、`refactor`、`test`、`docs`、`build` 等逻辑提交组成。先合并到 `master`，再在合并后的目标提交上创建 `vX.Y.Z` tag；版本由 tag 或显式 `-Pversion` 派生，不再通过静态版本字段制造版本提交。
 
-```
-chore(release): 发布 X.Y.Z
-vX.Y.Z
-```
-
-release commit 只包含版本号、CHANGELOG 定稿以及发布所必需的元数据，不夹带功能、修复、重构或大范围格式化。`vX.Y.Z` tag 与独立 release commit 共同标记发布点；不得把整个版本的实现压成一条 release 大提交。
+如需独立发布提交，它只能包含 CHANGELOG 定稿和发布元数据，不夹带功能、修复、重构或大范围格式化。`vX.Y.Z` tag 必须指向已经合并且通过 CI 的 `master` 提交；发布流程不得自动合并 PR、移动 tag 或改写历史。
 
 ### 5.4 公开历史禁止重写
 
@@ -136,14 +131,15 @@ release commit 只包含版本号、CHANGELOG 定稿以及发布所必需的元�
 
 ## 6. 变更工作流：一律经 PR 合入（强制）
 
-- **为什么**：CI 发版（`.github/workflows/ci.yml` 的 release job）用 `gh release create --generate-notes` 自动生成 Release 说明，其 "What's Changed" / "New Contributors" **只统计上一个 tag 到当前 tag 之间合并的 PR**；直推 `main` / `master` 的提交不会出现在任何 Release 说明中。为保证每次发版的变更清单完整、贡献者可见，**一切变更必须经 PR 合入主干，禁止直推**（含单人开发期与发版提交）。
+- **为什么**：一切变更必须经 PR 合入主干，禁止直推（含单人开发期与发版提交）。合并后的 `master` 只触发滚动 `-SNAPSHOT` 构建，不把开发快照污染为正式 Release；正式 tag 的版本由 Git 历史确定。
 - **流程**：
   1. 从最新 `master` 切短生命周期分支 `feature/*` / `fix/*` / `refactor/*` / `hotfix/*`（频繁提交见 §4，合并前整理见 §5.1）。
-  2. push 后创建 PR：**PR 标题即未来 Release 说明的条目**，沿用 Conventional Commits 中文标题（§1.1），并须准确概括 PR 内容——Release 说明只显示 PR 标题，不展开分支内提交。正文按 `.github/PULL_REQUEST_TEMPLATE.md` 填防漂移自检；修复对应 issue 时正文写 `关联 issue #N`，合并即自动关闭。
-  3. 合并采用 **Squash and merge**（§5.2），标题用 PR 标题。合并后删除分支。
-  4. **先合并 PR、后打 `vX.Y.Z` tag，顺序不得颠倒**：tag 必须打在合并后的 `master` 上；先打 tag 再合并会让该 PR 落在生成区间之外、不进本次 Release 说明。
-- **单人开发期不豁免**：无需他人评审，建 PR 后可立即自行合并；CI 门禁照常生效。后续可在分支保护里强制"经 PR + CI 通过"，从机制上杜绝直推。
-- Dependabot 等机器人的 PR 天然满足本流程，合并即入 Release 说明。
+  2. push 后创建 PR：**PR 标题即未来 Release 说明的条目**，沿用 Conventional Commits 中文标题（§1.1），并须准确概括 PR 内容。正文按 `.github/PULL_REQUEST_TEMPLATE.md` 填防漂移自检；修复对应 issue 时正文写 `关联 issue #N`。
+  3. 合并采用 **Squash and merge**（§5.2），标题用 PR 标题。合并后删除分支；合并事件仅生成滚动 snapshot，不创建正式 Release。
+  4. 维护者确认 PR 已合并到最新 `master` 且 CI 通过后，手工创建 `vX.Y.Z` tag。tag 不在 `master`、提交未通过 CI 或历史不完整时拒绝发布。
+  5. 使用 dry-run 时只预览版本和 Release 摘要，不写 GitHub Release、不推送或移动 tag、不自动合并 PR。
+- **单人开发期不豁免**：无需他人评审，建 PR 后可立即自行合并；CI 门禁照常生效。发布流程不代替合并审批，也不启用自动合并。
+- Dependabot 等机器人的 PR 仍须按同一合并与标签顺序处理。
 
 ## 7. 其他约束
 

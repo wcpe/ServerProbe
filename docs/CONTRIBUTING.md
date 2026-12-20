@@ -12,10 +12,10 @@
 
 | 文档 | 管什么 | 何时更新 | 入库 |
 |---|---|---|---|
-| `docs/PRD.md` | 需求（WHAT/WHY）：目标、角色、功能需求（FR 表，当前 FR-01~FR-14）、验收、分期 | 需求增删改时 | ✓ 活文档 |
+| `docs/PRD.md` | 需求（WHAT/WHY）：目标、角色、功能需求（FR 表，当前 FR-01~FR-52）、验收、分期 | 需求增删改时 | ✓ 活文档 |
 | `docs/specs/<feature>.md` | 非平凡功能的开发期工作规格（需求/设计/任务/验收） | 开发该功能时 | ✓ 留作记录 |
 | `docs/ARCHITECTURE.md` | 系统设计（HOW）：模块、数据模型、机制、多版本/多平台、Folia | 结构/机制/依赖变化时 | ✓ |
-| `docs/adr/*` | 重大决策的"为什么"（当前 ADR-1~27） | 做出/推翻架构决策时（见 §3） | ✓ |
+| `docs/adr/*` | 重大决策的"为什么"（当前 ADR-1~34） | 做出/推翻架构决策时（见 §3） | ✓ |
 | `docs/API.md` | 对外接口契约（只读 API / 存储 SPI / Prometheus 端点 / `/probe` 命令） | 接口变更时 | ✓ |
 | `docs/OPERATIONS.md` | 部署 / 升级 / 备份 / 回滚 / 排障 | 运维方式变化时 | ✓ |
 | `SECURITY.md` | 信任模型、敏感数据、漏洞报告 | 安全模型变化时 | ✓ |
@@ -52,7 +52,7 @@
 4. 改 API.md                    对外接口契约变更
 5. 实现 + 测试                  过验证门（./gradlew build 全绿 + 涉及真机维度的真机复验）
 6. 记 CHANGELOG（未发布段）       用户可见变更，引用具体模块/能力
-7. 发版                         按提交定 SemVer、定稿 CHANGELOG 本版本段、打 tag
+7. 发版                         先在合并后的 master 打 tag，按标签定 SemVer、定稿 CHANGELOG 本版本段
 ```
 
 > 一次只做一件事；破坏性变更必须在 CHANGELOG + 相关文档写清迁移（落盘对象用 `schemaVersion` 容错）。
@@ -76,18 +76,18 @@
 
 ## 8. 分支模型与发布渠道（现状 + 推荐路径）
 
-**现状（单人开发）**：当前仓库**单 `master` 主干**，自 `v0.5.1` 后一切变更**经 PR 合入**、禁止直推（动机与操作细则见 `.claude/rules/git-commit.md` §6——CI 发版 `--generate-notes` 只统计区间内合并的 PR，直推的提交进不了 Release 说明）。提交须中文 Conventional Commits、无 AI 署名、过验证门（见 `.claude/rules/git-commit.md`）。CI 已配置（`.github/workflows/ci.yml`，push / PR 跑 `./gradlew build`）。当前正式版本 `v0.8.0`；PRD 的 FR-01~FR-48 均已交付并登记。
+**现状（单人开发）**：当前仓库**单 `master` 主干**，自 `v0.5.1` 后一切变更**经 PR 合入**、禁止直推（动机与操作细则见 `.claude/rules/git-commit.md` §6——CI 发版只统计区间内合并的 PR，直推的提交进不了 Release 说明）。提交须中文 Conventional Commits、无 AI 署名、过验证门（见 `.claude/rules/git-commit.md`）。当前正式版本仍为 `v0.8.0`；PRD 的 FR-01~FR-48 已交付并登记，FR-49~FR-52 的状态以 PRD 为准。
 
 **推荐路径（开始协作 / 公开发布时启用）**：采用 GitHub Flow——
 
-- **主干**（`master`）：始终可发布；**一切改动（含单人开发期）经 PR 合入**，禁止直推（见 `.claude/rules/git-commit.md` §6；PR 模板含防漂移自检，见 `.github/PULL_REQUEST_TEMPLATE.md`）。
-- **`feature/*`、`fix/*`、`refactor/*`、`hotfix/*`**：短生命周期分支，做完发 PR 回主干。
-- **稳定发布**：打 `vX.Y.Z` tag（`sdd-release-version` 技能）。**tag 必须打在合并后最新 `master` 上——先合并 PR、后打 tag**，否则该 PR 落在生成区间之外，不进 Release 说明（CI 用 `--generate-notes` 自动生成，只统计上一个 tag 至当前 tag 间合并的 PR）。
+- **主干**（`master`）：始终可发布；**一切改动（含单人开发期）经 PR 合入**，禁止直推（见 `.claude/rules/git-commit.md` §6；PR 模板含防漂移自检，见 `.github/PULL_REQUEST_TEMPLATE.md`）。合并后构建 `0.0.0-dev.<short_sha>` 滚动开发版本，不创建正式 Release。
+- **`feature/*`、`fix/*`、`refactor/*`、`hotfix/*`**：短生命周期分支，做完发 PR 回主干；分支构建不具备正式发布资格，除非显式传入 `-Pversion` 做验证。
+- **稳定发布**：先合并 PR，再在合并后最新 `master` 提交上打 `vX.Y.Z` tag（`sdd-release-version` 技能）。标签发布流程只消费既有合并历史，**不自动合并 PR**；tag 不在 `master`、或对应提交未通过 CI 时拒绝发布。
+- **dry-run**：只解析 `-Pversion` / tag、检查分支与合并历史并预览 Release 摘要；不得写 GitHub Release、推送或移动 tag、自动合并 PR。
 - **回滚**优先 `git revert`，不重写已 push 历史（`sdd-rollback-change` 技能）。
-- **CI**：已配置 `.github/workflows/ci.yml`（push / PR 跑 `./gradlew build` = 构建 + 测试 + detekt）。发布标签经 CI 自动出 Release；应在分支保护里把 CI 设为合并前门禁。
+- **CI**：push / PR 继续执行构建、测试与 detekt；master 合并构建仅发布滚动 snapshot，正式标签才创建 Release。应在分支保护里把 CI 设为合并前门禁。
 
-**版本号当前权威来源 = 根 `gradle.properties` 的 `version` 字段**（Gradle 构建原生读取并注入各模块产物）。SDD 约定的根 `VERSION` 单一来源文件**本项目暂未引入**（避免与 `gradle.properties` 产生双源）；是否引入并接入构建，待维护者定夺。
-> 版本口径 = **`0.8.0`**（2026-12-09 正式发布，GitHub Release `v0.8.0`）。后续开发在 `gradle.properties` 上推进版本号，正式发版走 `sdd-release-version`（CHANGELOG 分段、打 tag）。
+**版本来源**遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先；当前提交的正式 `vX.Y.Z` tag 派生正式版本；无精确 tag 时使用 `0.0.0-dev.<short_sha>`，不绑定下一正式版本；无法读取 Git 提交时使用 `0.0.0-dev.local` 兜底。根 `gradle.properties` 不再作为可变版本真源。历史 `v0.8.0`（2026-12-09，GitHub Release `v0.8.0`）事实保留不变。
 
 ### 8.1 提交历史治理（摘要）
 
@@ -99,7 +99,7 @@
 - `main` / `master` 只保留逻辑提交。**PR 一律 Squash and merge**：不论分支上有多少开发期提交，合并后在主线上只留一条，标题用 PR 标题。
 - 开发期的多个逻辑提交用于写时能独立理解与回滚，不要求带进主干；主干以「一个 PR = 一条提交」为单位组织。
 - 合并前仍须清理 WIP、`fixup!` / `squash!` 临时标记与拼写问题，确保压出的那条提交信息准确概括本 PR。
-- 版本由多个逻辑提交组成；发版另建只含版本号、CHANGELOG 和发布元数据的 `chore(release): 发布 X.Y.Z`，并创建 `vX.Y.Z` tag。
+- 版本由多个逻辑提交组成；正式发版以合并后的 `master` 提交和 `vX.Y.Z` tag 为边界，发布提交如需存在只包含 CHANGELOG 定稿及发布元数据，不再为版本号维护静态字段。
 - 公开、已推送、已被协作者依赖或已被正式版本标签引用的历史不得 rebase、squash、amend 或 force push；问题用新 `fix`，撤销用 `git revert`，只有未共享本地分支可以整理。
 - 严禁 force push `main` / `master`；不得跳过 hooks。提交信息继续遵循 Conventional Commits、英文小写 type/scope、简体中文标题正文且禁止 AI 尾注。
 
@@ -111,7 +111,7 @@
 | `docs/ARCHITECTURE.md` | **原地更新**：始终反映当前系统真貌；结构 / 机制变了就改它 |
 | `docs/adr/*` | **只追加 + 取代**：决策变了写新 ADR 取代旧的，旧的不删（§3） |
 | `docs/API.md` | **原地更新**：始终是当前契约 |
-| `CHANGELOG.md` | **累积 + 发版分段**：变更先进未发布段，发版时切成 `## X.Y.Z` 段 |
+| `CHANGELOG.md` | **累积 + 发版分段**：变更先进未发布段，正式 tag 发布时切成 `## X.Y.Z` 段；master 快照不切正式段 |
 
 **文档冷热分层**：
 
@@ -122,7 +122,7 @@
 | 🌡 中频 | `docs/ARCHITECTURE.md`、`docs/API.md`、`docs/wiki/*` | 结构 / 机制 / 接口 / 能力变更时 |
 | 🌡 中频 | `docs/OPERATIONS.md`、`docs/specs/<feature>.md` | 部署变化时 / 功能开发期 |
 | ❄ 低频 | `docs/adr/*`、`README.md`、`SECURITY.md` | 架构决策时追加 / 总览或安全模型变化时 |
-| 🧊 近乎不变 | `.claude/rules/*`（尤其 `architecture-invariants`）、`.editorconfig`、`.gitignore`、`gradle.properties` 版本（仅发版动） | 极少；改不变量 / 红线要慎重并配 ADR |
+| 🧊 近乎不变 | `.claude/rules/*`（尤其 `architecture-invariants`）、`.editorconfig`、`.gitignore` | 极少；改不变量 / 红线要慎重并配 ADR；版本由 tag / `-Pversion` 派生，不改静态版本字段 |
 
 把"改不变量 / 红线"当大事——真要改先走 ADR，别随手动。
 
@@ -157,15 +157,15 @@
 
 | 来了什么 | 要动 | 不用动 |
 |---|---|---|
-| **feat 新功能** | PRD §7 加一行 FR（贴优先级 + 状态 `计划`）· 非平凡写 `docs/specs/<f>.md` · 结构变更动 `ARCHITECTURE` · 接口变更动 `API` · `CHANGELOG` +1 行 · 加测试 | `gradle.properties` 版本（发版才动） |
+| **feat 新功能** | PRD §7 加一行 FR（贴优先级 + 状态 `计划`）· 非平凡写 `docs/specs/<f>.md` · 结构变更动 `ARCHITECTURE` · 接口变更动 `API` · `CHANGELOG` +1 行 · 加测试 | 版本来源（由 tag / `-Pversion` 统一解析） |
 | **fix 修 bug** | `CHANGELOG` +1 行 · 复现 + 回归测试 | PRD · 版本 · ADR · API |
 | **refactor 重构** | 结构变才动 `ARCHITECTURE` · 测试前后同样全绿 | PRD · API · 行为 |
 | **rollback 回滚** | FR 状态回退 · 取代相关 ADR · `CHANGELOG` +1（移除） | —— |
 | **依赖升级** | 有感知影响才记 `CHANGELOG` · 全测试绿 | PRD · ADR |
 | **架构决策** | **ADR +1 条（或取代旧的，编号 = 现有最大 +1）** · 更新 `ARCHITECTURE` + §11 索引 | 版本 |
-| **发版 release** | **`gradle.properties` 版本改（按提交定 SemVer）** · `CHANGELOG` 未发布段 → `## X.Y.Z` · 交付的 FR 翻 `已交付@vX.Y.Z` · 打 tag | —— |
+| **发版 release** | **先确认 PR 已合并到 `master`，再创建 `vX.Y.Z` tag** · 版本由 tag 或显式 `-Pversion` 派生 · `CHANGELOG` 未发布段 → `## X.Y.Z` · 交付的 FR 翻 `已交付@vX.Y.Z` · dry-run 不写 Release · 不自动合并 | —— |
 
 **谁常动 / 谁不动**：
-- 🔥 高频：`CHANGELOG`（几乎每次）、PRD FR 表（每个 feat 加行 / 发版翻状态）、`gradle.properties` 版本（每次发版）。
+- 🔥 高频：`CHANGELOG`（几乎每次）、PRD FR 表（每个 feat 加行 / 发版翻状态）、master 合并后的 snapshot 构建元数据（由 CI 生成）。
 - ❄ 低频：ADR（只在架构决策时 +1 或取代）。
 - 🧊 几乎不动：`.claude/rules`、`architecture-invariants`（动它 = 动根基，要配 ADR）。

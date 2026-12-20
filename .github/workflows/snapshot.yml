@@ -1,6 +1,6 @@
-# 开发版（快照）：随 dev 推送产出开发版产物，供测试者直接拿起来跑。
+# 开发版（快照）：随 master 推送产出开发版产物，供测试者直接拿起来跑。
 #
-# 与正式发布（release.yml 的 v* tag）互不影响：版本号沿用 gradle.properties 里的 -SNAPSHOT
+# 与正式发布（release.yml 的 v* tag）互不影响：开发版使用 0.0.0-dev.<short_sha>
 #（不 bump、不提交版本变更）；GitHub Release 是滚动的（覆盖同一个 snapshot 预发布，不累积）；
 # 不打正式 tag、不改 CHANGELOG。
 #
@@ -10,7 +10,7 @@ name: Snapshot
 on:
   push:
     branches:
-      - dev
+      - master
     # 只在可能影响产物的路径变更时触发，避免纯文档 / 记录改动也跑一次全量发布。
     # 清单必须覆盖「改了就影响产物」的全部真源，漏一项的后果是静默的：
     # 模块注册表或构建脚本变了，流水线却安静地不跑，发出去的快照与仓库当前状态脱节且没有任何提示。
@@ -66,15 +66,11 @@ jobs:
         id: meta
         shell: bash
         run: |
+          set -euo pipefail
           commit="$(git rev-parse HEAD)"
           sha="$(git rev-parse --short=8 HEAD)"
           stamp="$(date -u +%Y%m%d-%H%M%S)"
-          # 版本号取 gradle.properties 的真值（带 -SNAPSHOT），不硬编码——它随版本演进变化。
-          version="$(sed -n 's/^version=//p' gradle.properties | head -1 | tr -d '[:space:]')"
-          if [ -z "${version}" ]; then
-            echo "::error::无法从 gradle.properties 读取 version"
-            exit 1
-          fi
+          version="0.0.0-dev.${sha}"
           {
             echo "version=${version}"
             echo "sha=${sha}"
@@ -86,11 +82,13 @@ jobs:
       - name: 构建 + 单元测试 + detekt 静态检查
         run: >-
           ./gradlew build --stacktrace
+          -Pversion=${{ steps.meta.outputs.version }}
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
 
       - name: 字节码门禁（产物 major version <= 52）
         run: >-
           ./gradlew verifyBytecodeGate --stacktrace
+          -Pversion=${{ steps.meta.outputs.version }}
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
 
       - name: 汇总构建产物与校验和

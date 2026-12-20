@@ -1,5 +1,6 @@
 plugins {
     java
+    id("serverprobe.version")
     // convention 插件由 build-logic included build 供给（java/kotlin/taboolib/ioc/detekt 版本随其 implementation 固定）
     id("serverprobe.base") apply false
     id("serverprobe.e2e-harness") apply false
