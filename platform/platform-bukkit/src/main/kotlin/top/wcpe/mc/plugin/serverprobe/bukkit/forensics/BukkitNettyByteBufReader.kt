@@ -64,8 +64,15 @@ internal object BukkitNettyByteBufReader {
         return copied
     }
 
-    private fun fallbackType(direction: PacketDirection, candidate: ByteArray): String =
-        "bukkit.raw.${direction.name.lowercase()}.${readVarInt(candidate) ?: UNKNOWN_PACKET_ID}"
+    private fun fallbackType(direction: PacketDirection, candidate: ByteArray): String {
+        val id = readVarInt(candidate)
+        // 回退类型字符串完全由（方向, 包id）决定，键空间极小；逐包拼接在包洪流下
+        // 是实测分配热点（JFR 采样 75s 窗口 String+byte[] 合计 ~8GB），按键缓存恒等语义。
+        val key = (direction.ordinal.toLong() shl 32) or ((id ?: UNKNOWN_ID_KEY).toLong() and 0xFFFFFFFFL)
+        return FALLBACK_TYPE_CACHE.getOrPut(key) {
+            "bukkit.raw.${direction.name.lowercase()}.${id ?: UNKNOWN_PACKET_ID}"
+        }
+    }
 
     private fun readVarInt(bytes: ByteArray): Int? {
         var result = 0
@@ -112,5 +119,7 @@ internal object BukkitNettyByteBufReader {
     private const val VALUE_MASK = 0x7F
     private const val CONTINUATION_MASK = 0x80
     private const val UNKNOWN_PACKET_ID = "unknown"
+    private const val UNKNOWN_ID_KEY = -1
+    private val FALLBACK_TYPE_CACHE = java.util.concurrent.ConcurrentHashMap<Long, String>()
     private val EMPTY_PAYLOAD = ByteArray(0)
 }
