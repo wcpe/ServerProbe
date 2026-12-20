@@ -24,9 +24,11 @@ internal object BukkitNettyByteBufReader {
     fun readLightweight(message: Any, direction: PacketDirection): RawPacketCapture? {
         if (message !is ByteBuf) return null
         val length = message.readableBytes().coerceAtLeast(0)
-        val prefix = ByteArray(length.coerceAtMost(MAX_VAR_INT_BYTES).coerceAtLeast(0))
-        if (prefix.isNotEmpty()) message.getBytes(message.readerIndex(), prefix)
-        return RawPacketCapture(length, "", EMPTY_PAYLOAD, fallbackType(direction, prefix))
+        // 前缀字节不出本函数作用域（仅用于 VarInt 判别），线程缓冲复用消除逐包 5 字节数组分配。
+        val prefix = VARINT_SCRATCH.get()
+        val prefixLen = length.coerceAtMost(MAX_VAR_INT_BYTES).coerceAtLeast(0)
+        if (prefixLen > 0) message.getBytes(message.readerIndex(), prefix, 0, prefixLen)
+        return RawPacketCapture(length, "", EMPTY_PAYLOAD, fallbackType(direction, prefix, prefixLen))
     }
 
     /** 读取摘要和至多 [maxPayloadBytes] 的前缀；非 ByteBuf 消息返回 null。 */
@@ -64,19 +66,31 @@ internal object BukkitNettyByteBufReader {
         return copied
     }
 
-    private fun fallbackType(direction: PacketDirection, candidate: ByteArray): String {
-        val id = readVarInt(candidate)
-        // 回退类型字符串完全由（方向, 包id）决定，键空间极小；逐包拼接在包洪流下
-        // 是实测分配热点（JFR 采样 75s 窗口 String+byte[] 合计 ~8GB），按键缓存恒等语义。
-        val key = (direction.ordinal.toLong() shl 32) or ((id ?: UNKNOWN_ID_KEY).toLong() and 0xFFFFFFFFL)
-        return FALLBACK_TYPE_CACHE.getOrPut(key) {
-            "bukkit.raw.${direction.name.lowercase()}.${id ?: UNKNOWN_PACKET_ID}"
+    private fun fallbackType(direction: PacketDirection, candidate: ByteArray): String =
+        fallbackType(direction, candidate, candidate.size)
+
+    private fun fallbackType(direction: PacketDirection, candidate: ByteArray, length: Int): String {
+        val id = readVarInt(candidate, length)
+        // 回退类型字符串完全由（方向, 包id）决定：小 id 走数组槽 O(1) 无装箱无哈希，
+        // 大 id/未知走 CHM；逐包拼接在包洪流下是实测分配热点（JFR 75s 窗口 ~8GB）。
+        val slot = id ?: UNKNOWN_ID_KEY
+        return if (slot in 0 until SMALL_ID_SLOTS) {
+            val slots = FALLBACK_SLOTS[direction.ordinal]
+            slots[slot] ?: buildFallbackType(direction, id).also { slots[slot] = it }
+        } else {
+            val key = (direction.ordinal.toLong() shl 32) or (slot.toLong() and 0xFFFFFFFFL)
+            FALLBACK_TYPE_CACHE.getOrPut(key) { buildFallbackType(direction, id) }
         }
     }
 
-    private fun readVarInt(bytes: ByteArray): Int? {
+    private fun buildFallbackType(direction: PacketDirection, id: Int?): String =
+        "bukkit.raw.${direction.name.lowercase()}.${id ?: UNKNOWN_PACKET_ID}"
+
+    private fun readVarInt(bytes: ByteArray): Int? = readVarInt(bytes, bytes.size)
+
+    private fun readVarInt(bytes: ByteArray, length: Int): Int? {
         var result = 0
-        val limit = bytes.size.coerceAtMost(MAX_VAR_INT_BYTES)
+        val limit = length.coerceAtMost(MAX_VAR_INT_BYTES)
         for (index in 0 until limit) {
             val byte = bytes[index].toInt()
             result = result or ((byte and VALUE_MASK) shl (BITS_PER_BYTE * index))
@@ -120,6 +134,9 @@ internal object BukkitNettyByteBufReader {
     private const val CONTINUATION_MASK = 0x80
     private const val UNKNOWN_PACKET_ID = "unknown"
     private const val UNKNOWN_ID_KEY = -1
+    private const val SMALL_ID_SLOTS = 4096
+    private val FALLBACK_SLOTS = Array(PacketDirection.values().size) { arrayOfNulls<String>(SMALL_ID_SLOTS) }
     private val FALLBACK_TYPE_CACHE = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    private val VARINT_SCRATCH: ThreadLocal<ByteArray> = ThreadLocal.withInitial { ByteArray(MAX_VAR_INT_BYTES) }
     private val EMPTY_PAYLOAD = ByteArray(0)
 }
