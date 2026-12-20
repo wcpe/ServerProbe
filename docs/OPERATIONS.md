@@ -210,11 +210,11 @@ incision:
 | 命令 | 用途 |
 |---|---|
 | `./gradlew build -Pversion=0.8.1` | 以显式版本构建发行产物；显式 `-Pversion` 优先，适合可重复构建与验证 |
-| `./gradlew build` | 在 `master` 上构建滚动 `-SNAPSHOT`；正式标签上下文则从 `vX.Y.Z` 派生正式版本 |
+| `./gradlew build` | 在 `master` 上构建 `0.0.0-dev.<short_sha>` 滚动开发版本；正式标签上下文则从 `vX.Y.Z` 派生正式版本 |
 | `./gradlew taboolibBuildApi -PDeleteCode -Pversion=<版本>` | 构建**开发版本**(含 TabooLib 本体,供开发者使用,不可运行;`-PDeleteCode` 移除逻辑代码以减小体积) |
 | `./gradlew test -Pversion=<版本>` | 以指定版本运行单元测试 |
 
-版本来源遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先，其次为当前提交的正式 `vX.Y.Z` tag，再从已合并历史中的最近稳定 tag 进入下一小版本开发线派生滚动 snapshot（例如 v0.8.0 → 0.9.0-SNAPSHOT）；仓库无稳定 tag 时使用 `0.0.0-dev-SNAPSHOT` 开发兜底。根 `gradle.properties` 不再是可变版本真源；`v0.8.0` 及更早历史版本仍按原静态字段口径记录。
+版本来源遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先，其次为当前提交的正式 `vX.Y.Z` tag，再使用 `0.0.0-dev.<short_sha>` 派生滚动开发版本，不绑定下一正式版本；无法读取 Git 提交时使用 `0.0.0-dev.local` 兜底。根 `gradle.properties` 不再是可变版本真源；`v0.8.0` 及更早历史版本仍按原静态字段口径记录。
 
 **正式发布操作**：先合并 PR 到 `master`，确认 CI 通过，再在该提交上手工创建 `vX.Y.Z` tag。标签发布不自动合并 PR；非 `master` 标签不得创建正式 Release。
 

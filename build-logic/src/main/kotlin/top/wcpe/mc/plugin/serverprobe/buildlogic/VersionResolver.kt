@@ -5,14 +5,14 @@ import java.util.concurrent.TimeUnit
 
 /** 统一解析根项目版本，保证发行物、测试夹具与门禁使用同一版本。 */
 object VersionResolver {
-    const val DEVELOPMENT_FALLBACK = "0.0.0-dev-SNAPSHOT"
+    const val DEVELOPMENT_FALLBACK = "0.0.0-dev.local"
 
     private val stableTagPattern = Regex("^v(\\d+)\\.(\\d+)\\.(\\d+)$")
 
     enum class Source {
         EXPLICIT_PROPERTY,
         EXACT_TAG,
-        NEAREST_STABLE_TAG,
+        DEVELOPMENT_COMMIT,
         DEVELOPMENT_FALLBACK,
     }
 
@@ -20,35 +20,28 @@ object VersionResolver {
         val version: String,
         val source: Source,
         val tag: String? = null,
+        val commit: String? = null,
     )
 
     /** 只用已探测到的事实解析版本，便于在不依赖 Git 的单元测试中验证优先级。 */
     fun fromInputs(
         explicitVersion: String?,
         exactTag: String?,
-        nearestStableTag: String?,
+        commit: String?,
     ): Result {
         explicitVersion?.trim()?.takeIf(String::isNotEmpty)?.let {
-            return Result(it, Source.EXPLICIT_PROPERTY)
+            return Result(it, Source.EXPLICIT_PROPERTY, commit = commit)
         }
         exactTag?.let(::versionFromStableTag)?.let { version ->
-            return Result(version, Source.EXACT_TAG, exactTag)
+            return Result(version, Source.EXACT_TAG, exactTag, commit)
         }
-        nearestStableTag?.let(::nextSnapshotVersion)?.let { version ->
-            return Result(version, Source.NEAREST_STABLE_TAG, nearestStableTag)
+        commit?.trim()?.takeIf(String::isNotEmpty)?.let { shortSha ->
+            return Result("0.0.0-dev.$shortSha", Source.DEVELOPMENT_COMMIT, commit = shortSha)
         }
         return Result(DEVELOPMENT_FALLBACK, Source.DEVELOPMENT_FALLBACK)
     }
 
-    /** 从稳定版本进入下一小版本开发线，避免快照复用已经正式发布的版本号。 */
-    fun nextSnapshotVersion(tag: String): String? = versionFromStableTag(tag)?.let { version ->
-        val parts = version.split('.')
-        val major = parts[0].toIntOrNull() ?: return@let null
-        val minor = parts[1].toIntOrNull() ?: return@let null
-        "${major}.${minor + 1}.0-SNAPSHOT"
-    }
-
-    /** 从 Git 工作树读取标签事实；Git 不可用时返回无标签结果而不是阻断普通开发构建。 */
+    /** 从 Git 工作树读取精确稳定标签和当前提交短 SHA。 */
     fun resolve(projectDirectory: File, explicitVersion: String?): Result {
         explicitVersion?.trim()?.takeIf(String::isNotEmpty)?.let {
             return Result(it, Source.EXPLICIT_PROPERTY)
@@ -57,27 +50,16 @@ object VersionResolver {
             ?.lineSequence()
             ?.map(String::trim)
             ?.firstOrNull(::isStableTag)
-        val nearestStableTag = nearestStableTag(projectDirectory)
-        return fromInputs(explicitVersion, exactTag, nearestStableTag)
+        val commit = runGit(projectDirectory, "rev-parse", "--short=8", "HEAD")
+            ?.trim()
+            ?.takeIf { it.matches(Regex("[0-9a-fA-F]{7,40}")) }
+        return fromInputs(explicitVersion, exactTag, commit)
     }
 
     fun isStableTag(tag: String): Boolean = stableTagPattern.matches(tag)
 
     fun versionFromStableTag(tag: String): String? = stableTagPattern.matchEntire(tag)?.let { match ->
         match.groupValues.drop(1).joinToString(".")
-    }
-
-    private fun nearestStableTag(projectDirectory: File): String? {
-        val tags = runGit(projectDirectory, "tag", "--merged", "HEAD", "--list", "v*")
-            ?.lineSequence()
-            ?.map(String::trim)
-            ?.filter(::isStableTag)
-            ?.toList()
-            .orEmpty()
-        return tags.mapNotNull { tag ->
-            val distance = runGit(projectDirectory, "rev-list", "--count", "$tag..HEAD")?.trim()?.toIntOrNull()
-            distance?.let { it to tag }
-        }.minWithOrNull(compareBy<Pair<Int, String>> { it.first }.thenByDescending { it.second })?.second
     }
 
     private fun runGit(projectDirectory: File, vararg arguments: String): String? = runCatching {

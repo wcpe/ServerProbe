@@ -80,14 +80,14 @@
 
 **推荐路径（开始协作 / 公开发布时启用）**：采用 GitHub Flow——
 
-- **主干**（`master`）：始终可发布；**一切改动（含单人开发期）经 PR 合入**，禁止直推（见 `.claude/rules/git-commit.md` §6；PR 模板含防漂移自检，见 `.github/PULL_REQUEST_TEMPLATE.md`）。合并后构建滚动 `-SNAPSHOT`，不创建正式 Release。
+- **主干**（`master`）：始终可发布；**一切改动（含单人开发期）经 PR 合入**，禁止直推（见 `.claude/rules/git-commit.md` §6；PR 模板含防漂移自检，见 `.github/PULL_REQUEST_TEMPLATE.md`）。合并后构建 `0.0.0-dev.<short_sha>` 滚动开发版本，不创建正式 Release。
 - **`feature/*`、`fix/*`、`refactor/*`、`hotfix/*`**：短生命周期分支，做完发 PR 回主干；分支构建不具备正式发布资格，除非显式传入 `-Pversion` 做验证。
 - **稳定发布**：先合并 PR，再在合并后最新 `master` 提交上打 `vX.Y.Z` tag（`sdd-release-version` 技能）。标签发布流程只消费既有合并历史，**不自动合并 PR**；tag 不在 `master`、或对应提交未通过 CI 时拒绝发布。
 - **dry-run**：只解析 `-Pversion` / tag、检查分支与合并历史并预览 Release 摘要；不得写 GitHub Release、推送或移动 tag、自动合并 PR。
 - **回滚**优先 `git revert`，不重写已 push 历史（`sdd-rollback-change` 技能）。
 - **CI**：push / PR 继续执行构建、测试与 detekt；master 合并构建仅发布滚动 snapshot，正式标签才创建 Release。应在分支保护里把 CI 设为合并前门禁。
 
-**版本来源**遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先；当前提交的正式 `vX.Y.Z` tag 派生正式版本；无精确 tag 时进入最近稳定 tag 的下一小版本开发线派生带提交标识的 `-SNAPSHOT`（例如 v0.8.0 → 0.9.0-SNAPSHOT），无稳定 tag 时使用 `0.0.0-dev-SNAPSHOT` 兜底。根 `gradle.properties` 不再作为可变版本真源。历史 `v0.8.0`（2026-12-09，GitHub Release `v0.8.0`）事实保留不变。
+**版本来源**遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先；当前提交的正式 `vX.Y.Z` tag 派生正式版本；无精确 tag 时使用 `0.0.0-dev.<short_sha>`，不绑定下一正式版本；无法读取 Git 提交时使用 `0.0.0-dev.local` 兜底。根 `gradle.properties` 不再作为可变版本真源。历史 `v0.8.0`（2026-12-09，GitHub Release `v0.8.0`）事实保留不变。
 
 ### 8.1 提交历史治理（摘要）
 

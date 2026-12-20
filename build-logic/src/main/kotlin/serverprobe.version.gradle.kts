@@ -14,5 +14,6 @@ val printVersion by tasks.registering {
         logger.lifecycle("version=${resolvedVersion.version}")
         logger.lifecycle("source=${resolvedVersion.source}")
         logger.lifecycle("tag=${resolvedVersion.tag ?: "none"}")
+        logger.lifecycle("commit=${resolvedVersion.commit ?: "none"}")
     }
 }
