@@ -91,53 +91,58 @@ jobs:
       - name: 配置 Gradle（含缓存）
         uses: gradle/actions/setup-gradle@v4
 
-      - name: 计算发布标记
-        id: meta
-        shell: bash
-        run: |
-          commit="$(git rev-parse HEAD)"
-          if [ "${{ github.event_name }}" = "push" ]; then
-            # tag 推送：版本号以 tag 为准（vX.Y.Z），不取 gradle.properties 的 -SNAPSHOT
-            tag="${GITHUB_REF_NAME}"
-          else
-            tag="dry-run-$(date -u +%Y%m%d-%H%M%S)-$(git rev-parse --short=8 HEAD)"
-          fi
-          {
-            echo "tag=${tag}"
-            echo "commit=${commit}"
-          } >> "$GITHUB_OUTPUT"
-          echo "发布标记：${tag}（提交 ${commit}）"
-
-      - name: 校验发布版本与 tag 一致
-        # 只在真实 tag 推送时校：tag 是 vX.Y.Z，gradle.properties 的 version 必须是同一个 X.Y.Z
-        #（不带 -SNAPSHOT），否则发出去的 jar 内部版本号与 Release 标题对不上。
+      - name: 校验发布 tag 格式
         if: github.event_name == 'push'
         shell: bash
         run: |
           set -euo pipefail
-          declared="$(sed -n 's/^version=//p' gradle.properties | head -1 | tr -d '[:space:]')"
-          expected="${GITHUB_REF_NAME#v}"
-          echo "gradle.properties version=${declared}"
-          echo "tag 对应版本=${expected}"
-          if [ "${declared}" != "${expected}" ]; then
-            echo "::error::版本不一致：gradle.properties 为 ${declared}，tag 为 ${GITHUB_REF_NAME}（应发 ${expected}）"
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::发布 tag 必须严格匹配 vX.Y.Z，当前为 ${GITHUB_REF_NAME}"
             exit 1
           fi
-          case "${declared}" in
-            *-SNAPSHOT)
-              echo "::error::发布版本不得带 -SNAPSHOT 后缀（当前 ${declared}）"
+          echo "发布 tag 格式有效：${GITHUB_REF_NAME}"
+
+      - name: 计算发布标记
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            # 正式发布直接从 vX.Y.Z tag 计算裸版本号。
+            tag="${GITHUB_REF_NAME}"
+            version="${GITHUB_REF_NAME#v}"
+          else
+            tag="dry-run-$(date -u +%Y%m%d-%H%M%S)-$(git rev-parse --short=8 HEAD)"
+            version=""
+            while IFS= read -r stable_tag; do
+              if [[ "${stable_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                version="${stable_tag#v}"
+                break
+              fi
+            done < <(git tag --list 'v*' --sort=-version:refname)
+            if [ -z "${version}" ]; then
+              echo "::error::dry_run 无法找到稳定 vX.Y.Z tag 计算版本"
               exit 1
-              ;;
-          esac
+            fi
+          fi
+          {
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "commit=${commit}"
+          } >> "$GITHUB_OUTPUT"
+          echo "发布标记：${tag}，版本：${version}（提交 ${commit}）"
 
       - name: 构建 + 单元测试 + detekt 静态检查
         run: >-
           ./gradlew build --stacktrace
+          -Pversion=${{ steps.meta.outputs.version }}
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
 
       - name: 字节码门禁（产物 major version <= 52）
         run: >-
           ./gradlew verifyBytecodeGate --stacktrace
+          -Pversion=${{ steps.meta.outputs.version }}
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
 
       - name: 汇总构建产物与校验和

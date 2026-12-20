@@ -104,4 +104,3 @@ class FoliaGlobalTickSamplerTest {
         assertEquals(20.0, FoliaGlobalTickSampleMath.msptMillisOrNull(20_000_000.0))
     }
 }
-

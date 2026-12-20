@@ -13,6 +13,7 @@
 
 ### 新增
 
+- **标签派生版本与主干滚动快照（FR-52）**：版本从静态 `gradle.properties` 字段改为显式 `-Pversion` 或 Git `vX.Y.Z` 标签派生；无精确标签时取最近稳定标签追加 `-SNAPSHOT`，无稳定标签时使用 `0.0.0-dev-SNAPSHOT` 开发兜底。合并到 `master` 后生成带提交标识的滚动快照，不创建正式 Release。dry-run 只做版本、分支和标签检查与摘要预览，不写 GitHub Release、不推送或移动 tag；正式标签必须位于合并后的 `master`，发布流程不自动合并 PR。详见 [发布规格](docs/specs/tag-derived-release-snapshot.md) 与 [ADR-0034](docs/adr/0034-tag-derived-version-and-master-snapshot.md)。
 - Folia 已观测 region 明细补齐实体/区块计数（FR-49）：region 明细与世界汇总新增 `entityCount`/`chunkCount` 字段，API 快照、Prometheus（`serverprobe_folia_observed_region_entities`/`_chunks` 与世界汇总级同名指标）、Web 面板、`/probe tps` 命令与 MCP 世界明细四通道一致透出；字段口径与命名文档化进 docs/API.md。
 - Folia 全局 tick 口径统一为 `FOLIA_GLOBAL_REGION`：全局 TPS/MSPT 读取 global region 原生 `TickData`，与官方 `/tps` 全局行同源但不含各 region 的计算负载；Folia p95/p99 明确为最差 5%/1% 段均值的近似分位语义，region 明细不回填全局行。
 - Folia region 采集改为映射无关桥接：`platform-bukkit-folia` 通过 `FoliaRegionBridge` 运行时解析 Mojang/Spigot reobf 的世界句柄、regionizer 与中心区块坐标，同一份字节码不再按映射拆变体；解析失败可诊断并熔断，不静默生成空数据。

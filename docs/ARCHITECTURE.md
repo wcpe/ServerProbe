@@ -233,6 +233,7 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 | ADR-27 | SQLite JDBC 驱动改为发行 jar 内嵌闭包 | 已接受 | [0027](adr/0027-sqlite-jdbc-embedded-runtime-closure.md) |
 | ADR-32 | Kotlin 运行时环境内嵌发行 jar | 已接受 | [0032](adr/0032-kotlin-runtime-embedded.md) |
 | ADR-33 | Folia global region tick 口径与映射无关桥接 | 已接受；局部取代 ADR-0005 的 Folia 全局实现与 ADR-0023 的「全局 N/A」后果 | [0033](adr/0033-folia-global-region-and-mapping-agnostic-bridge.md) |
+| ADR-34 | 版本由 `-Pversion` / Git 标签派生，master 合并后产出滚动 snapshot，dry-run 无副作用 | 已接受 | [0034](adr/0034-tag-derived-version-and-master-snapshot.md) |
 
 > ADR-11 的详细**技术论证**见下文 §13(架构叙述视角);其**决策记录**见 [ADR-11](adr/0011-optional-premain-startup-agent.md)。
 
@@ -244,6 +245,15 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 - **多 toolchain 混装**:不同 major version 的 class 可共存于一个 jar;按需加载保证低版本 JVM 永不触碰高版本 class,不会 `UnsupportedClassVersionError`。
 - **不额外 shadowJar relocate**:TabooLib 插件已接管 relocate/IOC-takeover。
 - **构建命令**:`./gradlew build`(发行,不含 TabooLib 本体)、`./gradlew taboolibBuildApi -PDeleteCode`(开发,含本体)。
+
+### 12.1 版本解析与发布产物
+
+版本解析遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先，其次读取当前提交的正式 `vX.Y.Z` 标签；无精确标签时从已合并历史中的最近稳定标签生成带提交标识的滚动 `-SNAPSHOT`，仓库无稳定标签时使用 `0.0.0-dev-SNAPSHOT` 开发兜底。根 `gradle.properties` 保留历史构建兼容所需的其他属性，不再作为可变版本真源。
+
+- **master 合并构建**：只对已合并到 `master` 的提交产出滚动 snapshot，记录提交 SHA、分支和版本来源，不创建 GitHub Release。
+- **正式标签构建**：维护者确认 PR 已合并且 CI 通过后，在最新 `master` 提交上创建 `vX.Y.Z`；标签发布只构建和创建对应 Release，**不自动合并 PR**。
+- **dry-run**：只解析版本、检查分支/tag/历史并预览摘要，不写 Release、不推送或移动 tag、不改变远端状态。
+- **历史口径**：`v0.8.0` 及更早版本继续按当时的静态版本字段记录；新流程不改写历史发布事实。
 
 ---
 
