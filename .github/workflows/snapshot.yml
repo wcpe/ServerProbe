@@ -1,6 +1,6 @@
 # 开发版（快照）：随 master 推送产出开发版产物，供测试者直接拿起来跑。
 #
-# 与正式发布（release.yml 的 v* tag）互不影响：版本号从最近稳定 tag 计算为 -SNAPSHOT
+# 与正式发布（release.yml 的 v* tag）互不影响：版本号进入最近稳定 tag 的下一小版本开发线
 #（不 bump、不提交版本变更）；GitHub Release 是滚动的（覆盖同一个 snapshot 预发布，不累积）；
 # 不打正式 tag、不改 CHANGELOG。
 #
@@ -78,10 +78,11 @@ jobs:
             fi
           done < <(git tag --list 'v*' --sort=-version:refname)
           if [ -z "${base_version}" ]; then
-            echo "::error::无法找到稳定 vX.Y.Z tag 计算快照版本"
+            echo "::error::无法找到稳定 vX.Y.Z tag 计算下一小版本开发线"
             exit 1
           fi
-          version="${base_version}-SNAPSHOT"
+          IFS='.' read -r major minor patch <<< "${base_version}"
+          version="${major}.$((minor + 1)).0-SNAPSHOT"
           {
             echo "version=${version}"
             echo "sha=${sha}"

@@ -20,13 +20,14 @@ class VersionResolverTest {
         assertEquals("8.0.0", result.version)
         assertEquals(VersionResolver.Source.EXACT_TAG, result.source)
         assertEquals("v8.0.0", result.tag)
+        assertEquals("8.1.0-SNAPSHOT", VersionResolver.nextSnapshotVersion("v8.0.0"))
     }
 
     @Test
-    fun `非标签提交沿用最近稳定标签并追加快照后缀`() {
+    fun `非标签提交进入下一小版本开发线`() {
         val result = VersionResolver.fromInputs(null, null, "v7.2.1")
 
-        assertEquals("7.2.1-SNAPSHOT", result.version)
+        assertEquals("7.3.0-SNAPSHOT", result.version)
         assertEquals(VersionResolver.Source.NEAREST_STABLE_TAG, result.source)
     }
 

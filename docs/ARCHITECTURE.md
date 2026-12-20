@@ -248,7 +248,7 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 
 ### 12.1 版本解析与发布产物
 
-版本解析遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先，其次读取当前提交的正式 `vX.Y.Z` 标签；无精确标签时从已合并历史中的最近稳定标签生成带提交标识的滚动 `-SNAPSHOT`，仓库无稳定标签时使用 `0.0.0-dev-SNAPSHOT` 开发兜底。根 `gradle.properties` 保留历史构建兼容所需的其他属性，不再作为可变版本真源。
+版本解析遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先，其次读取当前提交的正式 `vX.Y.Z` 标签；无精确标签时从已合并历史中的最近稳定标签进入下一小版本开发线生成带提交标识的滚动 `-SNAPSHOT`（例如 v0.8.0 → 0.9.0-SNAPSHOT），仓库无稳定标签时使用 `0.0.0-dev-SNAPSHOT` 开发兜底。根 `gradle.properties` 保留历史构建兼容所需的其他属性，不再作为可变版本真源。
 
 - **master 合并构建**：只对已合并到 `master` 的提交产出滚动 snapshot，记录提交 SHA、分支和版本来源，不创建 GitHub Release。
 - **正式标签构建**：维护者确认 PR 已合并且 CI 通过后，在最新 `master` 提交上创建 `vX.Y.Z`；标签发布只构建和创建对应 Release，**不自动合并 PR**。

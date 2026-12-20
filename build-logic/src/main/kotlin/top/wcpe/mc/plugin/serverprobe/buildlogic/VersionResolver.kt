@@ -34,10 +34,18 @@ object VersionResolver {
         exactTag?.let(::versionFromStableTag)?.let { version ->
             return Result(version, Source.EXACT_TAG, exactTag)
         }
-        nearestStableTag?.let(::versionFromStableTag)?.let { version ->
-            return Result("$version-SNAPSHOT", Source.NEAREST_STABLE_TAG, nearestStableTag)
+        nearestStableTag?.let(::nextSnapshotVersion)?.let { version ->
+            return Result(version, Source.NEAREST_STABLE_TAG, nearestStableTag)
         }
         return Result(DEVELOPMENT_FALLBACK, Source.DEVELOPMENT_FALLBACK)
+    }
+
+    /** 从稳定版本进入下一小版本开发线，避免快照复用已经正式发布的版本号。 */
+    fun nextSnapshotVersion(tag: String): String? = versionFromStableTag(tag)?.let { version ->
+        val parts = version.split('.')
+        val major = parts[0].toIntOrNull() ?: return@let null
+        val minor = parts[1].toIntOrNull() ?: return@let null
+        "${major}.${minor + 1}.0-SNAPSHOT"
     }
 
     /** 从 Git 工作树读取标签事实；Git 不可用时返回无标签结果而不是阻断普通开发构建。 */

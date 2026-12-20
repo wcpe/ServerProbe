@@ -87,7 +87,7 @@
 - **回滚**优先 `git revert`，不重写已 push 历史（`sdd-rollback-change` 技能）。
 - **CI**：push / PR 继续执行构建、测试与 detekt；master 合并构建仅发布滚动 snapshot，正式标签才创建 Release。应在分支保护里把 CI 设为合并前门禁。
 
-**版本来源**遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先；当前提交的正式 `vX.Y.Z` tag 派生正式版本；无精确 tag 时取最近稳定 tag 派生带提交标识的 `-SNAPSHOT`，无稳定 tag 时使用 `0.0.0-dev-SNAPSHOT` 兜底。根 `gradle.properties` 不再作为可变版本真源。历史 `v0.8.0`（2026-12-09，GitHub Release `v0.8.0`）事实保留不变。
+**版本来源**遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先；当前提交的正式 `vX.Y.Z` tag 派生正式版本；无精确 tag 时进入最近稳定 tag 的下一小版本开发线派生带提交标识的 `-SNAPSHOT`（例如 v0.8.0 → 0.9.0-SNAPSHOT），无稳定 tag 时使用 `0.0.0-dev-SNAPSHOT` 兜底。根 `gradle.properties` 不再作为可变版本真源。历史 `v0.8.0`（2026-12-09，GitHub Release `v0.8.0`）事实保留不变。
 
 ### 8.1 提交历史治理（摘要）
 
