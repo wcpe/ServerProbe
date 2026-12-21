@@ -4,51 +4,50 @@
 #（不 bump、不提交版本变更）；GitHub Release 是滚动的（覆盖同一个 snapshot 预发布，不累积）；
 # 不打正式 tag、不改 CHANGELOG。
 #
-# 手动触发的 dry_run 只构建与打包，不动 Release/tag，用于在 PR 上验证本流水线。
+# 手动触发只做演练。只有 master 推送可以更新滚动预发布和同名轻量标签。
 name: Snapshot
 
-on:
+'on':
   push:
     branches:
       - master
-    # 只在可能影响产物的路径变更时触发，避免纯文档 / 记录改动也跑一次全量发布。
-    # 清单必须覆盖「改了就影响产物」的全部真源，漏一项的后果是静默的：
-    # 模块注册表或构建脚本变了，流水线却安静地不跑，发出去的快照与仓库当前状态脱节且没有任何提示。
-    paths:
-      - "**/src/main/**"
-      - "**/build.gradle.kts"
-      - "settings.gradle.kts"
-      - "gradle.properties"
-      - "build-logic/**"
-      - "plugin/src/main/resources/**"
-      - "gradle/**"
-      - ".github/workflows/snapshot.yml"
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "只构建与打包，不发布（不动 Release/tag）。用于在 PR 上验证流水线本身"
+        description: "仅演练构建和打包，不更新快照或标签"
         type: boolean
-        default: false
+        default: true
 
 concurrency:
-  group: snapshot-${{ github.ref }}
-  # 连续推送只保留最后一次：快照的语义是「当前最新状态」，中间态没有发布价值。
-  # 中途取消可能留下半份快照，但 Release 是整份重建，下次补齐。
-  cancel-in-progress: true
+  # 演练不打断发布；写快照时不允许后续运行在上传过程中取消它。
+  group: snapshot-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   snapshot:
-    name: 发布开发版
+    name: 构建开发版
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      commit: ${{ steps.meta.outputs.commit }}
+      previous: ${{ steps.meta.outputs.previous }}
+      version: ${{ steps.meta.outputs.version }}
+      artifact: snapshot-${{ github.sha }}-${{ github.run_attempt }}
     steps:
       - name: 检出代码（含完整历史）
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: 确认手动触发仅作演练
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        run: |
+          echo '::error::手动触发只允许 dry-run，滚动快照由 master 推送生成'
+          exit 1
 
       - name: 安装 JDK 8 / 17 / 21
         uses: actions/setup-java@v4
@@ -68,6 +67,7 @@ jobs:
         run: |
           set -euo pipefail
           commit="$(git rev-parse HEAD)"
+          previous=$(git rev-parse --verify --quiet refs/tags/snapshot || true)
           sha="$(git rev-parse --short=8 HEAD)"
           stamp="$(date -u +%Y%m%d-%H%M%S)"
           version="0.0.0-dev.${sha}"
@@ -75,6 +75,7 @@ jobs:
             echo "version=${version}"
             echo "sha=${sha}"
             echo "commit=${commit}"
+            echo "previous=${previous}"
             echo "stamp=${stamp}"
           } >> "$GITHUB_OUTPUT"
           echo "快照标记：${version}（提交 ${commit}，构建于 ${stamp}）"
@@ -125,7 +126,7 @@ jobs:
           SNAPSHOT_STAMP: ${{ steps.meta.outputs.stamp }}
         run: |
           set -euo pipefail
-          notes_file="${RUNNER_TEMP}/snapshot-notes.md"
+          notes_file="build/release/snapshot-notes.md"
           {
             echo "## 开发版（快照）"
             echo
@@ -149,51 +150,62 @@ jobs:
             cat build/release/SHA256SUMS.txt
             echo '```'
           } > "${notes_file}"
-          echo "notes_file=${notes_file}" >> "$GITHUB_OUTPUT"
           echo "----- 快照说明 -----"
           sed 's/::/: :/g' "${notes_file}"
 
-      - name: 清理旧附件（保证真滚动）
-        # 只换 tag/正文不够：附件按文件名增量上传、从不删旧的。而快照产物名带构建时间戳，
-        # 每次都是新名字，于是旧 jar 会一直沉积在同一个 Release 下面（实测第二次构建后就两个 jar 了）。
-        # 构建前先把该 Release 的旧附件删空，才使其名副其实地“滚动覆盖”。
-        if: ${{ github.event_name == 'push' || inputs.dry_run != true }}
+      - name: 暂存主干快照和发布说明
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/release/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: 发布滚动快照
+    needs: snapshot
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.snapshot.outputs.artifact }}
+          path: build/release
+
+      - name: 校验产物并同步滚动标签
+        id: sync_tag
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: snapshot
+          BUILD_COMMIT: ${{ needs.snapshot.outputs.commit }}
+          PREVIOUS: ${{ needs.snapshot.outputs.previous }}
         run: |
           set -euo pipefail
-          # Release 可能还不存在（首次运行），gh release view 会失败，这是正常情况。
-          if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
-            echo "Release ${TAG} 尚不存在，无需清理"
-            exit 0
+          (cd build/release && sha256sum -c SHA256SUMS.txt)
+          [[ "$(git rev-parse HEAD)" == "$BUILD_COMMIT" ]]
+          master=$(git ls-remote --exit-code origin refs/heads/master | cut -f1)
+          if [[ "$master" != "$BUILD_COMMIT" || "$master" != "$GITHUB_SHA" ]]; then
+            echo '::error::主干已变化，不用旧构建覆盖新快照'
+            exit 1
           fi
-          # 取**数字**后缀而不是 id 字段：`gh release view` 的 assets[].id 给的是 GraphQL
-          # node ID（形如 RA_kwDO…），直接拿去 DELETE /releases/assets/{id} 会 404；
-          # apiUrl 末尾的才是 REST 接口认的数据库 id。
-          api_urls="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].apiUrl')"
-          if [ -z "${api_urls}" ]; then
-            echo "Release ${TAG} 没有旧附件，无需清理"
-            exit 0
-          fi
-          echo "准备删除旧附件：$(echo "${api_urls}" | wc -l) 个"
-          for api_url in ${api_urls}; do
-            gh api -X DELETE "${api_url#https://api.github.com/}"
-          done
-          echo "旧附件已清理，随后重新上传本次产物"
-
+          # 仅更新首次检出时看到的 snapshot；构建期间引用改变时拒绝覆盖。
+          git push --force-with-lease="refs/tags/snapshot:${PREVIOUS}" origin "$BUILD_COMMIT:refs/tags/snapshot"
       - name: 更新开发版 Release（滚动，不累积）
-        # dry_run 时不发布：只为验证流水线，不该产生或改动 Release 与 tag。
-        # push 触发时 inputs.dry_run 为空，显式用 == true 判断：只有手动勾选 dry_run 才不发布。
-        if: ${{ github.event_name == 'push' || inputs.dry_run != true }}
+        id: prerelease
         uses: softprops/action-gh-release@v3
         with:
           # 固定 tag：同一个 Release 被反复覆盖，不累积成一堆快照页
           tag_name: snapshot
-          target_commitish: ${{ steps.meta.outputs.commit }}
-          name: 开发版 ${{ steps.meta.outputs.version }}
-          body_path: ${{ steps.notes.outputs.notes_file }}
+          target_commitish: ${{ needs.snapshot.outputs.commit }}
+          name: 开发版 ${{ needs.snapshot.outputs.version }}
+          body_path: build/release/snapshot-notes.md
           generate_release_notes: false
           draft: false
           # 标为预发布：不占 Latest，正式流程不受影响
@@ -203,20 +215,28 @@ jobs:
             build/release/*.jar
             build/release/SHA256SUMS.txt
 
-      - name: 上传快照产物（dry_run 时留作证据）
-        if: ${{ github.event_name != 'push' && inputs.dry_run == true }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: snapshot-dry-run-${{ steps.meta.outputs.sha }}
-          path: build/release/
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: 清理本次构建产物（降低 runner 磁盘占用）
-        if: always()
-        continue-on-error: true
+      - name: 核验标签、预发布与附件后淘汰旧快照
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ needs.snapshot.outputs.commit }}
         run: |
           set -euo pipefail
-          rm -rf build
-          echo "已清理 build/（保留 .gradle 项目缓存，供后续运行 UP-TO-DATE 复用）"
+          repo="repos/${GITHUB_REPOSITORY}"
+          ref=$(gh api "$repo/git/ref/tags/snapshot" --jq '.object.sha')
+          release=$(gh api "$repo/releases/tags/snapshot")
+          [[ "$ref" == "$EXPECTED_COMMIT" ]]
+          jq -e --arg sha "$EXPECTED_COMMIT" '.prerelease and .target_commitish == $sha' <<< "$release" >/dev/null
+          for file in build/release/*.jar build/release/SHA256SUMS.txt; do
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "${file##*/}" --arg hash "sha256:$digest" \
+              'any(.assets[]; .name == $name and .digest == $hash)' <<< "$release" >/dev/null
+          done
+          # 仅移除旧的自动命名插件包；保留当前包、校验和以及其它人工附件。
+          current=(build/release/*.jar)
+          outdated=$(jq -r --arg keep "${current[0]##*/}" \
+            '.assets[] | select(.name != $keep and (.name | test("^ServerProbe-.*-[0-9]{8}-[0-9]{6}[.]jar$"))) | .id' <<< "$release")
+          while IFS= read -r asset; do
+            [[ -z "$asset" ]] || gh api -X DELETE "$repo/releases/assets/$asset"
+          done <<< "$outdated"
+          echo "已核验 snapshot 标签、预发布及校验和：$ref"

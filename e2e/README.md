@@ -33,11 +33,39 @@ mc-testkit 是跨平台 Gradle 插件：自带服务端下载、启动与停止�
 > 与 `assert.*` 键），失败时 `assertions.failed.names` 会点名具体哪一条没过——
 > 不要只看 `status=PASS`。
 
-GitHub Actions 在手动触发或推送 `v*` 标签时运行；选择 `batch1` 时仅执行第 1 批，非 `batch1` 的任务还会将
-`e2eFoliaObservedRegionsWithBot` 与 `e2eNetworkForensicsFoliaWithBot` 两个 Folia bot 场景按工作流步骤串行执行，
-见 `.github/workflows/e2e.yml`。依赖真实业务闭源插件的场景仍保留为本地验收。
+## 正式发布前的 13 项验收
 
-每个场景的唯一结论是 `build/mc-testkit/results/<场景>.properties` 中的 `status=PASS`。
+[正式发布](../.github/workflows/release.yml)只构建一次候选 jar，将它交给[真机工作流](../.github/workflows/e2e.yml)，核对成功结果、提交、版本及 jar 的 SHA-256 后才发布。手动运行选 `all`，可指定裸版本号（例如 `0.9.0`）；`batch1` 只跑第一行，不能代替发版验收。
+
+| 批次 | 验收内容 | 数量 |
+| --- | --- | ---: |
+| Paper 基础 | 只读 API、存储 SPI、回环桥 | 3 |
+| MCP | Paper、Paper Java 21、Spigot、BungeeCord、Velocity | 5 |
+| Folia 1.21.4 | 双区监控与导出、网络取证，均需启动协议 bot | 2 |
+| 托管 | BungeeCord、Velocity、401/403 拒绝与恢复 | 3 |
+
+串行运行各场景，使用独立的结果目录；代理场景必须使用 `Via` 任务，Folia 两项必须使用 `WithBot`。`verifyE2eResults` 按工作流 `ALL_SCENARIOS` 逐项检查 `build/mc-testkit/results/<场景>.properties`，缺文件和非 `status=PASS` 都算失败。依赖外部闭源插件的场景不在此清单内。
+
+### 本地复现 BungeeCord
+
+工作流从官方发布下载 b2119，命中缓存也要核验摘要。手动复验时先设置同一个环境变量，避免旧版 mc-testkit 查询已失效的 Jenkins 接口：
+
+```bash
+set -euo pipefail
+jar="$HOME/.gradle/caches/mc-testkit-jars/BungeeCord-b2119.jar"
+mkdir -p "$(dirname "$jar")"
+sha=3c5465b7800e6be44837450d57684c2f48c9fcb8f30be168d57b9f128704bfbb
+if ! printf '%s  %s\n' "$sha" "$jar" | sha256sum -c -; then
+  curl -fsSL --retry 3 -o "$jar.part" https://github.com/SpigotMC/BungeeCord/releases/download/build/b2119/BungeeCord.jar
+  printf '%s  %s\n' "$sha" "$jar.part" | sha256sum -c -
+  mv "$jar.part" "$jar"
+fi
+export MC_TESTKIT_E2E_BUNGEECORD_JAR="$jar"
+./gradlew e2eMcpDiagnosticsBungeeViaBungeeMcp
+./gradlew e2eManagedConfigBungeeViaBungeeManaged
+```
+
+### 第一批的断言
 
 - `read-api`：独立第三方插件经公开只读门面读取 TPS、MSPT 与启动画像。
 - `storage-spi`：独立第三方插件安装 `MetricStore`，验证真实写入和关闭注册后的默认存储回退。

@@ -28,6 +28,8 @@ dependencies {
     // 用它替代原先“读 build.gradle.kts 文本 + contains()”的脆弱断言——
     // 那些断言只能证明“文件里写了这行字”，而 TestKit 验证的是“任务真的被创建、依赖真的挂上”。
     testImplementation(gradleTestKit())
+    // 工作流按 YAML 节点验证，避免将注释或其他步骤误当作发布门禁。
+    testImplementation("org.yaml:snakeyaml:2.2")
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
