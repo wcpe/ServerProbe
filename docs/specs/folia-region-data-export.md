@@ -1,6 +1,6 @@
 # 功能规格：Folia 区域数据面完善与面板导出
 
-> 状态：已完成（待发版登记）　·　关联 PRD：FR-49（增强已交付 FR-12）　·　分支：feature/fr-49-folia-region-export
+> 状态：已完成（已随 v0.9.0 发布；命令逐字段自动断言与消失区域保留期差异待补）　·　关联 PRD：FR-49（增强已交付 FR-12）　·　分支：feature/fr-49-folia-region-export
 
 > **现行口径（2026-12-17，ADR-0033）**：Folia 全局栏位使用 `FOLIA_GLOBAL_REGION` 的 global region 原生 `TickData` 健康度（不含各普通 region 的计算负载），region 序列指标绝不得回填或伪装进全局行。`TickData` 最差 5%/1% 段均值按 `SegmentData.count()` 归位为 p95/p99：样本数较大的分段对应最差 5%，较小的分段对应最差 1%，计数相等时保持服务端返回顺序；两者均属于近似分位语义。实现为映射无关的 `platform-bukkit-folia` 单模块：`FoliaRegionReaderImpl` 编译期绑定 `threadedregions` 补丁类型，`FoliaRegionBridge` 运行时解析 `net.minecraft` 接触点并按类缓存，字节码无映射类名、不再有编译期桩或按映射系的变体模块。详见 [ADR-0033](../adr/0033-folia-global-region-and-mapping-agnostic-bridge.md)。
 

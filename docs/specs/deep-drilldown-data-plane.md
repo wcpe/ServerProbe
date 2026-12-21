@@ -1,6 +1,6 @@
 # 功能规格：面板深钻对接数据面补齐
 
-> 状态：已完成（待发版登记）　·　关联 PRD：FR-50　·　分支：feature/fr-50-drilldown-data-plane
+> 状态：已完成（已随 v0.9.0 发布；字段级过滤命中与跨页验收待补）　·　关联 PRD：FR-50　·　分支：feature/fr-50-drilldown-data-plane
 
 ## 1. 背景与目标
 
