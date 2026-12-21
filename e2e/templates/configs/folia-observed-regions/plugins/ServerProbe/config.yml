@@ -1,6 +1,33 @@
-# Folia 已观测 region 场景：快速采样 + 短 region 过期（加速验收）
+# Folia 双区夹具：准备任务在启动前注入独立回环端口与本次运行的临时凭据。
+# 每 20 tick 采集一次，缩短验收轮询时间。
 collect-period-ticks: 20
+# 世界指标与服务端采用相同的采样周期。
 world:
+  # 每 20 tick 更新世界明细。
   sample-period-ticks: 20
+# 玩家离开后快速清理已观测区域。
 folia:
+  # 保留 2 秒，供夹具验证过期。
   observed-region-expire-seconds: 2
+# 仅本机抓取真实的 Prometheus 指标。
+metrics:
+  # 默认关闭，本场景启用。
+  enabled: true
+  # 仅绑定本机回环。
+  host: "127.0.0.1"
+  # 由准备任务分配空闲端口。
+  port: __METRICS_PORT__
+  # 使用本次验收的临时凭据。
+  token: "__TOKEN__"
+  # 只允许本机回环地址访问。
+  allowed-ips: ["127.0.0.1"]
+# 本场景只调用只读的服务器状态工具。
+mcp:
+  # 默认关闭，本场景启用。
+  enabled: true
+  # 仅绑定本机回环。
+  host: "127.0.0.1"
+  # 与指标端口独立分配。
+  port: __MCP_PORT__
+  # 使用本次验收的临时凭据。
+  secret: "__TOKEN__"

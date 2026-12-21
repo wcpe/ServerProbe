@@ -886,7 +886,22 @@ val prepareFoliaObservedRegionsConfiguration by tasks.registering {
     outputs.upToDateWhen { false }
     val runDirectory = mcTestkit.backendRunDirectory("folia")
     doLast {
-        installE2eConfig(runDirectory.get().asFile, "folia-observed-regions", "plugins/ServerProbe/config.yml")
+        // 同时占住两个回环端口，避免系统连续两次分配到同一个端口。
+        val loopback = InetAddress.getByName("127.0.0.1")
+        ServerSocket(0, 1, loopback).use { metrics ->
+            ServerSocket(0, 1, loopback).use { mcp ->
+                installE2eConfig(
+                    runDirectory.get().asFile,
+                    "folia-observed-regions",
+                    "plugins/ServerProbe/config.yml",
+                    mapOf(
+                        "__METRICS_PORT__" to metrics.localPort.toString(),
+                        "__MCP_PORT__" to mcp.localPort.toString(),
+                        "__TOKEN__" to e2eToken(),
+                    ),
+                )
+            }
+        }
     }
 }
 
