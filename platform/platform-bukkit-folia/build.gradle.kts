@@ -60,7 +60,7 @@ dependencies {
     compileOnly("io.izzel.taboolib:common-platform-api:${property("taboolib.version")}")
     compileOnly("io.izzel.taboolib:platform-bukkit:${property("taboolib.version")}")
     // 坐标解析与映射无关字节码守护的单测（不依赖真实服务端）
-    testImplementation("org.junit.jupiter:junit-jupiter:5.14.4")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     // 桥接层行为测试需要在测试编译与运行期解析真实 Folia 类型；生产依赖仍保持 compileOnly。
     testImplementation("cn.allinmc:folia-server:${property("folia.server.version")}:mojang-mapped")
