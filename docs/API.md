@@ -77,11 +77,11 @@ val snapshot = api.latestSnapshot() ?: return // 尚无任何采样
 
 **`ServerMetrics`**(仅 Bukkit 端):`tick: TickSample`、`onlinePlayers`、`maxPlayers`、`uptimeMs`、`worlds: List<WorldMetrics>?`(未采集到或历史档不含时为 null)、`pingDistribution: List<PingBucket>?`(在线玩家 ping 分桶,FR2.4,无人/不支持时 null)、`observedRegions: List<ObservedRegionMetrics>?`(Folia 已观测 region 明细,FR-12,非 Folia/无数据时 null)、`observedRegionWorlds: List<ObservedRegionWorldMetrics>?`(按世界汇总,FR-12)。
 
-**`TickSample`**:`tps1m`/`tps5m`/`tps15m`、`msptAvg`/`msptP95`/`msptP99`(均 `Double?`,**null 表示 N/A**,如读取熔断或采样器不可用)、`source: TickSampleSource`。Folia 全局样本的 `source` 固定为 `FOLIA_GLOBAL_REGION`，取 global region 原生 `TickData` 健康度，仅反映非区域化工作的 tick、**不含各普通 region 的计算负载**；其 `msptP95`/`msptP99`（以及 Folia region 明细同名字段）分别是最差 5%/1% 段均值的**近似分位语义**，不是逐样本精确 p95/p99。
+**`TickSample`**:`tps1m`/`tps5m`/`tps15m`、`msptAvg`/`msptP95`/`msptP99`(均 `Double?`,**null 表示 N/A**,如读取熔断或采样器不可用)、`source: TickSampleSource`。Folia 全局样本的 `source` 固定为 `FOLIA_GLOBAL_REGION`，取 global region 原生 `TickData` 健康度，仅反映非区域化工作的 tick、**不含各普通 region 的计算负载**；其 `msptP95`/`msptP99`（以及 Folia region 明细同名字段）分别是最差 5%/1% 段均值的**近似分位语义**，不是逐样本精确 p95/p99。运行时若 `segment5PercentWorst()` 与 `segment1PercentWorst()` 的返回顺序发生映射差异，先按 `SegmentData.count()` 归位：样本数较大的分段作为最差 5%（p95），较小的分段作为最差 1%（p99）；计数相等时保持服务端返回顺序。
 
 **`WorldMetrics`**:`name`、`loadedChunks`、`entityCount`、`tileEntityCount`(后两者在 **Folia 受限时为 -1**,表示 N/A)、`entitiesByType: Map<String, Int>?`(未开启分类统计或 Folia 受限时为 null)。
 
-**`ObservedRegionMetrics`**(Folia 已观测 region 明细,FR-12/FR-49,字段命名冻结):`worldName`、`foliaRegionId`(仅当前进程内有效)、`regionSequence`(进程内单调递增,合并/拆分产生新序列)、`observed`(恒 true)、`centerChunkX`/`centerChunkZ`、`playerCount`、`entityCount`(最近采样周期实体总数,Folia RegionStats 口径,瞬时值非聚合)、`chunkCount`(最近采样周期已加载区块总数,同口径)、`sampleCount`、`tpsAvg`/`tpsP95`/`tpsP99`（`TickData` 的全部/最差 5%/最差 1% 段均值；字段名沿用 p95/p99，但属于近似分位语义,`Double?`）、`msptAvg`/`msptP95`/`msptP99`(毫秒,同一段均值口径)、`lastSeenMs`(epoch 毫秒)。过期语义:`folia.observed-region-expire-seconds`(默认 60 秒)无新样本后淘汰。审计驳回项:region 线程归属标识——region id 即稳定钻取键,线程映射随合并/拆分瞬时失效,无语义价值,不导出。
+**`ObservedRegionMetrics`**(Folia 已观测 region 明细,FR-12/FR-49,字段命名冻结):`worldName`、`foliaRegionId`(仅当前进程内有效)、`regionSequence`(进程内单调递增,合并/拆分产生新序列)、`observed`(恒 true)、`centerChunkX`/`centerChunkZ`、`playerCount`、`entityCount`(最近采样周期实体总数,Folia RegionStats 口径,瞬时值非聚合)、`chunkCount`(最近采样周期已加载区块总数,同口径)、`sampleCount`、`tpsAvg`/`tpsP95`/`tpsP99`（`TickData` 的全部/最差 5%/最差 1% 段均值；字段名沿用 p95/p99，但属于近似分位语义,`Double?`）、`msptAvg`/`msptP95`/`msptP99`(毫秒,同一段均值口径)、`lastSeenMs`(epoch 毫秒)。最差分段按 `SegmentData.count()` 归位，较大计数对应 p95，较小计数对应 p99，计数相等时保留服务端返回顺序。过期语义：仍在枚举中但无玩家的区域停止刷新，超过 `folia.observed-region-expire-seconds`（默认 60 秒）后淘汰；枚举中消失的区域则立即移除，同 id 的中心变更时由新序列替换。审计驳回项:region 线程归属标识——region id 即稳定钻取键,线程映射随合并/拆分瞬时失效,无语义价值,不导出。
 
 **`ObservedRegionWorldMetrics`**(按世界汇总):`worldName`、`activeRegions`、`playerCount`/`entityCount`/`chunkCount`(各 region 最近值之和)、`sampleCount`(各 region 报告的 collected ticks 之和)、TPS/MSPT 的 avg/p95/p99 六个统计字段(对当前已观测 region 的代表值计算，不把多个 region 样本拼成全局值，也不等同于 global region 健康度)。Folia region 的 p95/p99 代表值仍是最差段均值近似，不是逐 tick 精确分位。
 
@@ -116,7 +116,13 @@ val snapshot = api.latestSnapshot() ?: return // 尚无任何采样
 
 第三方对接 DB/远程后端时，先实现 `MetricStore`：三个抽象方法必须实现；三个带默认实现的 M2 扩面方法按需覆盖（覆盖 `readStartupProfiles`/`readHistory` 以提供历史回读能力，覆盖批量 `appendHistory` 以降低写入开销）。不覆盖即保持“空读 / 批量退化为逐条”语义，不破坏既有 SPI 与既有调用。
 
-在 ServerProbe 已启用后，通过运行期插件 jar 中的 `top.wcpe.mc.plugin.serverprobe.ServerProbeStorageApi` 安装实例：
+在 ServerProbe 已启用后，通过运行期插件 jar 中的 Java 类 `top.wcpe.mc.plugin.serverprobe.ServerProbeStorageApi` 安装实例。主入口是 Java 静态方法 `install`，第三方 Java / Kotlin 消费方均可直接调用：
+
+```java
+MetricStoreRegistration registration = ServerProbeStorageApi.install(store);
+// 插件禁用或不再需要替换时：
+registration.close();
+```
 
 ```kotlin
 val registration = ServerProbeStorageApi.install(store)
@@ -124,7 +130,9 @@ val registration = ServerProbeStorageApi.install(store)
 registration.close()
 ```
 
-`install` 同一时刻只接受一个第三方存储；已有替换实例时抛出 `IllegalStateException`，不会静默覆盖。返回 `MetricStoreRegistration`，关闭当前注册后立即恢复内置 `LocalFileMetricStore`；陈旧注册句柄不会移除后来安装的实例。未安装第三方实例时，全部存储调用始终委派内置本地文件实现。
+若插件曾用受影响的开发版编译并在安装存储时提示 `Expecting non-static method`，请以新发行包重新编译该插件。仅更换运行期依赖无法改写已生成的实例调用。
+
+类中保留 `public static final ServerProbeStorageApi INSTANCE` 以兼容显式引用该字段的旧 Java 消费方，但不需要通过实例调用；存储注册统一以静态 `install` 为准。`install` 同一时刻只接受一个第三方存储；已有替换实例时抛出 `IllegalStateException`，不会静默覆盖。返回 `MetricStoreRegistration`，关闭当前注册后立即恢复内置 `LocalFileMetricStore`；陈旧注册句柄不会移除后来安装的实例。未安装第三方实例时，全部存储调用始终委派内置本地文件实现。
 
 ## 5. Prometheus 导出端点(FR-04)
 

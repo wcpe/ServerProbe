@@ -15,7 +15,7 @@ Folia 没有全局主线程；非区域化工作由 global region 承担，区�
 - 已观测 region 定义为当前或保留期内包含至少一名在线玩家、且已成功采样真实 tick 的 Folia region。
 - 每条明细包含世界名、Folia region id、中心区块坐标、在线玩家数、TPS 与 MSPT 的均值/p95/p99、样本数和最后观测时间。
 - 每世界输出当前已观测 region 的汇总；全局栏位独立使用 `FOLIA_GLOBAL_REGION` 的 global region `TickData`，不含各 region 的计算负载，也不由 region 明细合成。
-- 默认 60 秒无新样本后淘汰 region，可配置；region 合并/拆分后以新的 region id 建新序列，旧序列自然过期。
+- 原验收要求：默认 60 秒无新样本后淘汰 region，可配置；合并/拆分后建新序列，旧序列自然过期。现行枚举实现对消失 id 的处理与原要求有差异（见 §3、§5）。
 - 指标必须来自 Folia 原生 `TickData` 报告；不得把 GlobalRegionScheduler 周期或普通异步任务时延伪装成 region 或 global TPS/MSPT。
 - `TickData` 的最差 5%/1% 段均值分别映射为 p95/p99，作为近似分位字段；世界汇总不宣称逐 tick 精确分位。
 - 范围内：Folia 分流、global region 口径、映射无关 region 身份、滚动统计、命令/Prometheus/Web/FR-08 展示、真机验收。
@@ -24,11 +24,11 @@ Folia 没有全局主线程；非区域化工作由 global region 承担，区�
 ## 3. 设计（怎么做）
 
 - 全局采样器调用 `RegionizedServer.getGlobalTickData()`，读取 1m/5m/15m 原生报告；TPS 取 `tpsData().segmentAll()`，MSPT avg/p95/p99 分别取 `timePerTickData()` 的全部/最差 5%/最差 1% 段均值，source 固定为 `FOLIA_GLOBAL_REGION`。该行只描述 global region，不包含普通 region 计算负载。
-- `ThreadedRegionizer.computeForAllRegions` 枚举 region，读取各 `RegionScheduleHandle` 的 1m `TickData` 报告和 `RegionStats` 计数。只有当前玩家数大于零且中心坐标可用的 region 才写入有界滚动窗口；普通 region 的 p95/p99 同样是最差段均值近似。
-- 窗口键为运行期 region id、世界与中心区块；任一组成变化都建立新的单调 `regionSequence`，旧窗口按保留期自然过期。枚举路径只做有界内存更新，不调度 IO、不遍历玩家。
+- `ThreadedRegionizer.computeForAllRegions` 枚举 region，读取各 `RegionScheduleHandle` 的 1m `TickData` 报告和 `RegionStats` 计数。首次观测须有玩家且中心坐标可用；已有序列可在坐标短暂缺失时沿用旧坐标。普通 region 的 TPS/MSPT 与全局 MSPT 均按 `SegmentData.count()` 识别最差 5%/1% 段，样本数相等时保留访问器顺序，不改变全局 TPS 的三个时间窗口。
+- `FoliaRegionTickBuffer` 按运行期 region id 保存状态；首次观测或中心区块变化时分配递增的 `regionSequence`，同 id 的新序列替换旧状态。仍被枚举到但已无玩家的 region 停止刷新，距 `lastSeenMs` 超过 `folia.observed-region-expire-seconds` 后自然过期。合并、拆分或卸载后若 id 从本轮枚举消失，`retainAlive` 直接移除，不等保留期。枚举路径只做有界内存更新，不调度 IO、不遍历玩家。
 - 世界汇总只对当前已观测 region 的代表值计算，空样本不产生数值；不得把多个 region 的数据回填 `TickSample` 的 global 行。
 - `FoliaRegionBridge` 集中解析 Bukkit 世界句柄、`regioniser` 和中心区块坐标：优先已知成员名，未知映射按结构兜底并按类缓存；字节码不引用 `net/minecraft`。解析失败抛 `FoliaRegionAccessError`，采样循环一次熔断并输出中文 WARN。
-- 对外模型显式包含 `foliaRegionId`、`regionSequence` 与 `observed=true`；该方案不依赖全局线程，也不发布无玩家 region 的明细。
+- 对外模型显式包含 `foliaRegionId`、`regionSequence` 与 `observed=true`；该方案不依赖全局线程。无玩家的 region 不新建或刷新明细，已观测的旧值按上述规则保留或移除。
 - 架构决策见 [ADR-0033](../adr/0033-folia-global-region-and-mapping-agnostic-bridge.md) 与 [ADR-0023](../adr/0023-folia-current-region-identity.md)；后者继续约束 region 身份语义，并取代保留历史的 ADR-0020。
 
 ## 4. 任务拆分
@@ -42,17 +42,17 @@ Folia 没有全局主线程；非区域化工作由 global region 承担，区�
 
 ## 5. 验收标准
 
-- **已通过（2026-08-27）**：`e2eFoliaObservedRegionsWithBot` 在 Folia 1.21.4 + JDK 21 启动同一 ServerProbe jar，以两个真实协议 bot 形成 target/control 两个 region。当前进程结果为 `targetRegionId=0`、`controlRegionId=8`、`targetP95Delta=10.938ms`、`controlP95Delta=-2.8858ms`、`loadRuns=118`、`expired=true`、`status=PASS`。
-- **FR-08 真实读取**：E2E 通过 `ServerProbeApi.read().latestSnapshot()` 读取 `tick.source=FOLIA_GLOBAL_REGION`、`observedRegions` 与 `observedRegionWorlds`，要求两条稳定的 `observed=true` 明细、世界汇总及 global tick 字段真实可用（启动瞬态或桥接熔断才允许 null）；不得把 region 值回填全局。
+- **历史验收通过（2026-08-27）**：`e2eFoliaObservedRegionsWithBot` 在 Folia 1.21.4 + JDK 21 启动同一 ServerProbe jar，以两个真实协议 bot 形成 target/control 两个 region。当时的进程结果为 `targetRegionId=0`、`controlRegionId=8`、`targetP95Delta=10.938ms`、`controlP95Delta=-2.8858ms`、`loadRuns=118`、`expired=true`、`status=PASS`。
+- **现行 FR-08 真实读取**（全局行由原 N/A 改为 PR #102 的原生健康度）：E2E 通过 `ServerProbeAPI.read().latestSnapshot()` 读取 `tick.source=FOLIA_GLOBAL_REGION`、`observedRegions` 与 `observedRegionWorlds`，要求两条稳定的 `observed=true` 明细、世界汇总及 global tick 字段真实可用（启动瞬态或桥接熔断才允许 null）；不得把 region 值回填全局。
 - **命令**：同一真实 Folia 场景执行 `probe tps` 烟测成功；命令显示 `FOLIA_GLOBAL_REGION` 的全局 TPS/MSPT 健康度（不含各 region 计算负载），并追加世界汇总及每个 region 的真实 id、序号、坐标和近似分位值。
 - **Prometheus**：`PrometheusTextFormatterTest` 断言全局 `tps`/`mspt_seconds` 使用 global sampler 的值且采样失败不导出，同时独立导出 `serverprobe_folia_observed_region_*` 与 `serverprobe_folia_observed_world_*`。
 - **Web**：`WebPanelHtmlTest` 断言总览渲染 global region 健康度及“不含各 region 计算负载”说明、世界汇总、region 明细、真实 id 与 HTML 转义；无值时才显示 N/A。
-- **统计与生命周期**：`ObservedRegionTrackerTest` 覆盖无玩家排除、TickData 全部/最差段均值映射（p95/p99 近似）、世界代表值汇总、过期，以及中心区块变化后的新序列。
+- **统计与生命周期**：`FoliaRegionTickBufferTest` 分别覆盖无玩家排除、停止刷新后自然过期、消失 id 清理、中心区块变化后的新序列、TickData 段均值映射和世界汇总。消失 id 的即时清理不等于旧序列按保留期自然过期，仍需对照原要求单独核验。分段次序与新增导出字段的复验见[区域数据面规格](folia-region-data-export.md)。
 
 可复验命令：
 
 ```powershell
-.\gradlew.bat :platform:platform-bukkit:test --tests '*ObservedRegionTrackerTest' --no-daemon --console=plain
+.\gradlew.bat :platform:platform-bukkit:test --tests '*FoliaRegionTickBufferTest' --no-daemon --console=plain
 .\gradlew.bat :project:core:test --tests '*PrometheusTextFormatterTest' --tests '*WebPanelHtmlTest' --no-daemon --console=plain
 .\gradlew.bat e2eFoliaObservedRegionsWithBot --no-daemon --console=plain
 ```
@@ -61,4 +61,4 @@ Folia 没有全局主线程；非区域化工作由 global region 承担，区�
 
 - Folia 内部 region 身份、`TickData` 和映射成员不是稳定公共 API；`FoliaRegionBridge` 只承受世界句柄/regionizer/中心区块的最小运行时解析，解析失败不得伪造坐标、global 值或 region 统计。Folia 新版本须重跑 Mojang/Spigot reobf 真实 E2E 与字节码门禁，不是当前 FR-12 的未完成项。
 - region id 只在当前服务器进程内有效，中心区块会随合并/拆分变化；对外排查应同时使用 `server instance + world + foliaRegionId + regionSequence`，中心区块仅作辅助定位。
-- FR-12 功能与验收没有剩余项；**待完成的是发布登记，以及 FR-10、FR-11、FR-13、FR-14 的独立交付**，它们不因本规格通过而改变状态。
+- v0.3.0 的交付记录及当时的双 bot 验收保留。它们不能证明后续枚举实现的移除时机或最差分段次序；后续变更以[区域数据面规格](folia-region-data-export.md)的专项验收为准。

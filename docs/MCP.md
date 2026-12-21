@@ -6,14 +6,15 @@
 
 | 场景 | 现有通道 | 结论 |
 | --- | --- | --- |
-| 线程明细检索 | `thread_top` / `thread_dump` / `thread_deadlocks` | **落实**：本批次补 `nameContains`/`state` 过滤参数 |
-| 玩家诊断细项 | `player_lookup`（位置/血量/背包/区块/最近事件） | **落实**：本批次补 `ping` 延迟字段；发包量走取证查询按玩家过滤，不重复建 |
-| 取证分页查询 | SQLite 存储 + Web 面板查询页 | **落实**：本批次新增 `network_forensics_query`/`network_forensics_status` MCP 工具，并给查询模型补 `channel` 频道过滤 |
-| 日志检索 | `log_tail` / `log_search`（关键字+游标分页） | **落实**：本批次补 `level` 级别过滤参数 |
+| 线程明细检索 | `thread_top` / `thread_dump` | **落实**：名称、状态过滤；排名按累计 CPU 时间倒序。**不提供** CPU 占比过滤：单次读数没有采样区间，不能换算成占比 |
+| 玩家诊断（Bukkit 系） | `player_lookup` | **落实**：返回当前 `ping`；按玩家筛选取证记录可查看已捕获的包。**不提供**逐人历史延迟分布或总发包量：当前值不是时间序列，取证记录也不是全量计数器 |
+| 玩家诊断（BungeeCord / Velocity） | `player_lookup` | **不提供**在线玩家明细：代理端没有后端的世界、位置和背包上下文，返回 `available=false` 和 `reason` |
+| 取证分页查询 | `network_forensics_query` / `network_forensics_status` | **落实**：按时间、方向、包类型、频道和玩家等条件查询 SQLite，使用捕获时间与记录 id 组成的游标 |
+| 日志检索 | `log_tail` / `log_search` | **落实**：关键字和级别过滤，搜索支持字节游标。**不提供**按时间窗过滤：日志格式不统一，字节偏移不代表时间 |
 | 结构化 JVM/服务器状态 | `server_status` | 已有，无需变更 |
 | arthas 系列输出 | `arthas_*` | **驳回（冻结格式）**：半结构化透传文本，契约化包装收益低于失真风险；消费方按文本展示 |
 
-平台差异：`player_lookup` 仅 Bukkit 系注册 provider，代理端返回结构化「平台不支持」；`network_forensics_*` 依赖 `network-forensics.enabled` 或运行期 `/probe forensics on`，未启用时查询返回空页、状态工具报告 `available=false` 与中文原因。
+**托管模式**默认不监听本地端口；`mcp.enabled=true` 时可经插件桥 `core.mcp` 调用。仅在实例本机显式设置 `mcp.managed-loopback-enabled=true` 且 `mcp.host` 为回环地址时，才允许额外启动本机 MCP 监听。该开关不能远程下发，也不会开启 Prometheus 或 Web。
 
 ## 1. network_forensics_query（游标分页查询网络包取证）
 
@@ -30,17 +31,19 @@
 | `cursorCapturedAtMs` + `cursorId` | number | 否 | 翻页游标，**必须成对**回传上一页响应的 `nextCursor*` |
 | `limit` | number | 否 | 单页条数 1–100，默认 50 |
 
-**返回**：`count`（本页条数）、`records`（按捕获时间倒序）、`hasNextPage`、`nextCursorCapturedAtMs`、`nextCursorId`（无下一页为 null）。
+**返回**：`count` 等于本页 `records` 的长度，不是匹配总数；记录按 `capturedAtMs` 降序，同一毫秒内按 `id` 降序。不返回 `items` 或 `total`。
 
 **record 字段（冻结）**：`id`、`capturedAtMs`、`direction`、`playerUuid`、`playerName`、`ip`、`packetType`、`channel`、`length`（原始完整包长）、`sha256`（载荷摘要小写 hex）、`payloadBase64`（白名单命中载荷，未捕获为 null）、`payloadSaved`、`payloadTruncated`。
 
-**分页语义**：首页不传游标；翻页原样回传上一页 `nextCursorCapturedAtMs`/`nextCursorId`；`hasNextPage=false` 即末页。空页（无记录）合法，`count=0` 且 `records=[]`。
+**分页语义**：首页不传游标。仅当 `hasNextPage=true` 时保留原筛选条件，将 `nextCursorCapturedAtMs`、`nextCursorId` 分别作为 `cursorCapturedAtMs`、`cursorId` 回传。非空页的游标取自末条记录，**末页也可能有游标**，以 `hasNextPage=false` 停止。空页返回 `count=0`、`records=[]`、`hasNextPage=false`，两项游标为 null。
 
-**错误语义**：缺 `sinceMs`/`untilMs`、非法 `direction`、`limit` 越界（1–100 外）→ 中文校验错误。
+**错误语义**：缺少或无法解析时间边界、`direction` 非法会报中文校验错误。SQLite 查询还校验时间范围不得倒置、`limit` 在 1–100 之间且游标成对。未挂载存储时可直接返回空页，不应依赖空页来判断参数是否合法。
 
 ## 2. network_forensics_status
 
-无参数。返回 `available`（bool）、`unavailableReason`（可用时 null）、`droppedRecords`（队列满丢弃计数）。
+无参数。返回 `available`（布尔值，当前是否可采集写入）、`unavailableReason`（不可用原因，可用时为 null）和 `droppedRecords`（队列满丢弃计数）。
+
+**停采不等于历史不可读**。`/probe forensics off` 停止接收新记录；即使以 `network-forensics.enabled=false` 重启，只要已有库可读，仍可查询保留期内已入库的记录，此时 `available=false`。没有可读库或查询失败时也可能返回空页；不要用 `available` 判断有无历史记录。
 
 ## 3. thread_top / thread_dump（线程明细检索）
 
@@ -51,15 +54,17 @@
 | `nameContains` | 线程名子串过滤，大小写不敏感 |
 | `state` | 线程状态精确过滤（`RUNNABLE`/`TIMED_WAITING`/`WAITING`/`BLOCKED` 等 JVM `Thread.State` 名，大小写不敏感） |
 
-`thread_top` 返回 `available` + `threads`（`id`/`name`/`state`/`cpuTimeNanos`，按 CPU 时间倒序，有界）；`thread_dump` 返回 `threads`（含 `stack`/`lockName`/`lockOwner*`）+ `truncated`。`thread_deadlocks` 无参数。
+`thread_top` 成功时返回 `available=true` 和 `threads`（`id`/`name`/`state`/`cpuTimeNanos`），按累计 CPU 时间倒序，最多 128 条；JVM 不支持或未启用线程 CPU 时间时返回 `available=false` 和 `reason`。`thread_dump` 返回 `threads`（含 `stack`/`lockName`/`lockOwnerId`/`lockOwnerName`，最多 128 个线程、每线程 64 帧）和 `truncated`（按 JVM 线程总数是否超过上限判断）。`thread_deadlocks` 无参数。
 
 ## 4. log_tail / log_search（日志检索）
 
 共有过滤参数：`keyword`（大小写不敏感子串）、**`level`（新增）**——级别过滤匹配 `/LEVEL]` 或 `/LEVEL:` 格式（覆盖 `[thread/INFO]:` 与 `[main/WARN]` 两种常见日志格式），大小写不敏感；自定义格式不匹配时按不命中处理。
 
-`log_tail`：`lines`（默认 200，上限 256）；返回 `lines`（`lineNumber`/`text`）+ `truncated` + `lineNumbersExact`。
-`log_search`：`keyword` **必填**、`sinceOffset`（字节游标）、`maxLines`（默认 100，上限 256）；返回 `hits`（`offset`/`text`）+ `nextOffset` + `truncated`。**分页语义**：下次调用把 `nextOffset` 作为 `sinceOffset` 回传。
+- `log_tail`：先取末尾 `lines` 行（默认 200，限制为 1–256），再过滤；返回 `file`、`lines`（`lineNumber`/`text`）、`truncated` 和 `lineNumbersExact`。
+- `log_search`：`keyword` 必须非空。自 `sinceOffset`（默认 0，限制在文件字节范围内）起搜索，最多返回 `maxLines` 条命中（默认 100，限制为 1–256）。返回 `file`、`hits`（命中行起始字节 `offset` 与 `text`）、`nextOffset` 和 `truncated`，无总量字段。
+- **续读**：`nextOffset` 是本次扫描停止处的字节偏移，不是行号或命中数。即使 `hits=[]` 也可能前进；将它原样作为下次的 `sinceOffset`，读到文件尾后停止，文件增长时可继续。`truncated` 表示达到单次扫描上限（64 MiB 或 10 万行），仅达到 `maxLines` 不会置位，不能用它判断是否还有命中。
+- 工具已注册但日志不可用或读取失败时返回 `available=false` 和 `reason`，不同于成功读取但无匹配。
 
 ## 5. player_lookup（玩家诊断）
 
-参数 `name`/`uuid` 至少其一。返回字段含 `online`/`world`/`location`/`gameMode`/**`ping`（新增，延迟毫秒，平台不支持为 null）**/`health`/`foodLevel`/`xpLevel`/`inventory`/`enderChest`/`equipment`/`chunk`/`recentActivity`/`reason`。隐私边界：仅单次返回，不落盘不进监控。
+参数 `name`/`uuid` 至少其一，传入 `uuid` 时必须为合法 UUID。Bukkit 系返回字段含 `name`/`uuid`/`online`/`world`/`location`/`gameMode`/`ping`（当前延迟，毫秒，无法取得为 null）/`health`/`foodLevel`/`saturation`/`xpLevel`/`inventory`/`enderChest`/`equipment`/`chunk`/`recentActivity`/`reason`。离线返回 `online=false`，与代理端不支持明细的 `available=false` 不同。隐私边界：仅单次返回，不落盘不进监控。
