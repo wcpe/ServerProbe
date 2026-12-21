@@ -76,7 +76,7 @@
 
 ## 8. 分支模型与发布渠道（现状 + 推荐路径）
 
-**现状（单人开发）**：当前仓库**单 `master` 主干**，自 `v0.5.1` 后一切变更**经 PR 合入**、禁止直推（动机与操作细则见 `.claude/rules/git-commit.md` §6——CI 发版只统计区间内合并的 PR，直推的提交进不了 Release 说明）。提交须中文 Conventional Commits、无 AI 署名、过验证门（见 `.claude/rules/git-commit.md`）。当前正式版本仍为 `v0.8.0`；FR-01~FR-48 已交付并登记，FR-49~FR-52 为“已完成（待发版登记）”，不得在 Release 成功前标记为 `已交付@v0.9.0`。
+**现状（单人开发）**：当前仓库**单 `master` 主干**，自 `v0.5.1` 后一切变更**经 PR 合入**、禁止直推。提交须中文 Conventional Commits、无 AI 署名、过验证门。当前正式版本为 `v0.9.0`；FR-01~FR-49、FR-52 已登记，FR-50/FR-51 的实现已随该版本发布，但字段级契约与三轮性能复测仍留待后续补齐。
 
 **推荐路径（开始协作 / 公开发布时启用）**：采用 GitHub Flow——
 
@@ -88,7 +88,7 @@
 - **回滚**优先 `git revert`，不重写已 push 历史（`sdd-rollback-change` 技能）。
 - **CI**：代码 PR 与主干推送执行构建、测试与静态检查。仅 `master` 推送更新 `snapshot` 轻量标签及同名预发布；手动快照仅演练，不能改动远端标签或发布。`vX.Y.Z` 标签才触发正式发布。
 
-**版本来源**遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先；当前提交的正式 `vX.Y.Z` tag 派生正式版本；无精确 tag 时使用 `0.0.0-dev.<short_sha>`，不绑定下一正式版本；无法读取 Git 提交时使用 `0.0.0-dev.local` 兜底。根 `gradle.properties` 不再作为可变版本真源。历史 `v0.8.0`（2026-12-09，GitHub Release `v0.8.0`）事实保留不变。
+**版本来源**遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先；当前提交的正式 `vX.Y.Z` tag 派生正式版本；无精确 tag 时使用 `0.0.0-dev.<short_sha>`，不绑定下一正式版本；无法读取 Git 提交时使用 `0.0.0-dev.local` 兜底。根 `gradle.properties` 不再作为可变版本真源。历史 `v0.8.0`（2026-12-09）与正式 `v0.9.0`（2026-12-21）事实保留不变。
 
 ### 8.1 提交历史治理（摘要）
 
