@@ -1,9 +1,9 @@
 # E2E 真机验收：在 mc-testkit 拉起的真实服务端（Paper/Spigot/Folia/BungeeCord/Velocity）上执行断言。
 # Spigot 冷启动明显偏慢，已单列成一步并在失败时自动重试一次（见该步骤注释），无需人工预热。
 #
-# 与 ci.yml 分开的原因：触发条件与代价不同。本工作流只做手动触发与推送 v* 标签时运行——
+# 与 ci.yml 分开的原因：触发条件与代价不同。本工作流支持手动触发，也可由 Release 以 reusable workflow 调用——
 # 单次要下载多个服务端 jar 并逐个启动真实服务器，耗时数十分钟且受网络波动影响，
-# 挂到 push/PR 上会让每个 PR 等待半小时并产生非代码缺陷导致的假红。
+# 不挂到 push/PR 上，避免每个 PR 等待半小时并产生非代码缺陷导致的假红。
 #
 # 覆盖范围：无需外部闭源插件的场景，按批次串行执行；Folia 场景使用 mc-testkit 自带的
 # mineflayer/Node bot，依赖真实业务插件的场景仍保留为本地验收，不进 CI。
@@ -12,19 +12,45 @@
 # gradle 退出码不能证明服务端内的断言通过，故末尾单独做结果文件断言。
 name: E2E 真机验收
 
-on:
+'on':
   workflow_dispatch:
     inputs:
       scope:
-        description: 验收范围（batch1 = 只跑第 1 批三个只读/存储/桥场景）
+        description: 验收范围（all = 全量验收；batch1 = 只跑第 1 批三个只读/存储/桥场景）
         required: true
         default: all
         type: choice
         options:
           - all
           - batch1
-  push:
-    tags: [ 'v*' ]
+      version:
+        description: 可选的候选版本（例如 0.9.0，不带 v）；留空时按当前提交解析
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      scope:
+        description: 正式发布只允许全量验收
+        default: all
+        type: string
+      version:
+        description: 稳定标签去掉 v 后的版本
+        required: true
+        type: string
+      artifact:
+        description: 同一工作流运行中已构建的候选制品名
+        required: true
+        type: string
+    outputs:
+      tested_sha:
+        description: 实际检出的 E2E 验收提交 SHA
+        value: ${{ jobs.e2e.outputs.tested_sha }}
+      tested_version:
+        description: 实际验收的发行版本
+        value: ${{ jobs.e2e.outputs.tested_version }}
+      tested_jar_sha256:
+        description: 实际验收的发行 jar 摘要
+        value: ${{ jobs.e2e.outputs.tested_jar_sha256 }}
 
 permissions:
   contents: read
@@ -33,11 +59,64 @@ jobs:
   e2e:
     name: mc-testkit 真机验收
     runs-on: ubuntu-latest
+    env:
+      # 浅检出只有提交、没有标签。为每次 Gradle 调用显式注入相同版本，包括夹具和结果校验。
+      ORG_GRADLE_PROJECT_version: ${{ inputs.version }}
+      BATCH1_SCENARIOS: read-api storage-spi bridge-fixture
+      ALL_SCENARIOS: >-
+        read-api storage-spi bridge-fixture mcp-diagnostics-paper mcp-diagnostics-paper-java21
+        mcp-diagnostics-spigot mcp-diagnostics-bungee mcp-diagnostics-velocity managed-config-bungee
+        managed-config-velocity managed-auth-reject folia-observed-regions network-forensics-folia
+    outputs:
+      tested_sha: ${{ steps.proof.outputs.tested_sha }}
+      tested_version: ${{ steps.proof.outputs.tested_version }}
+      tested_jar_sha256: ${{ steps.proof.outputs.tested_jar_sha256 }}
     # 需下载 Paper/Spigot/BungeeCord/Velocity 服务端 jar 并逐个启动真实服务器，留足余量
     timeout-minutes: 90
     steps:
       - name: 检出代码
+        id: checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: 核对验收提交、范围和版本
+        id: revision
+        shell: bash
+        env:
+          SCOPE: ${{ inputs.scope }}
+          ARTIFACT: ${{ inputs.artifact }}
+        run: |
+          set -euo pipefail
+          version="$ORG_GRADLE_PROJECT_version"
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$SCOPE" == all || "$SCOPE" == batch1 ]]
+          if [[ -n "$version" && ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::候选版本必须为稳定的 X.Y.Z"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$SCOPE" == all && -n "$ARTIFACT" && -n "$version" && "$GITHUB_REF" == "refs/tags/v$version" ]]
+          fi
+          echo "验收提交 $GITHUB_SHA，范围 $SCOPE，版本 ${version:-由当前提交解析}"
+
+      - name: 取回已通过构建与字节码门禁的候选制品
+        id: download
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: build/release
+
+      - name: 校验候选制品并放入验收拓扑约定的路径
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd build/release && sha256sum -c SHA256SUMS.txt)
+          install -Dm444 "build/release/ServerProbe-v${ORG_GRADLE_PROJECT_version}.jar" \
+            "plugin/build/libs/ServerProbe-${ORG_GRADLE_PROJECT_version}.jar"
 
       # 三个 JDK 各司其职，缺一不可：
       # - 8：核心模块编译 toolchain（发行面向旧服务器，Java 8 字节码）
@@ -68,14 +147,36 @@ jobs:
 
       # 服务端 jar 由 mc-testkit 自动下载到 ~/.gradle/caches/mc-testkit-jars/，跨次运行复用。
       # key 用服务端版本清单所在脚本的 hash：拓扑里的平台/版本一变即失效重建；
-      # restore-keys 兜底保证版本清单未变时也能命中上一次的 jar 缓存。
+      # 正式验收与首批试跑的缓存和回退前缀分开，避免首批先写入不完整的不可变缓存。
       - name: 缓存服务端 jar
+        id: servers
         uses: actions/cache@v4
         with:
           path: ~/.gradle/caches/mc-testkit-jars
-          key: mc-testkit-jars-${{ hashFiles('build-logic/src/main/kotlin/serverprobe.e2e-verification.gradle.kts') }}
-          restore-keys: |
-            mc-testkit-jars-
+          key: mc-testkit-jars-${{ inputs.scope }}-bungee-b2119-3c5465b7800e6be44837450d57684c2f48c9fcb8f30be168d57b9f128704bfbb-${{ hashFiles('build-logic/src/main/kotlin/serverprobe.e2e-verification.gradle.kts') }}
+          restore-keys: mc-testkit-jars-${{ inputs.scope }}-bungee-b2119-3c5465b7800e6be44837450d57684c2f48c9fcb8f30be168d57b9f128704bfbb-
+
+      - name: 固定 BungeeCord b2119 制品
+        id: bungee
+        if: inputs.scope == 'all'
+        shell: bash
+        env:
+          BUNGEECORD_URL: https://github.com/SpigotMC/BungeeCord/releases/download/build/b2119/BungeeCord.jar
+          BUNGEECORD_SHA256: 3c5465b7800e6be44837450d57684c2f48c9fcb8f30be168d57b9f128704bfbb
+        run: |
+          set -euo pipefail
+          jar="$HOME/.gradle/caches/mc-testkit-jars/BungeeCord-b2119.jar"
+          mkdir -p "$(dirname "$jar")"
+          if [ ! -f "$jar" ] || ! printf '%s  %s\n' "$BUNGEECORD_SHA256" "$jar" | sha256sum -c -; then
+            tmp="${jar}.tmp.$$"
+            trap 'rm -f "$tmp"' EXIT
+            curl --fail --location --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 \
+              --retry-max-time 300 --output "$tmp" "$BUNGEECORD_URL"
+            printf '%s  %s\n' "$BUNGEECORD_SHA256" "$tmp" | sha256sum -c -
+            mv "$tmp" "$jar"
+          fi
+          printf '%s  %s\n' "$BUNGEECORD_SHA256" "$jar" | sha256sum -c -
+          echo "MC_TESTKIT_E2E_BUNGEECORD_JAR=$jar" >> "$GITHUB_ENV"
 
       # 固定各组件使用的 JDK，不依赖 setup-java 对多版本 JAVA_HOME 的默认取值：
       # - Gradle 跑 21（build-logic 以 Java 21 编译，插件 variant 要求 ≥21）
@@ -89,13 +190,19 @@ jobs:
           echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
           echo "MC_TESTKIT_JAVA_HOME_1_20=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
 
-      # 被测发行 jar 与各 harness 桩先单独构建：harness 的 compileOnly 依赖 :plugin:jar，
-      # 独立一步可在进入漫长的起服流程之前就暴露编译问题。
-      # 新增夹具模块必须同步加进来，否则它的编译错会拖到对应批次才炸。
-      - name: 构建被测产物与验收桩
+      # 手动验收在本地构建一次；正式发布的候选制品已从调用方取回。
+      - name: 构建手动验收的发行 jar
+        if: github.event_name == 'workflow_dispatch'
         run: >-
-          ./gradlew
-          :plugin:jar
+          ./gradlew :plugin:jar --no-daemon --console=plain
+          -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
+
+      # 夹具编译依赖 :plugin:jar，后者又会触发 TabooLib 重打包。后续调用全部排除这两个任务，
+      # 固定每个批次使用同一份 jar；末尾再做字节比对，通过后才向发布门禁提供证据。
+      - name: 构建验收桩
+        id: fixtures
+        run: >-
+          ./gradlew -x :plugin:jar -x :plugin:taboolibMainTask
           :e2e:fixture-core:jar
           :e2e:harness:jar
           :e2e:harness-folia:jar
@@ -113,7 +220,7 @@ jobs:
       # 第 1 批：只读 API、存储 SPI、回环桥 fixture（Paper 1.20.1 单后端）
       - name: 第 1 批场景
         run: >-
-          ./gradlew
+          ./gradlew -x :plugin:jar -x :plugin:taboolibMainTask
           e2eReadApi
           e2eStorageSpi
           e2eBridgeFixture
@@ -130,7 +237,7 @@ jobs:
       - name: 第 2 批场景
         if: inputs.scope != 'batch1'
         run: >-
-          ./gradlew
+          ./gradlew -x :plugin:jar -x :plugin:taboolibMainTask
           e2eMcpDiagnosticsPaper
           e2eMcpDiagnosticsPaperJava21
           e2eMcpDiagnosticsBungeeViaBungeeMcp
@@ -152,7 +259,7 @@ jobs:
         run: |
           set -uo pipefail
           run_spigot() {
-            ./gradlew e2eMcpDiagnosticsSpigot --no-daemon --console=plain \
+            ./gradlew -x :plugin:jar -x :plugin:taboolibMainTask e2eMcpDiagnosticsSpigot --no-daemon --console=plain \
               -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
           }
           for attempt in 1 2; do
@@ -172,19 +279,19 @@ jobs:
       # folia-observed-regions 同时断言全局 tick 的 source=FOLIA_GLOBAL_REGION 与真实 region 明细；
       # network-forensics-folia 验证 Mojang 映射下的入站自定义载荷取证。
       # 这里固定的是 mc-testkit 的 Folia 1.21.4 验收场景；生产 1.20.1 reobf 不伪装成 CI 场景，
-      # 由部署验收覆盖。第二步显式 always()，避免第一场景失败时跳过网络取证结果。
+      # 由部署验收覆盖。夹具就绪后，即使第一场景失败也继续采集网络取证结果。
       - name: 第 2 批场景（Folia 1.21.4 · 已观测 region）
         if: inputs.scope != 'batch1'
         run: >-
-          ./gradlew
+          ./gradlew -x :plugin:jar -x :plugin:taboolibMainTask
           e2eFoliaObservedRegionsWithBot
           --no-daemon --console=plain
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
 
       - name: 第 2 批场景（Folia 1.21.4 · 网络取证）
-        if: always() && inputs.scope != 'batch1'
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' && inputs.scope == 'all' }}
         run: >-
-          ./gradlew
+          ./gradlew -x :plugin:jar -x :plugin:taboolibMainTask
           e2eNetworkForensicsFoliaWithBot
           --no-daemon --console=plain
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
@@ -195,14 +302,14 @@ jobs:
       - name: 第 3 批场景（托管模式 · 代理端 · BungeeCord）
         if: inputs.scope != 'batch1'
         run: >-
-          ./gradlew e2eManagedConfigBungeeViaBungeeManaged
+          ./gradlew -x :plugin:jar -x :plugin:taboolibMainTask e2eManagedConfigBungeeViaBungeeManaged
           --no-daemon --console=plain
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
 
       - name: 第 3 批场景（托管模式 · 代理端 · Velocity）
         if: inputs.scope != 'batch1'
         run: >-
-          ./gradlew e2eManagedConfigVelocityViaVelocityManaged
+          ./gradlew -x :plugin:jar -x :plugin:taboolibMainTask e2eManagedConfigVelocityViaVelocityManaged
           --no-daemon --console=plain
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
 
@@ -211,7 +318,7 @@ jobs:
       - name: 第 3 批场景（托管模式 · 拒绝凭据 401/403）
         if: inputs.scope != 'batch1'
         run: >-
-          ./gradlew e2eManagedAuthReject
+          ./gradlew -x :plugin:jar -x :plugin:taboolibMainTask e2eManagedAuthReject
           --no-daemon --console=plain
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
 
@@ -238,12 +345,27 @@ jobs:
           if-no-files-found: warn
 
       - name: 断言结果文件全部 PASS
-        if: always()
+        id: verify
+        if: always() && steps.fixtures.outcome == 'success'
         env:
-          # 结果文件名为 <scenario>.properties，scenario 是 kebab-case 场景名（与 harness 内
-          # 桩判定 MC_TESTKIT_E2E_SCENARIO 的字面量一致，不由 gradle 任务名推导）。
-          # 清单按手动触发的范围收窄；标签推送没有 inputs，按全量校验。
-          EXPECTED_SCENARIOS: ${{ inputs.scope == 'batch1' && 'read-api storage-spi bridge-fixture' || 'read-api storage-spi bridge-fixture mcp-diagnostics-paper mcp-diagnostics-paper-java21 mcp-diagnostics-spigot mcp-diagnostics-bungee mcp-diagnostics-velocity managed-config-bungee managed-config-velocity managed-auth-reject folia-observed-regions network-forensics-folia' }}
-        # 判定逻辑在 build-logic 的 serverprobe.ci-verification（原内联脚本的等价实现）：
-        # 结果文件非 PASS、或期望场景根本没有结果文件，均以非零退出码失败。
-        run: ./gradlew verifyE2eResults --console=plain
+          # 任一结果文件缺失或非 PASS 都必须失败；正式调用始终校验完整清单。
+          EXPECTED_SCENARIOS: ${{ inputs.scope == 'batch1' && env.BATCH1_SCENARIOS || env.ALL_SCENARIOS }}
+        run: ./gradlew -x :plugin:jar -x :plugin:taboolibMainTask verifyE2eResults --console=plain
+
+      - name: 确认实际验收的 jar 未被改写并输出发布证据
+        id: proof
+        if: success() && github.event_name == 'push'
+        shell: bash
+        env:
+          VERDICT: ${{ steps.verify.outcome }}
+        run: |
+          set -euo pipefail
+          [[ "$VERDICT" == success ]]
+          sha="$(git rev-parse HEAD)"
+          [[ "$sha" == "$GITHUB_SHA" ]]
+          version="$ORG_GRADLE_PROJECT_version"
+          jar="plugin/build/libs/ServerProbe-${version}.jar"
+          cmp "$jar" "build/release/ServerProbe-v${version}.jar"
+          digest="$(sha256sum "$jar")"
+          printf 'tested_sha=%s\ntested_version=%s\ntested_jar_sha256=%s\n' \
+            "$sha" "$version" "${digest%% *}" >> "$GITHUB_OUTPUT"

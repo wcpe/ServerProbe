@@ -134,7 +134,7 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 
 `FoliaObservedRegionService` 经 `ThreadedRegionizer.computeForAllRegions`（读锁保护、任意线程安全）枚举全部 region，直接读取每个 `RegionScheduleHandle` 原生 `TickData` 的 1m 窗口报告与 `RegionStats` 计数（实体/玩家/区块），不再监听 tick 事件手工计时。实现位于独立子模块 `platform-bukkit-folia`（Java 17 编译，compileOnly `cn.allinmc:folia-server`/`folia-api`）：枚举、TickData、RegionStats 访问走编译期直编的 `threadedregions` 补丁类型（跨映射同名），唯一必须穿过 `net.minecraft` 的「世界句柄与中心区块坐标」由 `FoliaRegionBridge` 在运行时按实际成员解析——同一份字节码兼容 Mojang/Spigot 等任意映射，不再按映射系拆变体。运行时按 `Folia.isFolia` 经 `Class.forName` 装配——按名加载只是平台隔离手段，加载后接口内调用走普通虚方法分派。
 
-玩家数大于零的 region 才写入 `FoliaRegionTickBuffer` 的有界滚动窗口。窗口以 region id、世界和中心区块区分；合并、拆分或坐标变化会创建新的单调 `regionSequence`，旧窗口在 `folia.observed-region-expire-seconds`（默认 60 秒）后自然过期。每条 `ObservedRegionMetrics` 提供原始 Folia region id、序号、坐标、玩家数、样本数及 TPS/MSPT avg/p95/p99；其中 p95/p99 是 Folia 原生 `TickData` 最差 5%/1% 段均值的近似分位语义。`ObservedRegionWorldMetrics` 对当前已观测 region 的代表值计算汇总，不把多个 region 样本拼成 global region 或伪装为全局值。
+`FoliaRegionTickBuffer` 只用有玩家的 region 刷新明细。首次观测或中心区块变化时分配递增的 `regionSequence`；仍在枚举中但不再有玩家的 region 距最后观测超过 `folia.observed-region-expire-seconds`（默认 60 秒）后自然过期。合并、拆分或卸载后不再枚举到的 id 则由 `retainAlive` 直接移除，与旧窗口一律自然过期的原设计有别。`ObservedRegionMetrics` 提供世界、原始 id、序号、坐标、玩家、实体、区块和样本计数及 TPS/MSPT avg/p95/p99；p95/p99 为按 `SegmentData.count()` 归位的最差 5%/1% 段均值，非精确分位。`ObservedRegionWorldMetrics` 仅汇总当前已观测 region，不回填全局值。
 
 同一快照由 `/probe tps`、Prometheus、Web 总览和 FR-08 `ServerProbeApi.read()` 读取；全局 TPS/MSPT 使用 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度（不含各 region 的计算负载），逐 region 明细独立成段，region 序列指标绝不回填全局行。映射相关的世界句柄、regionizer 和中心区块坐标由 `FoliaRegionBridge` 运行时解析，详见 [ADR-0033](adr/0033-folia-global-region-and-mapping-agnostic-bridge.md)；实现与真实验收证据见 [FR-12 规格](specs/folia-observed-regions.md) 和 [ADR-23](adr/0023-folia-current-region-identity.md)。
 
@@ -313,7 +313,7 @@ bootstrap CL 通道的边界很窄,真机踩过两个坑,记录以备后人:
 
 | 模式 | 判定 | 连接目标 | 本地监听面 | 配置真源 |
 |---|---|---|---|---|
-| 托管 | `plugins/ServerProbe/agent-identity.json` 存在且可解析 | 身份文件的 `endpoint` / `credential` / `instanceId` | **全部关断**（metrics/web/mcp） | 托管缓存 > `config.yml` > 默认值 |
+| 托管 | `plugins/ServerProbe/agent-identity.json` 存在且可解析 | 身份文件的 `endpoint` / `credential` / `instanceId` | **默认全部关断**（metrics/web/mcp）。v0.8.0 后仅 MCP 增加例外：本机显式配置 `mcp.managed-loopback-enabled=true` 且 `mcp.host` 为回环地址才允许额外监听 | 托管缓存 > `config.yml` > 默认值 |
 | 独立 | 无身份文件（或解析失败） | `bridge.*` 配置（若启用） | 由 `metrics/web/mcp.enabled` 决定 | `config.yml` > 默认值 |
 
 存量部署（有 `bridge` 段、无身份文件）在首次启动时**自动迁移**：生成身份文件 + 备份 `config.yml.bak.<时间戳>` + 移除 `bridge` 段，幂等可重跑。
@@ -327,7 +327,7 @@ ControlPlaneModeService  ── 后台线程判定模式（读身份文件/迁�
    ├─ MetricPushService     ── metric_snapshot 周期推送 + metrics_now
    ├─ McpBridgeService      ── core.mcp（JSON-RPC over bridge，仅托管且 mcp.enabled）
    └─ BridgeClient          ── 反向 WS 连接；托管目标由身份文件驱动
-LocalListenerGate  ── metrics/web/mcp 的 bind 闸门：按模式关断，不看配置值
+LocalListenerGate  ── 托管默认关断 metrics/web/mcp，仅本机显式开启的回环 MCP 可例外绑定
 ```
 
 主线程零阻塞：所有判定、装配、应用、推送都在后台/池线程；`config_push` 由桥的命令池执行，自检等待有硬上限。
@@ -335,5 +335,5 @@ LocalListenerGate  ── metrics/web/mcp 的 bind 闸门：按模式关断，�
 ### 14.3 失败语义
 
 - 配置应用失败 → 自动回退上一版，回执 `failed` 并带中文原因（缓存不被污染）；
-- 桥断 → 指标/MCP 都不可用（零监听的代价），控制面须显示"不可用"而非旧值；
+- 桥断 → 经桥的指标推送与 MCP 调用不可用，控制面须显示“不可用”而非旧值；已显式启用的本机回环 MCP 不依赖桥连接；
 - 凭据被拒（401/403）→ `config_state.connection=unauthorized`，**不降级到文件配置**（避免"以为托管着"的认知分裂）。

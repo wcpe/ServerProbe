@@ -49,7 +49,7 @@
 | FR-05 | 告警：阈值 + 防抖 + 日志 / 游戏内 / Webhook 三通道 | P2 | 已交付@v0.2.0 |
 | FR-06 | 全版本与多平台：单 jar 运行于 Bukkit 系 1.8–1.21.11（含 Folia）+ BungeeCord + Velocity 3.1.1–4.x | P1 | 已交付@v0.2.0 |
 | FR-07 | 方法级精确归因：Incision 采集 `enablePlugin` 逐插件精确耗时（可选、默认关闭） | P3 | 已交付@v0.2.0 |
-| FR-08 | 开放接口：只读数据访问 API + 存储 SPI + 导出端点 | P2 | 已交付@v0.2.0 |
+| FR-08 | 开放接口：只读数据访问 API + 存储 SPI + 导出端点；存储 SPI 的公开 Java 静态入口与第三方 Kotlin 兼容性回归标准见 §6 | P2 | 已交付@v0.2.0 |
 | FR-09 | 业务对接 agent（JBIS）：经反向 WS 桥承接业务命令路由到业务插件 Provider 执行并回执、业务事件上报，事故域隔离 | P2 | 已交付@v0.2.0 |
 | FR-10 | 内置业务集成模块化：MultiCurrencyEconomy / AllinInventorySync 独立 Gradle 模块，发布时合入单 jar（**已由 FR-37 移除**，改为第三方插件自注册） | P2 | 已交付@v0.3.0 |
 | FR-11 | 全平台网络流量与数据包取证：双向 bytes/s、packets/s、包类型计数，本地 SQLite 白名单取证 | P2 | 已交付@v0.3.0 |
@@ -87,16 +87,16 @@
 | FR-43 | 配置源抽象与托管键分级（feat + ref，依赖 FR-42）：`ProbeConfig` 的 66 个配置键从「直读 TabooLib `Configuration`」改为「经配置源解析」；配置源优先级 = 托管缓存（有身份文件时）> `config.yml`；配置键**三档分级**（安全档直接应用 / 危险档校验取值范围后应用 / 禁止远程档整包拒绝）；托管值热切换（内存原子替换，不重启）。**验收**：托管模式下改任一安全档键→运行期生效无需重启；危险档越界值→拒绝并回执明确原因（如 `interval < 5s`）；禁止档键出现在下发载荷→整包拒绝；**无身份文件时行为与改造前逐字节一致**（回归断言） | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过） |
 | FR-44 | 托管配置下发、热应用、自检与回退（feat，依赖 FR-43）：解析 `config_push` 帧→三档校验→应用→**自检**（采集器在跑 / 指标可产 / 桥可发帧）→回 `config_applied`（含 `effective` 快照与 `error`）→失败**自动回退上一版**；原子更新托管缓存；版本号单调，拒绝旧版覆盖新版。**验收**：v7 自检通过→回执 `applied` 带生效快照；构造自检失败→回执 `failed` 且自动回退 v6、缓存未污染；乱序下发旧版→拒绝不降级；应用期间主线程零阻塞；**60 台规模必须小批灰度验证** | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过；**60 台规模灰度未做，留待后续版本补**） |
 | FR-45 | 托管状态上报（feat，依赖 FR-42/43）：定期上行 `config_state`——当前配置版本、生效值快照（脱敏）、托管缓存年龄、最后错误、能力位。**语义分野**：网络不可达→用缓存继续跑并标 `degraded`；控制面明确拒绝（401/403）→标 `unauthorized`、**不降级到文件配置**（避免与「已被托管」的认知产生分裂）。**验收**：供对端判定漂移；缓存年龄超阈值带 `degraded`；token 被拒时状态准确且不静默降级 | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过；401/403 拒绝凭据已真机验证（`managed-auth-reject`）：归入 AUTH_FAILED、不降级为文件配置、恢复后自动重连） |
-| FR-46 | 指标经 WS 推送与零监听端口（feat，依赖契约冻结）：新增 `metric_snapshot` 上行帧（周期推送）+ `metrics_now` 下行命令（按需立即推）；托管模式下**关闭 HTTP 监听**（独立模式保留 `/metrics`，供非托管场景与兜底）；`hello` 声明 `metric_push` 能力位。**已知取舍**：托管模式下 WS 成为唯一通道，桥断即无指标——必须显示「指标不可用」而非静默给旧值。**验收**：托管模式探针**无任何监听端口**（`ss`/`netstat` 核验）；推送结果与原 `/metrics` 解析**逐字段一致**；实时按需刷新延迟不劣于现状；独立模式不再推指标、能力位也不再声明 `metric_push`（推送属托管能力），其余行为不变（回归）；**Paper 1.8/1.21 + Bungee + Velocity 真机** | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过） |
-| FR-47 | 托管模式下 MCP 经插件桥暴露（feat，依赖 FR-46）：托管模式为兑现「零监听端口」会关断 metrics/web/mcp 三个本地监听面；前两者有替代（指标推送、控制面渲染），**事故诊断没有**。新增 `core.mcp` 动作：`payload` 为完整 JSON-RPC 2.0 请求，回执 `output` 为 JSON-RPC 响应（协议层错误仍以成功回执 + `error.code` 返回，只有传输/格式错误才是桥失败）；工具面、工件工作区与审计与本地端点**共用同一装配**；仅在托管模式挂载，并声明 `mcp_bridge` 能力位。**验收**：initialize / tools/list / tools/call 经桥可用；独立模式不多出任何通道（仍受 `mcp.enabled` 控制）；大回执由既有帧分片承载 | P1 | 已交付@v0.8.0 |
+| FR-46 | 指标经 WS 推送与零监听端口（feat，依赖契约冻结）：新增 `metric_snapshot` 上行帧（周期推送）+ `metrics_now` 下行命令（按需立即推）；托管模式下**关闭指标 HTTP 监听**（独立模式保留 `/metrics`，供非托管场景与兜底）；`hello` 声明 `metric_push` 能力位。**已知取舍**：托管模式下 WS 是指标推送的唯一通道，桥断时必须显示「指标不可用」而非静默给旧值。**验收**：托管模式默认**无任何监听端口**（`ss`/`netstat` 核验；后续新增的本机回环 MCP 例外见 FR-47）；推送结果与原 `/metrics` 解析**逐字段一致**；实时按需刷新延迟不劣于现状；独立模式不再推指标、能力位也不再声明 `metric_push`（推送属托管能力），其余行为不变（回归）；**Paper 1.8/1.21 + Bungee + Velocity 真机** | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过） |
+| FR-47 | 托管模式下 MCP 经插件桥暴露（feat，依赖 FR-46）：v0.8.0 托管模式关断 metrics/web/mcp 三个本地监听面；后续仍默认零监听，仅本机显式配置 `mcp.managed-loopback-enabled=true` 且 `mcp.host` 为回环地址时允许额外监听 MCP，禁止远程下发该开关。新增 `core.mcp` 动作：`payload` 为完整 JSON-RPC 2.0 请求，回执 `output` 为 JSON-RPC 响应（协议层错误仍以成功回执 + `error.code` 返回，只有传输/格式错误才是桥失败）；工具面、工件工作区与审计与本地端点**共用同一装配**；仅在托管模式挂载，并声明 `mcp_bridge` 能力位。**验收**：initialize / tools/list / tools/call 经桥可用；独立模式不多出任何通道（仍受 `mcp.enabled` 控制）；大回执由既有帧分片承载 | P1 | 已交付@v0.8.0 |
 | FR-48 | serverops 业务域运维动作集（feat，需 spec，仅 Bukkit 系）：经业务桥暴露服务器状态/运行态/玩家/世界/插件/配置的读写动作，写动作**默认全部关闭**，须由实例本机 `config.yml` 显式开启 `serverops.write-enabled`，控制台命令执行还需 `serverops.command-execute-enabled`，两类键结构性禁止远程下发。要点：动作面按读写分组、回执强类型化并按子域分包；编码边界用显式 writer 注册表 + 字面键展开（点号键不被路径语义拆散）；配置在线编辑保留注释与权限、写前校验、坏 YAML 拒绝落盘、备份继承 ACL；超时语义贯穿全链路（未开始可取消、已开始返回 `operationId` 并以 `operation.status` 追溯）；Folia 上 region 私有状态动作显式拒绝。**验收**：Paper 1.20.1 双 bot 端到端 21 项断言通过；1.8–1.21 兼容（可选 API 加载期探测、现代封禁体系独立适配） | P1 | 已交付@v0.8.0 |
-| FR-49 | Folia 区域数据面完善与面板导出（增强已交付 FR-12，需 spec）：每 region TPS/MSPT/实体/区块/玩家明细在 Prometheus /metrics 与 MCP 两侧完整导出，字段命名稳定文档化，供 JianManager 面板钻取消耗；region 过期语义与 FR-12 一致。**验收**：Folia 真机 e2e 双 region 场景下两通道逐字段可钻取；导出字段清单进 API 文档 | P1 | 开发中 |
-| FR-50 | 面板深钻对接数据面补齐（feat，需 spec）：按 JianManager 实例详情页钻取需求审计现有 /metrics 与 MCP 工具面，补齐缺口（线程明细检索、玩家诊断细项、取证分页查询、日志检索的稳定消费契约），输出审计清单逐项落实或明确驳回。**验收**：审计清单全项有稳定数据通道且契约文档化；五平台真机 e2e 消费路径 PASS | P1 | 开发中 |
-| FR-51 | 全面性能优化（feat，需 spec，不设上限）：arthas/JFR 画像驱动，覆盖启动耗时、稳态 CPU、内存占用、SQLite 写入 IO 四个维度逐项优化；热路径已清零反射后转向采集器/聚合器/存储/装配链路。**验收**：优化前后基准对比报告（每维度可测量改善或无退化证明）；微基准+实机压测复测；e2e 全场景 PASS | P1 | 开发中 |
-| FR-52 | 标签派生版本与主干滚动快照发布（feat，需 spec，依赖 ADR-0034）：构建版本不再依赖静态 `gradle.properties`；正式 `vX.Y.Z` 标签须位于合并后的 `master`，由标签或显式 `-Pversion` 派生正式版本；每次合并到 `master` 产出 `0.0.0-dev.<short_sha>` 滚动开发版本，dry-run 只校验并展示结果、不写 GitHub Release；正式发版不自动合并 PR。**验收**：同一提交的版本来源可追溯且显式参数优先；master 合并构建为 snapshot；dry-run 无 Release 写入；正式发布拒绝非 master 标签、未合并 PR 或自动合并路径 | P1 | 开发中 |
-> 状态取值：计划 / 开发中 / 已完成（待发版登记）/ 已交付@vX.Y.Z。优先级：P1(MVP) / P2 / P3。
+| FR-49 | Folia 区域数据面完善与面板导出（增强已交付 FR-12，需 spec）：每 region TPS/MSPT/实体/区块/玩家明细在 Prometheus /metrics 与 MCP 两侧完整导出，字段命名稳定文档化，供 JianManager 面板钻取消耗；region 过期语义与 FR-12 一致；Folia 最差 5%/1% 分段按 `SegmentData.count()` 归位为 p95/p99。**验收**：Folia 真机 e2e 双 region 场景下两通道逐字段可钻取；导出字段清单进 API 文档 | P1 | 已完成（待发版登记） |
+| FR-50 | 面板深钻对接数据面补齐（feat，需 spec）：按 JianManager 实例详情页钻取需求审计现有 /metrics 与 MCP 工具面，补齐缺口（线程明细检索、玩家诊断细项、取证分页查询、日志检索的稳定消费契约），输出审计清单逐项落实或明确驳回。**验收**：审计清单全项有稳定数据通道且契约文档化；五平台真机 e2e 消费路径 PASS | P1 | 已完成（待发版登记） |
+| FR-51 | 全面性能优化（feat，需 spec，不设上限）：arthas/JFR 画像驱动，覆盖启动耗时、稳态 CPU、内存占用、SQLite 写入 IO 四个维度逐项优化；热路径已清零反射后转向采集器/聚合器/存储/装配链路。**验收**：优化前后基准对比报告（每维度可测量改善或无退化证明）；微基准+实机压测复测；e2e 全场景 PASS | P1 | 已完成（待发版登记） |
+| FR-52 | 标签派生版本与主干滚动快照发布（feat，需 spec，依赖 ADR-0034）：构建版本不再依赖静态 `gradle.properties`，显式 `-Pversion` 优先于精确稳定标签。每次 `master` 推送自动构建 `0.0.0-dev.<short_sha>` 并滚动更新 `snapshot` 标签与同名预发布；手动触发仅演练，不改标签、PR 或 Release。**验收**：版本来源可追溯；正式 `vX.Y.Z` 标签仅接受已合并并通过 CI 的 `master` 提交，不自动合并 PR；正式发布须满足 §6 的完整 E2E 和同一制品校验 | P1 | 已完成（待发版登记） |
+> 状态取值：计划 / 开发中 / 已完成（待发版登记）/ 已交付@vX.Y.Z。优先级：P1(MVP) / P2 / P3。「已完成（待发版登记）」表示功能已实现，不代表专项验收或正式发布已通过；未覆盖项见 §6 与各规格。
 > FR 标了 `已交付` 实际是断的（false-done）：功能坏了要修回 done 走 `sdd-fix-bug` 把状态归真（从没真正工作过 → 回退 `开发中`）；需求本身要撤 / 推迟则走 `sdd-rollback-change`。
-> 各 FR 的详细能力与验收：FR-07 见 [method-incision](specs/method-incision.md)、FR-08/09 见 [open-api-bridge-e2e](specs/open-api-bridge-e2e.md)、FR-10 见 [ADR-0018](adr/0018-built-in-business-integration-modules.md)（已被 FR-37 取代）、FR-11 见 [network-forensics](specs/network-forensics.md)、FR-12 见 [folia-observed-regions](specs/folia-observed-regions.md)、FR-13 见 [velocity-platform](specs/velocity-platform.md)、FR-14 见 [mcp-diagnostics](specs/mcp-diagnostics.md)、FR-24 见 [mcp-runtime-toggle](specs/mcp-runtime-toggle.md)、FR-25 见 [startup-metrics](specs/startup-metrics.md)、FR-26 见 [readapi-history](specs/readapi-history.md)、FR-27 见 [grafana-pack](specs/grafana-pack.md)、FR-28 见 [proxy-log-tail](specs/proxy-log-tail.md)、FR-29 见 [alert-extended](specs/alert-extended.md)；FR-30 见 [bridge-external-api](specs/bridge-external-api.md)、FR-31 见 [bridge-line-hardening](specs/bridge-line-hardening.md)、FR-32 见 [config-reload](specs/config-reload.md)、FR-33 见 [event-topic-subscription](specs/event-topic-subscription.md)、FR-34 见 [frame-chunking](specs/frame-chunking.md)、FR-35 见 [provider-health](specs/provider-health.md)、FR-36 见 [bridge-reconnect](specs/bridge-reconnect.md)、FR-37 见 [business-self-registration](specs/business-self-registration.md)、FR-38/39 见 [business-manifest-strong-typing](specs/business-manifest-strong-typing/spec.md)、FR-40/41 见 [business-domain-status-and-seq](specs/business-domain-status-and-seq/spec.md)、FR-42~47 见 [managed-mode](specs/managed-mode.md)、FR-48 的对外动作面见 [API](API.md) §7.8（serverops 业务域，本项无独立 spec）；FR-52 见 [tag-derived-release-snapshot](specs/tag-derived-release-snapshot.md)；早期 FR-01~06 的实现与验收细节见 [CHANGELOG](../CHANGELOG.md) 对应版本段与 [ARCHITECTURE](ARCHITECTURE.md)。
+> 各 FR 的详细能力与验收：FR-07 见 [method-incision](specs/method-incision.md)、FR-08/09 见 [open-api-bridge-e2e](specs/open-api-bridge-e2e.md)、FR-10 见 [ADR-0018](adr/0018-built-in-business-integration-modules.md)（已被 FR-37 取代）、FR-11 见 [network-forensics](specs/network-forensics.md)、FR-12 见 [folia-observed-regions](specs/folia-observed-regions.md)、FR-13 见 [velocity-platform](specs/velocity-platform.md)、FR-14 见 [mcp-diagnostics](specs/mcp-diagnostics.md)、FR-24 见 [mcp-runtime-toggle](specs/mcp-runtime-toggle.md)、FR-25 见 [startup-metrics](specs/startup-metrics.md)、FR-26 见 [readapi-history](specs/readapi-history.md)、FR-27 见 [grafana-pack](specs/grafana-pack.md)、FR-28 见 [proxy-log-tail](specs/proxy-log-tail.md)、FR-29 见 [alert-extended](specs/alert-extended.md)；FR-30 见 [bridge-external-api](specs/bridge-external-api.md)、FR-31 见 [bridge-line-hardening](specs/bridge-line-hardening.md)、FR-32 见 [config-reload](specs/config-reload.md)、FR-33 见 [event-topic-subscription](specs/event-topic-subscription.md)、FR-34 见 [frame-chunking](specs/frame-chunking.md)、FR-35 见 [provider-health](specs/provider-health.md)、FR-36 见 [bridge-reconnect](specs/bridge-reconnect.md)、FR-37 见 [business-self-registration](specs/business-self-registration.md)、FR-38/39 见 [business-manifest-strong-typing](specs/business-manifest-strong-typing/spec.md)、FR-40/41 见 [business-domain-status-and-seq](specs/business-domain-status-and-seq/spec.md)、FR-42~47 见 [managed-mode](specs/managed-mode.md)、FR-48 的对外动作面见 [API](API.md) §7.8（serverops 业务域，本项无独立 spec）；FR-49 见 [folia-region-data-export](specs/folia-region-data-export.md)、FR-50 见 [deep-drilldown-data-plane](specs/deep-drilldown-data-plane.md)、FR-51 见 [perf-overhaul](specs/perf-overhaul.md)、FR-52 见 [tag-derived-release-snapshot](specs/tag-derived-release-snapshot.md)；早期 FR-01~06 的实现与验收细节见 [CHANGELOG](../CHANGELOG.md) 对应版本段与 [ARCHITECTURE](ARCHITECTURE.md)。
 
 ## 5. 非功能需求（NFR）
 
@@ -143,6 +143,7 @@
 | 全版本多平台（FR-06） | 同一 jar 在 Spigot 1.8.8 + Java 8、Paper 1.21.11 + JDK21、Folia 1.21.4、BungeeCord #2088 加载并采集对应指标 | 真机 | ✅ 已确认（v0.2.0） |
 | 方法级归因（FR-07） | 默认关闭无精确数据；开启记录真实插件耗时；模拟无效切点仍完成启动并标记未激活；受控负载 MSPT p95 劣化 ≤5% | 真机 | ✅ 已确认（v0.2.0） |
 | 开放接口（FR-08） | 第三方插件经只读 API 取到 TPS/MSPT/启动画像；经 `ServerProbeStorageApi.install` 安装 `MetricStore`，关闭注册后回退默认文件后端 | 真机 E2E | ✅ 已确认（v0.2.0） |
+| 存储 SPI 兼容性回归（FR-08） | 发行 jar 提供公开 Java 静态入口 `ServerProbeStorageApi.install(MetricStore)`；第三方 Kotlin 消费方须直接针对发行 jar 编译，在真机调用该入口、收到真实写入并关闭注册，确认恢复默认文件后端。反射调用或只检查静态签名不能替代此项 | 消费方编译 + 真机 E2E | 本地候选 4/4 通过：两类写入、关闭后第三方计数不变、默认文件新增记录与历史回读匹配；正式版待登记 |
 | 业务桥（FR-09） | fixture 完成桥握手、命令路由/回执、业务事件、失败/超时后恢复；Provider 事故域隔离 | 真机 E2E | ✅ 已确认（v0.2.0） |
 | 内置集成（FR-10） | 真实 MCE 1.2.0 / AIS 2.1.0-SNAPSHOT 注入与双缺失/单缺失场景 E2E 通过（该能力已由 FR-37 移除，历史验收记录保留） | 真机 E2E | — 能力已由 FR-37 移除（v0.8.0 起不再提供） |
 | 网络取证（FR-11） | 六平台真实协议 E2E 全 PASS（速率/包类型/白名单/脱敏/分页/清理/驱动缺失降级）；v0.8.0 起默认关闭、按需经 `/probe forensics on` 开启 | 真机 E2E | ✅ 已确认（v0.8.0） |
@@ -151,11 +152,16 @@
 | MCP 诊断（FR-14） | Java 8/21/25 × 六平台七组真机场景 PASS；默认关闭不监听；动态 attach 失败降级 | 真机 E2E + 单测 | ✅ 已确认（v0.8.0） |
 | MCP 运行期开关（FR-24） | 全程不重启：状态查询、控制台放行、端点开启后工具可用（验收时 42，当前 44）、Arthas 加载/卸载/二次加载、端口释放与重开、重复开关幂等；5 轮开关零线程泄漏；`mcp.enabled=true` 时启动期行为不变 | 真机 + 单测 | ✅ 已确认（v0.8.0） |
 | 业务桥契约与线路（FR-30~41） | `api` 契约可被第三方 `compileOnly` 依赖并对接；`core.bridge_status` / `core.business_status` 回执字段齐全；帧分片、主题订阅、重连自愈、序号续接在五平台真机 E2E 上断言通过 | 真机 E2E + 单测 | ✅ 已确认（v0.8.0） |
-| 托管模式（FR-42~47） | 五平台真机 E2E PASS：托管 hello 与能力位、配置下发热应用与回退、周期指标推送、状态上报、MCP 经桥、托管下三个监听端口不可连、401/403 不降级为文件配置；Windows 侧真机与 60 台灰度未覆盖 | 真机 E2E | ✅ 已确认（v0.8.0，留有未覆盖项） |
+| 托管模式（FR-42~47） | 五平台真机 E2E PASS：托管 hello 与能力位、配置下发热应用与回退、周期指标推送、状态上报、MCP 经桥、托管默认配置下三个监听端口不可连、401/403 不降级为文件配置；Windows 侧真机与 60 台灰度未覆盖 | 真机 E2E | ✅ 已确认（v0.8.0，留有未覆盖项） |
 | serverops 运维动作集（FR-48） | Paper 1.20.1 双 bot 端到端 21 项断言通过；写动作默认关闭、本机开关才放行；坏 YAML 拒绝落盘、回执强类型化 | 真机 E2E + 单测 | ✅ 已确认（v0.8.0） |
-| 标签派生版本与主干滚动快照（FR-52） | `-Pversion` / `vX.Y.Z` 标签可确定性派生版本；master 合并构建使用 `0.0.0-dev.<short_sha>` 开发版本；dry-run 不创建或更新 Release；正式标签只接受合并后的 master 且不自动合并 | CI + 发布演练 | ☐ 开发中 |
+| Folia 区域数据面（FR-49） | 双区逐字段核对 API、Prometheus、MCP、命令输出的实体/区块/玩家及 TPS/MSPT，验证最差分段归位、过期和新序列隔离 | 单测 + 真机 E2E | 已实现，待发版登记；三路逐字段校验、命令人工核对，命令自动断言与消失区域保留期差异待确认 |
+| 面板深钻数据面（FR-50） | 四类需求逐项落实或明确驳回；五平台验证线程、取证分页、日志检索，抽查返回字段与 [MCP 契约](MCP.md) 一致 | 单测 + 五平台 E2E | 已实现，待发版登记；历史可调用性检查不替代过滤和跨页断言 |
+| 全面性能优化（FR-51） | 启动、CPU、内存、SQLite 写入各至少 3 轮同条件趋势对比；微基准、实机梯度压测与五平台全场景回归 | 画像 + 基准 + E2E | 已实现，待发版登记；历史报告不替代本轮复测 |
+| 标签派生版本与主干滚动快照（FR-52） | 确认版本来源与显式参数优先级、每次主干推送更新同名快照、手动演练不写发布状态；正式发布仅限已合并且通过 CI 的主干标签，不自动合并。构建、验收、发布的提交 SHA、版本和 jar SHA-256 必须一致，[完整 13 项 E2E](../.github/workflows/e2e.yml) 结果须全部 `status=PASS` | CI + 发布演练 | 已实现，待发版登记；演练与正式门禁结果待确认 |
 
-> 带「真机」维度的项需由用户在真实服务端环境确认通过——测试绿不替代真的能用。v0.8.0 发版时本表已无 `◐ 验收通过，待发版登记` 项；托管模式的 Windows 真机与 60 台规模灰度两项**明确未覆盖**，已在 FR-42 / FR-44 状态列标注，留待后续版本补。
+> 至 v0.8.0 已登记 FR-01~FR-48，表中的旧版确认仅指当时的行为。Folia 全局行此前为 N/A，`FOLIA_GLOBAL_REGION` 是 PR #102 的后续变更（见 [ADR-0033](adr/0033-folia-global-region-and-mapping-agnostic-bridge.md)），不是旧版验收结论。托管的 Windows 真机、60 台灰度仍未覆盖；历史零监听结果也不证明后续显式开启回环 MCP 后可连接。
+>
+> FR-49~FR-52 已实现，专项验收见各规格。须在正式门禁通过、Release 成功后再登记交付版本。
 
 ## 7. 分期（路线）
 
@@ -167,7 +173,7 @@
 
 > **分期不会堆到上百**：期是粗粒度路线图横轴，数量很少（走到成熟通常 3~6 个），一期含很多 FR、跨很多版本。**产品成熟（1.0 后稳态迭代）就不再加"第 N 期"**，改按版本（CHANGELOG / tag）+ 功能（FR 表 / specs）组织。期数往二十、上百涨，是把"期"误当版本 / 功能单位的滥用信号。
 > 某期是否完成，看 §4 表里该期 FR 的"状态"是否都 `已交付`——进度不在本节维护。
-> 仍开放：第三期已验收待登记，具体发版日期待定。
+> 现行交付状态见 §4；待发版项的验收范围与未覆盖项见 §6。
 
 ## 8. 术语表
 

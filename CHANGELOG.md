@@ -13,22 +13,26 @@
 
 ### 新增
 
-- **标签派生版本与主干滚动快照（FR-52）**：版本从静态 `gradle.properties` 字段改为显式 `-Pversion` 或 Git `vX.Y.Z` 标签派生；无精确标签时使用 `0.0.0-dev.<short_sha>` 开发版本，避免绑定下一正式版本；无法读取 Git 提交时使用 `0.0.0-dev.local` 兜底。合并到 `master` 后生成带提交标识的滚动快照，不创建正式 Release。dry-run 只做版本、分支和标签检查与摘要预览，不写 GitHub Release、不推送或移动 tag；正式标签必须位于合并后的 `master`，发布流程不自动合并 PR。详见 [发布规格](docs/specs/tag-derived-release-snapshot.md) 与 [ADR-0034](docs/adr/0034-tag-derived-version-and-master-snapshot.md)。
-- Folia 已观测 region 明细补齐实体/区块计数（FR-49）：region 明细与世界汇总新增 `entityCount`/`chunkCount` 字段，API 快照、Prometheus（`serverprobe_folia_observed_region_entities`/`_chunks` 与世界汇总级同名指标）、Web 面板、`/probe tps` 命令与 MCP 世界明细四通道一致透出；字段口径与命名文档化进 docs/API.md。
-- Folia 全局 tick 口径统一为 `FOLIA_GLOBAL_REGION`：全局 TPS/MSPT 读取 global region 原生 `TickData`，与官方 `/tps` 全局行同源但不含各 region 的计算负载；Folia p95/p99 明确为最差 5%/1% 段均值的近似分位语义，region 明细不回填全局行。
-- Folia region 采集改为映射无关桥接：`platform-bukkit-folia` 通过 `FoliaRegionBridge` 运行时解析 Mojang/Spigot reobf 的世界句柄、regionizer 与中心区块坐标，同一份字节码不再按映射拆变体；解析失败可诊断并熔断，不静默生成空数据。
+- **Folia 区域监控**：已观测区域及世界汇总新增实体数和区块数，可通过只读 API、Prometheus、MCP、Web 面板及 `/probe tps` 查看。全局 TPS/MSPT 使用 `FOLIA_GLOBAL_REGION`，仅表示全局区域的 tick 健康度，不含各普通区域的计算负载。
+- **MCP 诊断**：`network_forensics_query` 支持按时间、频道、玩家等条件分页查询，`network_forensics_status` 返回采集状态。线程工具支持按名称和状态筛选，日志支持按级别筛选，Bukkit 系的 `player_lookup` 增加 `ping`。
+- **托管模式**：默认不开放本地监听。显式开启本机 `mcp.managed-loopback-enabled` 时，允许仅在回环地址使用 MCP；不影响指标和 Web 端口。
+
+### 变更
+
+- 优化数据包取证：Bukkit、BungeeCord、Velocity 直接读取 Netty 缓冲区，缓存反射查找结果，复用摘要和编码缓冲区。减少 Folia 世界区块数回退时的阻塞，并为超时的世界设置退避。
+- 正式版本由 `vX.Y.Z` 标签派生；主干生成 `0.0.0-dev.<short_sha>` 开发版，滚动更新 `snapshot` 标签及预发布附件，不占用正式 Latest。
+- 正式发布前使用同一候选 jar 跑完 13 项真机验收，核对提交、版本和 SHA-256。BungeeCord 验收固定为官方 b2119，下载及缓存均校验摘要。
 
 ### 修复
 
-- Folia 验证链路修复：E2E 改为断言 `FOLIA_GLOBAL_REGION` source、按世界/中心区块匹配 region，补齐 Spigot reobf 与 Mojang 映射桥接的字节码守护，并将映射解析失败从静默空数据改为可观测的一次性降级；同步校正 API、命令、Prometheus、Web 和规格验收口径。
+- 修复第三方 Kotlin 插件引用发行 jar 时将 `ServerProbeStorageApi.install(store)` 编译为实例调用的问题。保留静态方法签名及 `INSTANCE` 字段；若曾用受影响的开发版编译插件，请用新 jar 重新编译。
+- 修正部分 Folia 版本的最差 5% 与 1% 分段错位，影响全局 MSPT 及区域 TPS/MSPT 的 p95、p99。两项均为对应分段平均值，不是精确分位点。兼容 Mojang 和 Spigot 重映射的区域读取路径，解析失败时明确告警并降级。
+- 修复动态挂载诊断代理时外部插件读到另一份 API 状态的问题。
 
 ## [0.8.0] - 2026-12-09
 
 ### 新增
 
-- FR-50 深钻数据面补齐：新增 network_forensics_query/network_forensics_status 取证查询 MCP 工具与 channel 频道过滤；thread_top/thread_dump 支持线程名与状态过滤；log_tail/log_search 支持级别过滤；player_lookup 补 ping 字段；MCP 深钻契约文档化至 docs/MCP.md。
-
-- FR-51 全面性能优化（画像驱动）：代理身份解析反射查找按类缓存消除每包全方法表拷贝；十六进制编码线程缓冲复用消除每包中间数组分配；四维画像基线与对比方法论入库（e2e-bot/src/floodLoad.js 可复跑）。
 - **serverops 业务域运维动作集**：Bukkit 端经业务桥暴露服务器、玩家、世界、插件与固定清单配置文件的读写动作；写动作默认关闭，必须由实例本机 `config.yml` 显式设置 `serverops.write-enabled=true`，控制台执行还需额外设置 `serverops.command-execute-enabled=true`，两类键结构性禁止远程配置下发。配置写回保留注释、权限与备份，坏 YAML 拒绝落盘；主线程动作超时后未开始的会取消，已开始的以 `OPERATION_IN_PROGRESS` 和 `operation.status` 暴露最终状态。
 - **托管模式（外部控制面托管，需求 FR-42~FR-47）**：身份文件 `agent-identity.json` 即托管开关（原子写、截断不崩、存量 `bridge` 段自动迁移并备份）；探针配置全部键改为经配置源解析（托管缓存 > `config.yml` > 默认值），配置键按安全/危险/禁止远程三档分级；下行 `config_push` 做版本与档位校验后后台原子应用，三项自检失败自动回退上一版并回执原因；周期上行 `config_state` 区分网络不可达（`degraded`）与凭据被拒（`unauthorized`，不降级到文件配置）；指标改为经反向 WS 推送 `metric_snapshot`（另支持 `metrics_now` 按需推送）。
 - **托管模式零监听端口**：托管下 `metrics` / `web` / `mcp` 三个本地监听面按**运行模式**强制关断（不看配置值），独立模式行为与改造前一致。

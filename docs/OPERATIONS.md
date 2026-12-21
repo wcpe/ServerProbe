@@ -2,7 +2,7 @@
 
 > 部署、升级、备份恢复、回滚、排障的操作指南。运维方式变化时更新。
 >
-> 版本状态：`v0.8.0` 已正式发布；GitHub Release 附带构建 jar。Spigot 1.8.8、Paper 1.21.x、Folia 1.21.4 与 BungeeCord 的真机口径见 `README.md`。
+> 版本状态：`v0.8.0` 已正式发布；FR-49~FR-52 已完成但待 `v0.9.0` Release 登记。正式登记前不得将其写成 `已交付@v0.9.0`。GitHub Release 附带构建 jar。Spigot 1.8.8、Paper 1.21.x、Folia 1.21.4 与 BungeeCord 的真机口径见 `README.md`。
 
 ---
 
@@ -216,9 +216,13 @@ incision:
 
 版本来源遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先，其次为当前提交的正式 `vX.Y.Z` tag，再使用 `0.0.0-dev.<short_sha>` 派生滚动开发版本，不绑定下一正式版本；无法读取 Git 提交时使用 `0.0.0-dev.local` 兜底。根 `gradle.properties` 不再是可变版本真源；`v0.8.0` 及更早历史版本仍按原静态字段口径记录。
 
-**正式发布操作**：先合并 PR 到 `master`，确认 CI 通过，再在该提交上手工创建 `vX.Y.Z` tag。标签发布不自动合并 PR；非 `master` 标签不得创建正式 Release。
+**正式发布操作**：先通过 PR 合入 `master`，确认该提交的 CI 通过。手动运行 [E2E](../.github/workflows/e2e.yml)，选择 `all` 并填入拟发布版本（如 `0.9.0`），检查[完整 13 项](../e2e/README.md)均有 `status=PASS` 结果，且工作流所验提交仍为主干目标。再在该提交上创建附注标签 `vX.Y.Z`。发布流程不自动合并 PR；从标签构建一次，调用真机工作流验证该候选包，并在发布前核对提交、版本和 SHA-256。结果失败、缺失或不匹配均不发布。
 
-**dry-run 操作**：可用于预览版本解析、分支/tag 检查和 Release 摘要，但不得创建或更新 GitHub Release、推送或移动 tag、自动合并 PR，也不得修改工作树。
+注意：仅调整 CHANGELOG 或文档的合并可能不会触发 CI 和字节码工作流。此时对同一 `master` 提交手动运行 `ci.yml` 与 `bytecode-gate.yml`，连同依赖扫描确认成功。正式发布会在写入前重新核对这三项主干检查，以及远端标签解引用后的提交。
+
+**开发快照**：每次推送到 `master` 都会更新 `snapshot` 轻量标签及同名预发布。只允许当前主干提交写入；标签被其他运行改动时停止覆盖。工作流在新包上传并核对摘要后才清理旧的自动命名快照包，不移动任何正式标签。
+
+**发布演练**：手动运行 [Release](../.github/workflows/release.yml)，填 `version`（如 `0.9.0`），保持 `dry_run=true`，核对候选版本、变更说明和校验和。手动 [Snapshot](../.github/workflows/snapshot.yml) 仅演练。两者都不创建或修改 Release、标签或 PR；演练不能代替正式标签校验及完整真机验收。
 
 ## 7. 性能回归守门（FR-51）
 

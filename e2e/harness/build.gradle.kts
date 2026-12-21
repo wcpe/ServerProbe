@@ -18,6 +18,8 @@ dependencies {
     implementation(kotlin("stdlib"))
     // 夹具核心（WS 服务端 / 断言 / 结果文件）：平台无关，随 harness jar 一起打进去。
     implementation(project(":e2e:fixture-core"))
+    // 字节码回归消费者必须直接以发行 Jar 为唯一契约编译，不能退回工程源码或 API 子项目。
+    testCompileOnly(files("../../plugin/build/libs/${rootProject.name}-${rootProject.version}.jar"))
     // Folia 内部 region id 直编访问器（Java 17）：类打进同一 harness jar，
     // 调用指令只在 Folia region 任务线程执行（JVM 延迟链接保证非 Folia 不触碰）。
     implementation(project(":e2e:harness-folia"))
@@ -78,3 +80,32 @@ val verifyNoProbeApiInHarness = tasks.register("verifyNoProbeApiInHarness") {
 }
 
 tasks.named("check") { dependsOn(verifyNoProbeApiInHarness) }
+
+// 防回归：第三方 Kotlin 消费者编译发行 Jar 后，安装调用必须保持静态指令。
+val verifyStorageSpiConsumerBytecode = tasks.register("verifyStorageSpiConsumerBytecode") {
+    description = "校验第三方 Kotlin 消费者对存储门面的调用指令"
+    group = "verification"
+    dependsOn(tasks.named("compileTestKotlin"))
+    doLast {
+        val classesDirectory = tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileTestKotlin")
+            .get().destinationDirectory.get().asFile
+        val consumerClass = "top.wcpe.mc.plugin.serverprobe.e2e.StorageSpiConsumer"
+        val bytecode = providers.exec {
+            commandLine("javap", "-classpath", classesDirectory.absolutePath, "-p", "-c", consumerClass)
+        }.standardOutput.asText.get()
+        val staticCall = Regex(
+            """(?m)^\s*\d+:\s+invokestatic\s+#\d+\s+// Method top/wcpe/mc/plugin/serverprobe/ServerProbeStorageApi\.install:""",
+        )
+        val instanceCall = Regex(
+            """(?m)^\s*\d+:\s+invokevirtual\s+#\d+\s+// Method top/wcpe/mc/plugin/serverprobe/ServerProbeStorageApi\.install:""",
+        )
+        check(staticCall.containsMatchIn(bytecode)) {
+            "第三方 Kotlin 消费者未生成 ServerProbeStorageApi.install 的 invokestatic 指令：\n$bytecode"
+        }
+        check(!instanceCall.containsMatchIn(bytecode)) {
+            "第三方 Kotlin 消费者仍生成 ServerProbeStorageApi.install 的 invokevirtual 指令：\n$bytecode"
+        }
+    }
+}
+
+tasks.named("check") { dependsOn(verifyStorageSpiConsumerBytecode) }

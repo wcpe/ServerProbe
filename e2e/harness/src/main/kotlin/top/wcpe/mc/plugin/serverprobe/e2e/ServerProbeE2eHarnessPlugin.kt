@@ -23,6 +23,7 @@ import org.bukkit.event.server.ServerLoadEvent
 import org.bukkit.plugin.java.JavaPlugin
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import top.wcpe.mc.plugin.serverprobe.e2e.folia.E2eFoliaRegionIdAccess
+import top.wcpe.mc.plugin.serverprobe.e2e.folia.FoliaRegionExports
 import java.io.File
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
@@ -144,23 +145,23 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             E2eScenario.READ_API,
             E2eScenario.STORAGE_SPI,
             E2eScenario.NETWORK_FORENSICS_BUNGEE,
-            E2eScenario.FOLIA_OBSERVED_REGIONS,
             E2eScenario.MATRIX_SMOKE,
             -> writeFastCollectionConfiguration()
+            // 双区模板已包含快速采集配置，不得覆盖准备任务注入的回环端口和临时凭据。
+            E2eScenario.FOLIA_OBSERVED_REGIONS -> Unit
             // 本场景的 config.yml 由 prepareIncisionStartupConfiguration 在服启动前写入模板，
             // 这里再写就太晚了：TabooLib 在 LOAD 阶段已读完并缓存了配置。
             E2eScenario.INCISION_STARTUP -> Unit
             E2eScenario.MCP_DIAGNOSTICS_PAPER -> Unit
             // serverops 真机写动作场景的 config.yml 由 prepare 任务在服启动前写入，LOAD 阶段不能再改。
             E2eScenario.SERVEROPS_REALTIME -> Unit
-            // 代理端托管：后端不铺配置、不起夹具（夹具与断言都在代理侧，见 harness-managed-*）。
-            E2eScenario.MANAGED_CONFIG_BUNGEE,
-            E2eScenario.MANAGED_CONFIG_VELOCITY,
-            -> Unit
+            // 专属夹具自行管理配置、断言和结果文件。
+            E2eScenario.DEDICATED_HARNESS -> Unit
         }
     }
 
     override fun onEnable() {
+        if (scenario == E2eScenario.DEDICATED_HARNESS) return
         resultWriter = ScenarioResultWriter(resolveResultFile())
         registerStartupListenerIfNeeded()
         server.pluginManager.registerEvents(this, this)
@@ -211,9 +212,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             E2eScenario.NETWORK_FORENSICS_BUNGEE,
             E2eScenario.MCP_DIAGNOSTICS_PAPER,
             E2eScenario.MATRIX_SMOKE,
-            // 代理端托管：验收在代理侧完成，后端无需等启动完成再做事。
-            E2eScenario.MANAGED_CONFIG_BUNGEE,
-            E2eScenario.MANAGED_CONFIG_VELOCITY,
+            E2eScenario.DEDICATED_HARNESS,
             -> Unit
             E2eScenario.FOLIA_OBSERVED_REGIONS -> prewarmEntityTypesForFolia()
         }
@@ -587,10 +586,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         val loadRuns = foliaLoadRuns.get()
         if (evidence != null && pair != null && isolation != null && loadRuns >= MIN_FOLIA_LOAD_RUNS) {
             recordFoliaAssertions(globalTick, evidence, pair, isolation, loadRuns)
-            kickFoliaPlayers()
-            runLater(FOLIA_EXPIRE_SETTLE_TICKS) {
-                checkObservedRegionsExpired(evidence + isolation, FOLIA_EXPIRE_ATTEMPTS)
-            }
+            verifyFoliaExports(pair, evidence + isolation)
             return
         }
         if (remaining == 0) {
@@ -598,6 +594,23 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             return
         }
         runLater { checkFoliaRegionIsolation(remaining - 1) }
+    }
+
+    /** 两个玩家仍在线时异步抓取导出数据，完成后才回到全局区域踢人、验证过期。 */
+    private fun verifyFoliaExports(pair: ReadApiConsumer.FoliaRegionPair, evidence: Map<String, String>) {
+        val configFile = File(dataFolder.parentFile, "$SERVER_PROBE_PLUGIN/config.yml")
+        kotlin.concurrent.thread(isDaemon = true, name = "serverprobe-e2e-folia-exports") {
+            runCatching {
+                val timestamp = FoliaRegionExports.verify(configFile, pair, checkNotNull(resultWriter))
+                val details = evidence + ("exportsSnapshotMs" to timestamp.toString())
+                runSync {
+                    kickFoliaPlayers()
+                    runLater(FOLIA_EXPIRE_SETTLE_TICKS) {
+                        checkObservedRegionsExpired(details, FOLIA_EXPIRE_ATTEMPTS)
+                    }
+                }
+            }.onFailure { fail("Folia 双区导出验收失败：$it") }
+        }
     }
 
     /** 仅在所有实时证据最终成立时登记 Folia 场景断言，等待期间不写入失败断言。 */
@@ -615,6 +628,17 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         val aggregateSamples = evidence["samples"]?.toLongOrNull() ?: 0L
         val lateralGap = (target.msptP95 ?: 0.0) - (control.msptP95 ?: 0.0)
         val lateralGapDelta = isolation["lateralGapDelta"]?.toDoubleOrNull() ?: Double.NaN
+        val globalPercentilesOrdered = ReadApiConsumer.foliaGlobalMsptPercentilesOrdered()
+        val regionPercentilesOrdered = listOf(target, control).all { region ->
+            val p95 = region.msptP95
+            val p99 = region.msptP99
+            p95 != null && p99 != null && p95 <= p99
+        }
+        val regionTpsPercentilesOrdered = listOf(target, control).all { region ->
+            val p95 = region.tpsP95
+            val p99 = region.tpsP99
+            p95 != null && p99 != null && p95 >= p99
+        }
         val twoObservedRegions = target.worldName != control.worldName &&
             target.isObserved && control.isObserved &&
             target.playerCount > 0 && control.playerCount > 0 &&
@@ -625,6 +649,18 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             "folia.global-tick-source",
             globalTick,
             "source=FOLIA_GLOBAL_REGION",
+        )
+        resultWriter?.assertTrue(
+            "folia.mspt-percentile-order",
+            globalPercentilesOrdered == true && regionPercentilesOrdered,
+            "globalOrdered=$globalPercentilesOrdered regionOrdered=$regionPercentilesOrdered " +
+                "targetP95/P99=${target.msptP95}/${target.msptP99} controlP95/P99=${control.msptP95}/${control.msptP99}",
+        )
+        resultWriter?.assertTrue(
+            "folia.tps-percentile-order",
+            regionTpsPercentilesOrdered,
+            "regionOrdered=$regionTpsPercentilesOrdered " +
+                "targetP95/P99=${target.tpsP95}/${target.tpsP99} controlP95/P99=${control.tpsP95}/${control.tpsP99}",
         )
         resultWriter?.assertTrue(
             "folia.observed-region-pair",
@@ -772,34 +808,56 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
     /** 等待启动画像与定时指标各至少一次真实写入后卸载替换。 */
     private fun checkStorageWrites(remaining: Int) {
         val session = requireStorageSession()
-        if (ReadApiConsumer.startupWrites(session) > 0 && ReadApiConsumer.historyWrites(session) > 0) {
-            ReadApiConsumer.closeStorage(session)
-            val countAtClose = ReadApiConsumer.historyWrites(session)
-            runLater { verifyStorageRestored(countAtClose) }
+        val startupWrites = ReadApiConsumer.startupWrites(session)
+        val historyWrites = ReadApiConsumer.historyWrites(session)
+        if ((startupWrites == 0 || historyWrites == 0) && remaining > 0) {
+            runLater { checkStorageWrites(remaining - 1) }
             return
         }
-        if (remaining == 0) {
-            fail("第三方存储未收到启动画像和指标历史写入")
+        resultWriter?.assertTrue("storage.startup-written", startupWrites > 0, "startupWrites=$startupWrites")
+        resultWriter?.assertTrue("storage.history-written", historyWrites > 0, "historyWrites=$historyWrites")
+        ReadApiConsumer.closeStorage(session)
+        val closedAtMs = System.currentTimeMillis()
+        val countAtClose = ReadApiConsumer.historyWrites(session)
+        if (startupWrites == 0 || historyWrites == 0) {
+            fail("第三方存储未收到两类写入：启动画像=$startupWrites，指标历史=$historyWrites")
             return
         }
-        runLater { checkStorageWrites(remaining - 1) }
+        runLater { verifyStorageRestored(countAtClose, closedAtMs, STORAGE_ATTEMPTS) }
     }
 
-    /** 卸载后等一个采集周期，记录型存储不再接收写入即证明已回退默认实现。 */
-    private fun verifyStorageRestored(historyWritesAtClose: Int) {
+    /** 异步等到默认文件出现新快照，再核对第三方计数，避免采集停摆被误判为回退成功。 */
+    private fun verifyStorageRestored(historyWritesAtClose: Int, closedAtMs: Long, remaining: Int) {
         val session = requireStorageSession()
-        if (ReadApiConsumer.historyWrites(session) != historyWritesAtClose) {
-            fail("关闭存储注册后仍写入第三方存储")
-            return
-        }
-        pass(
-            "第三方存储已收到真实写入并在关闭注册后回退默认实现",
-            mapOf(
-                "startupWrites" to ReadApiConsumer.startupWrites(session).toString(),
-                "historyWrites" to historyWritesAtClose.toString(),
-            ),
-            requireAssertions = false,
-        )
+        Thread({
+            val restored = runCatching {
+                ReadApiConsumer.restoredStorageTimestamps(historyMetricsRoot(), closedAtMs, HISTORY_READ_LIMIT)
+            }.getOrElse {
+                fail("核对默认存储历史失败:${it.message}")
+                return@Thread
+            }
+            val historyWrites = ReadApiConsumer.historyWrites(session)
+            val unchanged = historyWrites == historyWritesAtClose
+            if (unchanged && restored.isEmpty() && remaining > 0) {
+                runLater { verifyStorageRestored(historyWritesAtClose, closedAtMs, remaining - 1) }
+                return@Thread
+            }
+            val newest = restored.maxOrNull() ?: 0L
+            resultWriter?.assertTrue("storage.third-party-stopped", unchanged, "关闭时=$historyWritesAtClose，当前=$historyWrites")
+            resultWriter?.assertTrue("storage.default-restored", newest > closedAtMs, "关闭时刻=$closedAtMs，最新落盘=$newest")
+            pass(
+                "第三方存储写入及关闭注册后默认文件恢复校验",
+                mapOf(
+                    "startupWrites" to ReadApiConsumer.startupWrites(session).toString(),
+                    "historyWrites" to historyWritesAtClose.toString(),
+                    "historyWritesAfterClose" to historyWrites.toString(),
+                    "storageClosedAtMs" to closedAtMs.toString(),
+                    "restoredHistoryMatched" to restored.size.toString(),
+                    "restoredHistoryNewestAtMs" to newest.toString(),
+                ),
+                requireAssertions = true,
+            )
+        }, HISTORY_THREAD_NAME).apply { isDaemon = true; start() }
     }
 
     /** ServerProbe 启用后才解析包含公开 API 类型的消费者类，保留 fixture 的加载先后顺序。 */
@@ -1741,7 +1799,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         }
     }
 
-    private enum class E2eScenario(val id: String) {
+    private enum class E2eScenario(vararg val ids: String) {
         READ_API("read-api"),
         INCISION_STARTUP("incision-startup"),
         STORAGE_SPI("storage-spi"),
@@ -1756,11 +1814,17 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         MANAGED_CONFIG_PAPER1211("managed-config-paper1211"),
         // 控制面拒绝凭据：握手头两次回 401/403，之后再正常升级（验证不降级 + 能恢复）。
         MANAGED_AUTH_REJECT("managed-auth-reject"),
-        // 代理端托管场景：夹具在**代理进程内**（e2e/harness-managed-*），后端只是陪跑。
-        // 显式列出而不能靠“未知即静默”：拼错场景名时仍要大声明失败（原先这两个缺条目，
-        // 后端插件加载即抛“未知 E2E 场景”，但场景仍绿，导致“夹具没加载”与“夹具跑通”无法区分）。
-        MANAGED_CONFIG_BUNGEE("managed-config-bungee"),
-        MANAGED_CONFIG_VELOCITY("managed-config-velocity"),
+        // 这些场景由专属夹具验收，通用后端桩不介入；逐一列出以免吞掉拼错的场景名。
+        DEDICATED_HARNESS(
+            "managed-config-bungee",
+            "managed-config-velocity",
+            "network-forensics-folia",
+            "mcp-diagnostics-folia",
+            "mcp-diagnostics-spigot",
+            "mcp-diagnostics-paper-java21",
+            "mcp-diagnostics-bungee",
+            "mcp-diagnostics-velocity",
+        ),
         NETWORK_FORENSICS_BUNGEE("network-forensics-bungee"),
         SERVEROPS_REALTIME("serverops-realtime"),
         FOLIA_OBSERVED_REGIONS("folia-observed-regions"),
@@ -1769,7 +1833,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         ;
 
         companion object {
-            fun from(id: String?): E2eScenario = entries.firstOrNull { it.id == id }
+            fun from(id: String?): E2eScenario = entries.firstOrNull { id != null && id in it.ids }
                 ?: entries.firstOrNull { it == MATRIX_SMOKE && id != null && id.startsWith("matrix-") }
                 ?: error("未知 E2E 场景:$id")
         }

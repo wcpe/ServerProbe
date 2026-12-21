@@ -198,6 +198,14 @@ object ReadApiConsumer {
             tick.msptAvg != null && tick.msptP95 != null && tick.msptP99 != null
     }
 
+    /** Folia global region 的 MSPT p95 不得高于 p99；null 表示快照尚未形成。 */
+    fun foliaGlobalMsptPercentilesOrdered(): Boolean? {
+        val tick = ServerProbeAPI.read().latestSnapshot()?.server?.tick ?: return null
+        val p95 = tick.msptP95 ?: return null
+        val p99 = tick.msptP99 ?: return null
+        return tick.source == TickSampleSource.FOLIA_GLOBAL_REGION && p95 <= p99
+    }
+
     /** 已观测 region 的保留窗口过期后，明细与世界汇总应同时清空。 */
     fun observedRegionsExpired(): Boolean {
         val server = ServerProbeAPI.read().latestSnapshot()?.server ?: return false
@@ -219,6 +227,18 @@ object ReadApiConsumer {
     /** 关闭第三方注册，使 ServerProbe 立即恢复默认本地存储。 */
     fun closeStorage(session: Any) {
         requireSession(session).close()
+    }
+
+    /** 异步核对恢复后的历史回读与本实例的实际文件，只认关闭注册后采集的新快照。 */
+    fun restoredStorageTimestamps(metricsRoot: java.io.File, closedAtMs: Long, limit: Int): List<Long> {
+        val api = ServerProbeAPI.read() ?: return emptyList()
+        val latest = api.latestSnapshot() ?: return emptyList()
+        if (latest.timestampMs <= closedAtMs) return emptyList()
+        val snapshots = api.historySnapshots(closedAtMs, latest.timestampMs, limit)
+        val onDisk = persistedTimestamps(metricsRoot, latest.serverId)
+        return snapshots.filter { it.serverId == latest.serverId && it.timestampMs > closedAtMs }
+            .map { it.timestampMs }
+            .filter(onDisk::contains)
     }
 
     /** 只接受本测试创建的会话，避免把无效对象误当作存储注册。 */
