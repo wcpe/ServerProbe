@@ -69,17 +69,26 @@ class FoliaRegionReaderImpl : FoliaRegionReader {
     }
 
     /** 把 TickReportData 的嵌套结构摊平为纯数值。 */
-    private fun extractReport(report: TickData.TickReportData): FoliaRegionReader.TickReport =
-        FoliaRegionReader.TickReport(
+    private fun extractReport(report: TickData.TickReportData): FoliaRegionReader.TickReport {
+        val tpsWorst = FoliaWorstSegmentAdapter.normalize(
+            report.tpsData().segment5PercentWorst(),
+            report.tpsData().segment1PercentWorst(),
+        )
+        val msptWorst = FoliaWorstSegmentAdapter.normalize(
+            report.timePerTickData().segment5PercentWorst(),
+            report.timePerTickData().segment1PercentWorst(),
+        )
+        return FoliaRegionReader.TickReport(
             collectedTicks = report.collectedTicks(),
             utilisation = report.utilisation(),
             tpsAvg = report.tpsData().segmentAll().average(),
-            tpsWorst5 = report.tpsData().segment5PercentWorst().average(),
-            tpsWorst1 = report.tpsData().segment1PercentWorst().average(),
+            tpsWorst5 = tpsWorst.worst5.average(),
+            tpsWorst1 = tpsWorst.worst1.average(),
             msptAvg = report.timePerTickData().segmentAll().average() / NANOS_PER_MILLI,
-            msptWorst5 = report.timePerTickData().segment5PercentWorst().average() / NANOS_PER_MILLI,
-            msptWorst1 = report.timePerTickData().segment1PercentWorst().average() / NANOS_PER_MILLI,
+            msptWorst5 = msptWorst.worst5.average() / NANOS_PER_MILLI,
+            msptWorst1 = msptWorst.worst1.average() / NANOS_PER_MILLI,
         )
+    }
 
     private companion object {
         /** 纳秒/毫秒换算系数。 */

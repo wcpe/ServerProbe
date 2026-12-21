@@ -70,13 +70,19 @@ class FoliaGlobalTickSampler(
         val report1m: TickData.TickReportData? = handle.getTickReport1m(nowNanos)
         val report5m: TickData.TickReportData? = handle.getTickReport5m(nowNanos)
         val report15m: TickData.TickReportData? = handle.getTickReport15m(nowNanos)
+        val worstSegments = report1m?.timePerTickData()?.let { data ->
+            FoliaWorstSegmentAdapter.normalize(
+                data.segment5PercentWorst(),
+                data.segment1PercentWorst(),
+            )
+        }
         return TickSample.builder()
             .tps1m(tpsOf(report1m))
             .tps5m(tpsOf(report5m))
             .tps15m(tpsOf(report15m))
             .msptAvg(msptOf(report1m) { it.segmentAll() })
-            .msptP95(msptOf(report1m) { it.segment5PercentWorst() })
-            .msptP99(msptOf(report1m) { it.segment1PercentWorst() })
+            .msptP95(msptOf(worstSegments?.worst5))
+            .msptP99(msptOf(worstSegments?.worst1))
             .source(source)
             .build()
     }
@@ -102,8 +108,12 @@ class FoliaGlobalTickSampler(
             report: TickData.TickReportData?,
             segment: (TickData.SegmentedAverage) -> TickData.SegmentData,
         ): Double? = report?.let {
-            FoliaGlobalTickSampleMath.msptMillisOrNull(segment(it.timePerTickData()).average())
+            msptOf(segment(it.timePerTickData()))
         }
+
+        /** MSPT（毫秒）取已归位分段的均值；分段为空或均值非有限值时返回 null。 */
+        fun msptOf(segment: TickData.SegmentData?): Double? =
+            FoliaGlobalTickSampleMath.msptMillisOrNull(segment?.average())
     }
 }
 
