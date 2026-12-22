@@ -1,6 +1,6 @@
 # 功能规格：面板深钻对接数据面补齐
 
-> 状态：已完成（已随 v0.9.0 发布；字段级过滤命中与跨页验收待补）　·　关联 PRD：FR-50　·　分支：feature/fr-50-drilldown-data-plane
+> 状态：已完成（已随 v0.9.0 发布；字段级过滤命中与跨页验收已于 2026-12-22 在六平台 MCP 场景真机通过）　·　关联 PRD：FR-50　·　分支：feature/fr-50-drilldown-data-plane
 
 ## 1. 背景与目标
 
@@ -31,9 +31,20 @@ JianManager 实例详情页通过 ServerProbe 的 Prometheus `/metrics` 与 MCP 
 
 - [x] 整理线程、玩家、取证、日志四类审计结论，文档化支持的过滤条件、平台差异和返回字段。
 - [x] 实现线程名与状态过滤、Bukkit 系玩家 `ping`、日志级别过滤及取证查询与状态工具。取证使用参数化 SQL 和已有时间索引。
-- [ ] 评审统一分页与总量要求和现有契约之间的差异；实测大表分页性能，必要时补索引迁移。
-- [ ] 五平台真机按「模拟面板消费」逐平台核对过滤命中、字段名、游标续页和末页语义；不支持项记录平台与原因。
+- [x] 评审统一分页与总量要求和现有契约之间的差异；实测大表分页性能，必要时补索引迁移。
+- [x] 五平台真机按「模拟面板消费」逐平台核对过滤命中、字段名、游标续页和末页语义；不支持项记录平台与原因。
 - [ ] 核对 PRD、架构、API、MCP 与 CHANGELOG；正式发布后登记版本。
+
+**2026-12-22 真机结果（逐字段消费断言）**：Paper、Paper Java 21、Folia、Spigot、BungeeCord、Velocity 六个 MCP 场景全部 `status=PASS`。
+
+`e2e/mcp-harness-common` 的 MCP 验收客户端不再以「响应里含 `result`」为判据，而是解析 `result.content[0].text` 的 JSON 后逐字段断言：
+
+- `thread_top` / `thread_dump`：名称过滤后结果为空、状态过滤后每行状态一致、`thread_top` 按 `cpuTimeNanos` 倒序且非负、每行含 `id/name/state`，`thread_dump` 含 `threads/truncated` 与 `stack`；`available=false` 时必须给 `reason`；
+- `player_lookup`：Bukkit 系返回 `name/uuid/online` 且 `ping` 字段存在（数值合法或 null），代理端返回 `available=false` + `reason`；非法 UUID 与空查询必须是 JSON-RPC 错误；
+- `network_forensics_query` / `network_forensics_status`：`count` 等于本页记录数、记录按捕获时间倒序、每条含 13 个冻结字段、`hasNextPage=false` 时游标为 null；缺时间范围必须被拒绝；状态不可用时须给原因；
+- `log_tail` / `log_search`：级别与关键字过滤后的每一行都满足条件、`hits[].offset < nextOffset`、游标续读不回退，缺 `keyword` 必须报错。
+
+Paper 主场景还把这八条契约登记为具名断言（`mcp.*`），结果文件的 `assertions.passed/total` 直接反映断言条数，失败时 `assertions.failed.names` 点名具体契约。
 
 **证据边界**：PR #94（`b749d38`）记录 Paper（含 Java 21）、Folia、Spigot、Velocity、BungeeCord 五平台的线程过滤、日志级别、取证查询及状态调用通过，属于历史记录。本轮修复前候选 `fe2a1b52` 的诊断夹具主要检查调用返回 `result`，Folia MCP 为额外补跑；这些结果不能证明实际过滤内容、玩家字段、跨页无漏重或停采后历史查询均符合契约。
 

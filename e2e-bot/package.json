@@ -7,7 +7,9 @@
     "node": ">=18"
   },
   "scripts": {
-    "connect-and-wait": "node src/connectAndWait.js"
+    "connect-and-wait": "node src/connectAndWait.js",
+    "perf-rerun": "node src/perfRerun.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "mineflayer": "^4.23.0"

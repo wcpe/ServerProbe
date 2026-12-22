@@ -1,6 +1,6 @@
 # 功能规格：全面性能优化
 
-> 状态：已完成（已随 v0.9.0 发布；三轮同条件性能复测待补）　·　关联 PRD：FR-51　·　分支：feature/fr-51-perf-overhaul
+> 状态：已完成（已随 v0.9.0 发布；三轮复测脚本已备，真机三轮数据待跑）　·　关联 PRD：FR-51　·　分支：feature/fr-51-perf-overhaul
 
 ## 1. 背景与目标
 
@@ -50,6 +50,15 @@ PR #95（`19a6b23`）报告了以下四维结果，**不是本轮候选制品的
 | SQLite 写入 IO | `jdk.FileWrite` 慢写事件 0 → 0 | 未观察到慢写，不代表没有写入，也不能替代写入放大测量 |
 
 更早的 `ea725ed`（PR #84）记录了小包微基准与最高 200 MB/s 的实机梯度压测；它不是 #95 或本轮候选包的复测。#95 列出的回归仅包括 Paper、Folia、Velocity 网络取证及 Paper MCP，不能证明五平台全场景通过。上述记录均不足以确认各维度已完成至少 3 轮同条件测量。
+
+### 三轮复测的可执行路径（2026-12-22 补齐脚本，真机数据待跑）
+
+`e2e-bot/src/perfRerun.js`（`npm run perf-rerun -- --dry-run`）把「同一 Paper 版本、同一 JDK、同一 bot 数/载荷/间隔、同一取证配置、同一机器」固定成参数与每轮记录的条件指纹，只让候选 jar 变化：
+
+- 每轮：换入 jar → 起服并等 `ServerProbe 已就绪` → 起 `floodLoad.js` 负载 → 预热 → `jcmd JFR.start settings=profile` 采样 → 停服，产物写 `--output`（默认 `.tmp/fr51`，不入库）。
+- 汇总 `summary.md` 逐维度列基线与候选各轮值、均值与结论；没有改善时写「无退化证明」，有回归则点名并要求重跑。
+- dry-run 只校验前置条件（运行目录、Paper jar、mineflayer、`jcmd`/`jfr`）并打印条件指纹，不起服。
+- 端口不写死：从 mc-testkit 已铺设的运行目录读 `server.properties` 与探针 `config.yml`，与本轮 E2E 拓扑同源。
 
 ## 5. 验收标准
 
