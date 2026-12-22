@@ -233,4 +233,16 @@ incision:
    - 分配：`jdk.ObjectAllocationSample` 插件归因计数；
    - IO：`jdk.FileWrite` 慢写事件数（健康基线为零）；
    - 启动：boot 期 JFR 中插件业务逻辑帧（基线为零，成本在框架装配，不可控）。
-4. 判定：同机同负载对比前后两轮，插件归因占比/分配不得显著上升；上升即退化，须画像定位后修复。
+4. 判定：同机同负载对比前后两轮，插件归因占比/分配不得显著上升；上升即退化，须画像定位后修复。同一维度至少 3 轮取趋势，单次异常值不作数。
+
+**一键跑三轮（推荐）**：`e2e-bot/src/perfRerun.js` 把上面 1–4 步串成可复跑流程，条件指纹逐轮记录，产物一律落 `.tmp/`：
+
+```bash
+# 先确认前置条件（运行目录、Paper jar、mineflayer、jcmd/jfr），不起服
+cd e2e-bot && npm run perf-rerun -- --dry-run
+# 基线与候选各三轮（jar 换成实际路径；端口默认从运行目录读取）
+npm run perf-rerun -- --baseline ../../plugin/build/libs/ServerProbe-0.8.0.jar \
+  --candidate ../../plugin/build/libs/ServerProbe-0.9.0.jar --rounds 3 --output ../../.tmp/fr51
+```
+
+每轮产物为 `<label>-r<N>.{jfr,server.log,flood.log,json}`，汇总在 `summary.md`（逐维度基线与候选各轮值、均值与结论）。有失败轮次时脚本以非零码退出并列出原因。

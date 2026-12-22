@@ -1,6 +1,8 @@
 # MCP 深钻工具契约（FR-50）
 
 > 本文档是面板类消费方（如 JianManager）钻取数据的**稳定契约**。文档化后的字段名与语义冻结，变更须走新 ADR。未列出的其余工具（arthas 系列、工件传输等）以 `tools/list` 返回的 `outputFields` 自描述为准；arthas 透传型输出不冻结格式。
+>
+> 验收方式：本文列出的字段与语义由 `e2e/mcp-harness-common` 的消费契约断言逐条核对（解析 `result.content[0].text` 后断言，而不是只检查响应含 `result`），在 Paper、Paper Java 21、Folia、Spigot、BungeeCord、Velocity 六平台真机运行。
 
 ## 钻取需求审计结论（四类场景逐项）
 

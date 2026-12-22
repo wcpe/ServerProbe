@@ -178,11 +178,10 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             runLater { awaitFoliaPlayers(FOLIA_PLAYER_ATTEMPTS) }
         }
         if (scenario == E2eScenario.MCP_DIAGNOSTICS_PAPER) {
-            // 本场景的证据表只有任务 id 之类的观测值，逐项判定全在 verifyMcp 的 check() 里
-            // （任一不满足即抛异常走 fail），不登记逐条断言——与 read-api / storage-spi /
-            // incision / folia 同款，故要求零断言守卫放行。漏传会让「零断言即 FAIL」把它判红。
+            // 判定全在 verifyMcp 的契约断言里：通过与否由 ScenarioResultWriter 汇总，失败会点名具体断言，
+            // 不再用"零断言守卫放行"掩盖"断言到底跑了没有"。
             Thread({ runCatching { verifyMcp() }
-                .onSuccess { pass("MCP Paper 端到端验收通过", it, requireAssertions = false) }
+                .onSuccess { pass("MCP Paper 端到端验收通过", it) }
                 .onFailure { fail("MCP 验收失败:${it.message}") } }, "serverprobe-e2e-mcp").apply {
                 isDaemon = true
                 start()
@@ -902,20 +901,36 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         // 把 fat jar 泄漏进 system classpath 时，外置插件按委派链解析到 api 系统副本（静态状态从未安装），
         // 此处恒 false——该断言是 api 类加载器污染的回归守卫，覆盖全部 mcp 场景（含 premain 与动态两条挂载路径）。
         check(ServerProbeAPI.awaitAvailable(FACADE_AWAIT_MS)) { "对外门面对外置插件不可用（疑似 agent 挂载污染 system classpath）" }
-        check(call("server_status").contains("result")) { "server_status 未返回结果" }
-        check(call("thread_top").contains("result")) { "thread_top 未返回结果" }
-        check(call("server_command", "{\"command\":\"say mcp-e2e\"}").contains("success")) { "server_command 未返回" }
+        // 每条契约都登记为具名断言：区分"工具可调用"与"返回内容正确"，
+        // 失败时结果文件的 assertions.failed.names 直接点名破的是哪一条。
+        fun assertContract(name: String, condition: Boolean, detail: () -> String = { "" }) {
+            val registered = resultWriter?.assertTrue("mcp.$name", condition, if (condition) "" else detail()) ?: condition
+            if (!registered) error("MCP 契约 $name 未成立：${detail()}")
+        }
+        assertContract("server-status-result", call("server_status").contains("\"result\"")) { call("server_status") }
+        assertContract("thread-top-result", call("thread_top").contains("\"result\"")) { call("thread_top") }
+        assertContract("server-command-success", call("server_command", "{\"command\":\"say mcp-e2e\"}").contains("success")) {
+            call("server_command", "{\"command\":\"say mcp-e2e\"}")
+        }
         // FR-50 深钻消费路径：线程检索过滤、日志级别过滤、取证分页与状态
-        check(call("thread_top", "{\"nameContains\":\"nonexistent-thread-xyz\"}").contains("result")) { "thread_top 过滤调用未返回结果" }
-        check(call("log_tail", "{\"lines\":5,\"level\":\"INFO\"}").contains("result")) { "log_tail 级别过滤调用未返回结果" }
-        check(call("network_forensics_query", "{\"sinceMs\":0,\"untilMs\":9999999999999,\"limit\":5}").contains("result")) { "network_forensics_query 未返回结果" }
-        check(call("network_forensics_status", "{}").contains("result")) { "network_forensics_status 未返回结果" }
+        assertContract("thread-top-filter", call("thread_top", "{\"nameContains\":\"nonexistent-thread-xyz\"}").contains("\"result\"")) {
+            call("thread_top", "{\"nameContains\":\"nonexistent-thread-xyz\"}")
+        }
+        assertContract("log-tail-level", call("log_tail", "{\"lines\":5,\"level\":\"INFO\"}").contains("\"result\"")) {
+            call("log_tail", "{\"lines\":5,\"level\":\"INFO\"}")
+        }
+        assertContract("forensics-query", call("network_forensics_query", "{\"sinceMs\":0,\"untilMs\":9999999999999,\"limit\":5}").contains("\"result\"")) {
+            call("network_forensics_query", "{\"sinceMs\":0,\"untilMs\":9999999999999,\"limit\":5}")
+        }
+        assertContract("forensics-status", call("network_forensics_status", "{}").contains("\"result\"")) {
+            call("network_forensics_status", "{}")
+        }
         val scTaskId = submitArthasTask(::call, "sc top.wcpe.mc.plugin.serverprobe.e2e.*")
         awaitArthasSuccess(::call, scTaskId, "sc")
         val watchTaskId = submitArthasTask(::call, "watch top.wcpe.mc.plugin.serverprobe.e2e.ServerProbeE2eHarnessPlugin arthasWatchTarget '{params,returnObj}' -n 1")
         triggerWatchTarget(::call, watchTaskId)
         val watchOutput = awaitArthasSuccess(::call, watchTaskId, "watch")
-        check(watchOutput.contains(WATCH_TARGET_VALUE)) {
+        assertContract("arthas-watch-recorded", watchOutput.contains(WATCH_TARGET_VALUE)) {
             "Arthas watch 未记录测试调用:${watchOutput.take(MAX_MCP_ERROR_RESPONSE_CHARS)}"
         }
         return mapOf("scTaskId" to scTaskId, "watchTaskId" to watchTaskId, "arthas" to "sc,watch")
