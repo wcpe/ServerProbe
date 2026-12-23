@@ -91,6 +91,35 @@ class PluginClassLoaderRegistryTest {
         assertNull(registry.ownerOf("java.lang.String"), "JDK 类不应归属任何插件(父委派≠插件自有类)")
     }
 
+    /**
+     * 回归防线：类归属不得再用 `loadClass` 探测未命中的类。
+     *
+     * 旧实现对每个未命中的类名遍历全部插件 ClassLoader 调 `loadClass`——失败要构造
+     * ClassNotFoundException(填栈 trace)并扫 jar；采样 1 秒一轮 × 260 线程 × 40 帧，不断冒出的
+     * 新类名会把异步采样线程烧到 ~100% CPU。现由 classpath 静态索引判定：查不到即无归属，
+     * 一次 `loadClass` 都不该发生。
+     */
+    @Test
+    fun `未命中的类不触发 loadClass 探测`() {
+        val registry = PluginClassLoaderRegistry()
+        val loader = CountingClassLoader(arrayOf<URL>(), javaClass.classLoader)
+        registry.register("TestPlugin", loader)
+
+        assertNull(registry.ownerOf("com.nonexistent.UnknownClass"))
+        assertEquals(0, loader.loadCalls, "未命中类不应触发 loadClass(异常探测)")
+    }
+
+    /** 记录 `loadClass` 调用次数的 URLClassLoader 替身。 */
+    private class CountingClassLoader(urls: Array<URL>, parent: ClassLoader) : URLClassLoader(urls, parent) {
+        var loadCalls = 0
+            private set
+
+        public override fun loadClass(name: String, resolve: Boolean): Class<*> {
+            loadCalls++
+            return super.loadClass(name, resolve)
+        }
+    }
+
     @Test
     fun `插件名集合正确`() {
         val registry = PluginClassLoaderRegistry()

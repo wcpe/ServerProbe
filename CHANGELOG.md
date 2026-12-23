@@ -11,6 +11,10 @@
 
 ## [未发布]
 
+### 修复
+
+- **CPU 归因采样把采样线程烧到满载**：`PluginClassLoaderRegistry.ownerOf` 对每个未命中的类名遍历全部插件 ClassLoader 调 `loadClass` 探测，失败要构造 `ClassNotFoundException`（填栈 trace）并逐个扫描 jar；按 1 秒 × 260 线程 × 40 帧采样，不断冒出的新类名会让异步采样线程长期高位（真机火焰图大半是 `ZipFile.getEntry` 与 `fill_in_stackTrace`）。改为注册时一次性枚举各插件 ClassLoader 的 classpath（jar/目录）建「类名 → 插件」静态索引，`ownerOf` 退化为纯查表、不触发类加载；无法枚举 classpath 的非 `URLClassLoader` 才回退旧探测路径。
+
 ### 测试与文档
 
 - **MCP 消费契约逐字段验收**：MCP E2E 客户端改为解析响应并逐字段断言（线程过滤与排序、玩家 ping/代理端驳回、取证分页字段与游标、日志级别/关键字过滤与字节游标续读、非法参数被拒），Paper 主场景以具名断言登记，失败时点名具体契约。Paper、Paper Java 21、Folia、Spigot、BungeeCord、Velocity 六个场景真机通过。
