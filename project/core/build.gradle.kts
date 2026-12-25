@@ -28,7 +28,7 @@ dependencies {
     testImplementation("io.netty:netty-transport:4.2.19.Final")
     testImplementation("org.xerial:sqlite-jdbc:${property("sqlite.jdbc.version")}")
     testImplementation("com.google.code.gson:gson:2.10.1")
-    testImplementation("org.junit.jupiter:junit-jupiter:5.14.4")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     // JUnit 5.12+ 要求测试运行期显式具备 Platform launcher，否则 Gradle 报
     // "Could not start Gradle Test Executor / Failed to load JUnit Platform"。
     // 版本由 junit-jupiter 传递的 junit-bom 管理，无需在此写死。
