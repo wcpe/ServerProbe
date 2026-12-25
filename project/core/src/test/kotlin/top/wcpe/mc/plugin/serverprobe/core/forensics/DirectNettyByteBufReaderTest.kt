@@ -5,6 +5,7 @@ import io.netty.buffer.Unpooled
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
@@ -123,5 +124,87 @@ class DirectNettyByteBufReaderTest {
         val capture = reader.read(Unpooled.wrappedBuffer(payload), "bungee", PacketDirection.INGRESS, 4)
 
         assertEquals(sha256Hex(payload), capture?.sha256)
+    }
+
+    /** 轻量读取只取长度与 VarInt 头部：不计算摘要也不复制候选载荷，回退类型与完整读取一致。 */
+    @Test
+    fun `轻量读取跳过摘要且回退类型与完整读取一致`() {
+        val payload = byteArrayOf(0x05, 1, 2, 3)
+
+        val full = TestReader.read(Unpooled.wrappedBuffer(payload), "bungee", PacketDirection.INGRESS, 64)
+        val light = TestReader.readLightweight(Unpooled.wrappedBuffer(payload), "bungee", PacketDirection.INGRESS)
+
+        assertEquals(4, light?.originalLength)
+        assertEquals("", light?.sha256)
+        assertEquals(0, light?.candidatePayload?.size)
+        assertEquals(full?.fallbackPacketType, light?.fallbackPacketType)
+        assertEquals("bungee.raw.ingress.5", light?.fallbackPacketType)
+    }
+
+    /** 超过 VarInt 前缀的长包：轻量读取只取前 5 字节，长度仍按完整可读字节统计。 */
+    @Test
+    fun `轻量读取长包只读取前缀五个字节`() {
+        val payload = ByteArray(20_000) { (it * 31 % 256).toByte() }
+        payload[0] = 0x05
+
+        val capture = TestReader.readLightweight(Unpooled.wrappedBuffer(payload), "velocity", PacketDirection.EGRESS)
+
+        assertEquals(20_000, capture?.originalLength)
+        assertEquals("velocity.raw.egress.5", capture?.fallbackPacketType)
+        assertEquals(0, capture?.candidatePayload?.size)
+    }
+
+    /** 读取起点尊重 readerIndex：偏移之前的字节不参与长度与 VarInt 判别。 */
+    @Test
+    fun `轻量读取从 readerIndex 当前位置起读`() {
+        val buffer = Unpooled.wrappedBuffer(byteArrayOf(9, 9, 0x05, 1, 2, 3))
+        buffer.readerIndex(2)
+
+        val capture = TestReader.readLightweight(buffer, "bungee", PacketDirection.INGRESS)
+
+        assertEquals(4, capture?.originalLength)
+        assertEquals("bungee.raw.ingress.5", capture?.fallbackPacketType)
+    }
+
+    /** 空包与无法解析的 VarInt 都回退 unknown；非 ByteBuf 消息返回 null。 */
+    @Test
+    fun `轻量读取空包与不完整 VarInt 回退 unknown`() {
+        assertEquals(
+            "bungee.raw.ingress.unknown",
+            TestReader.readLightweight(Unpooled.buffer(0), "bungee", PacketDirection.INGRESS)?.fallbackPacketType,
+        )
+        assertEquals(
+            "bungee.raw.egress.unknown",
+            TestReader.readLightweight(
+                Unpooled.wrappedBuffer(byteArrayOf(0x80.toByte())),
+                "bungee",
+                PacketDirection.EGRESS,
+            )?.fallbackPacketType,
+        )
+        assertNull(TestReader.readLightweight("not-a-buf", "bungee", PacketDirection.INGRESS))
+    }
+
+    /** 回退类型字符串按（平台, 方向, 包 ID）复用：小 ID 数组槽、大 ID 与未知走溢出缓存，不同平台不串。 */
+    @Test
+    fun `回退包类型在相同平台方向与包 ID 下复用缓存`() {
+        val small = Unpooled.wrappedBuffer(byteArrayOf(0x05, 1))
+        val large = Unpooled.wrappedBuffer(byteArrayOf(0x88.toByte(), 0x27))
+        val unknown = Unpooled.wrappedBuffer(byteArrayOf(0x80.toByte()))
+
+        val firstSmall = TestReader.readLightweight(small, "bungee", PacketDirection.INGRESS)?.fallbackPacketType
+        val secondSmall = TestReader.readLightweight(small, "bungee", PacketDirection.INGRESS)?.fallbackPacketType
+        val firstLarge = TestReader.readLightweight(large, "bungee", PacketDirection.INGRESS)?.fallbackPacketType
+        val secondLarge = TestReader.readLightweight(large, "bungee", PacketDirection.INGRESS)?.fallbackPacketType
+        val firstUnknown = TestReader.readLightweight(unknown, "bungee", PacketDirection.INGRESS)?.fallbackPacketType
+        val secondUnknown = TestReader.readLightweight(unknown, "bungee", PacketDirection.INGRESS)?.fallbackPacketType
+        val otherPlatform = TestReader.readLightweight(small, "velocity", PacketDirection.INGRESS)?.fallbackPacketType
+
+        assertEquals("bungee.raw.ingress.5", firstSmall)
+        assertEquals("bungee.raw.ingress.5000", firstLarge)
+        assertEquals("bungee.raw.ingress.unknown", firstUnknown)
+        assertSame(firstSmall, secondSmall)
+        assertSame(firstLarge, secondLarge)
+        assertSame(firstUnknown, secondUnknown)
+        assertEquals("velocity.raw.ingress.5", otherPlatform)
     }
 }

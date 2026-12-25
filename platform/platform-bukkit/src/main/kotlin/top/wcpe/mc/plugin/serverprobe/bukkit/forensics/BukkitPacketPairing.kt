@@ -80,10 +80,19 @@ private data class PacketMetadata(val packetType: String, val channel: String?) 
             SIMPLE_NAME_CACHE.getOrPut(type) { type.simpleName.ifEmpty { type.name.substringAfterLast('.') } }
 
         fun from(packet: Any): PacketMetadata {
-            val simpleName = simpleNameOf(packet.javaClass)
+            val type = packet.javaClass
+            val simpleName = simpleNameOf(type)
+            // 非插件消息包的元数据完全由类决定（频道恒 null），逐包拼字符串/构造对象
+            // 在包洪流下是实测热点（JFR 采样 75s 窗口 ~10GB）；类在进程内不可变，可安全缓存。
+            if (!isPluginMessageName(simpleName)) {
+                return PLAIN_METADATA_CACHE.getOrPut(type) { PacketMetadata("bukkit.$simpleName", null) }
+            }
             val channel = PluginMessageChannel.resolve(packet)
             return PacketMetadata("bukkit.$simpleName", channel)
         }
+
+        /** 非插件消息包的元数据按类缓存：包类型字符串与空频道完全由类决定。 */
+        private val PLAIN_METADATA_CACHE = java.util.concurrent.ConcurrentHashMap<Class<*>, PacketMetadata>()
     }
 }
 
@@ -92,6 +101,10 @@ private val SIMPLE_NAME_CACHE_SHARED = java.util.concurrent.ConcurrentHashMap<Cl
 
 private fun simpleNameOfType(type: Class<*>): String =
     SIMPLE_NAME_CACHE_SHARED.getOrPut(type) { type.simpleName.ifEmpty { type.name.substringAfterLast('.') } }
+
+/** 类名是否疑似插件消息包；只依赖类名，可安全用于按类缓存分流。 */
+private fun isPluginMessageName(simpleName: String): Boolean =
+    simpleName.contains("CustomPayload", ignoreCase = true) || simpleName.contains("PluginMessage", ignoreCase = true)
 
 internal object PluginMessageChannel {
 
@@ -171,8 +184,7 @@ internal object PluginMessageChannel {
     private val objectFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val stringFieldCache = ConcurrentHashMap<Class<*>, Optional<Field>>()
 
-    private fun isPluginMessage(simpleName: String): Boolean =
-        simpleName.contains("CustomPayload", ignoreCase = true) || simpleName.contains("PluginMessage", ignoreCase = true)
+    private fun isPluginMessage(simpleName: String): Boolean = isPluginMessageName(simpleName)
 
     private const val UNRESOLVED_CHANNEL = "<未解析插件频道>"
     private val CHANNEL_IDENTIFIER = Regex("[a-z0-9_.-]+:[a-z0-9_./-]+")

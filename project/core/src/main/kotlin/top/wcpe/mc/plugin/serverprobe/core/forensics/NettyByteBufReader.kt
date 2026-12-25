@@ -21,7 +21,7 @@ import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
  * [ReflectiveNettyForensicsRegistry] 会退回 `ReflectiveNettyByteBufReader`——即优化后的
  * 反射路径。两条路径产出的 [NettyRawPacketCapture] 语义完全一致。
  */
-fun interface NettyByteBufReader {
+interface NettyByteBufReader {
 
     /**
      * 读取一个数据包的原始字节并生成摘要。
@@ -37,5 +37,18 @@ fun interface NettyByteBufReader {
         platformId: String,
         direction: PacketDirection,
         maxPayloadBytes: Int,
+    ): NettyRawPacketCapture?
+
+    /**
+     * 取证存储关闭期间的轻量读取：只取长度与回退类型判别所需的 VarInt 头部字节。
+     *
+     * 此时逐包明细不会入队（enqueue 恒 false），摘要与候选载荷纯属被丢弃的计算。
+     * 返回值中 `sha256` 为空字符串、`candidatePayload` 为空数组；长度与
+     * `fallbackPacketType` 必须与 [read] 完全一致。流量聚合与包类型配对语义不受影响。
+     */
+    fun readLightweight(
+        message: Any,
+        platformId: String,
+        direction: PacketDirection,
     ): NettyRawPacketCapture?
 }
