@@ -5,24 +5,33 @@
 本文件格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/),
 版本号遵循 [语义化版本(SemVer)](https://semver.org/lang/zh-CN/)。
 
-> 最新版本 **0.9.0(2026-12-21)** 已正式发布；推送版本标签后由 GitHub Actions 构建并附加发行 jar。
+> 最新版本 **0.9.1(2026-12-25)** 已正式发布；推送版本标签后由 GitHub Actions 构建并附加发行 jar。
 
 ---
 
 ## [未发布]
 
+## [0.9.1] - 2026-12-25
+
 ### 性能
 
-- 取证关闭期间数据包捕获降级为轻量读取：存储未激活时逐包明细本就不会入队，但捕获侧仍逐包执行 SHA-256 全量摘要、hex 编码、候选载荷数组拷贝、包元数据字符串拼接与观测对象构造，产物被直接丢弃。现按取证活跃状态逐包动态分流，Bukkit（Paper/Spigot/Folia）、BungeeCord 与 Velocity 关闭时只读取长度与回退类型判别所需的 VarInt 头部字节，回退类型与普通包元数据按类/键缓存并门控观测构造；/probe forensics on 后自动恢复完整捕获语义，流量聚合与配对行为不变。
+- 取证关闭期间数据包捕获降级为轻量读取：存储未激活时跳过 SHA-256、hex、候选载荷复制、包元数据字符串拼接与观测对象构造；Bukkit、BungeeCord 与 Velocity 仅读取长度和 VarInt 头部，回退类型与普通包元数据按键/类缓存，开启取证后恢复完整语义。
 
 ### 修复
 
-- **CPU 归因采样把采样线程烧到满载**：`PluginClassLoaderRegistry.ownerOf` 对每个未命中的类名遍历全部插件 ClassLoader 调 `loadClass` 探测，失败要构造 `ClassNotFoundException`（填栈 trace）并逐个扫描 jar；按 1 秒 × 260 线程 × 40 帧采样，不断冒出的新类名会让异步采样线程长期高位（真机火焰图大半是 `ZipFile.getEntry` 与 `fill_in_stackTrace`）。改为注册时一次性枚举各插件 ClassLoader 的 classpath（jar/目录）建「类名 → 插件」静态索引，`ownerOf` 退化为纯查表、不触发类加载；无法枚举 classpath 的非 `URLClassLoader` 才回退旧探测路径。
+- CPU 归因采样改为 classpath 静态索引，避免采样线程逐类 `loadClass` 探测和重复扫描插件 jar。
+
+### 变更
+
+- GitHub Actions 的 JDK 下载源从 Eclipse Temurin 切换为 Azul Zulu，保留 Java 8、17、21 构建矩阵，避免单一 JDK 下载服务故障阻断 CI。
+
+### 依赖
+
+- 升级 Guava 至 33.8.0-jre、SnakeYAML 至 2.7、JUnit Jupiter 至 5.14.5。
 
 ### 测试与文档
 
-- **MCP 消费契约逐字段验收**：MCP E2E 客户端改为解析响应并逐字段断言（线程过滤与排序、玩家 ping/代理端驳回、取证分页字段与游标、日志级别/关键字过滤与字节游标续读、非法参数被拒），Paper 主场景以具名断言登记，失败时点名具体契约。Paper、Paper Java 21、Folia、Spigot、BungeeCord、Velocity 六个场景真机通过。
-- **FR-51 三轮复测脚本**：新增 `e2e-bot/src/perfRerun.js`（`npm run perf-rerun`），固定同机同负载条件并逐轮记录条件指纹，采集 JFR 并生成可审计汇总；支持 `--dry-run` 只校验前置条件。
+- MCP E2E 客户端改为逐字段消费契约断言，并新增固定条件的 FR-51 三轮性能复测脚本。
 
 ## [0.9.0] - 2026-12-21
 
