@@ -30,7 +30,7 @@ dependencies {
     compileOnly("ink.ptms.core:v12004:12004:mapped")
     compileOnly("ink.ptms.core:v12004:12004:universal")
     // SnakeYAML：serverops 配置编辑的标准 YAML 库；运行期由服务端自带提供，编译期显式可见。
-    compileOnly("org.yaml:snakeyaml:2.2")
+    compileOnly("org.yaml:snakeyaml:2.7")
     // Netty：取证 handler 直接继承 ChannelDuplexHandler，避免逐包反射转发。
     // 仅编译期可见，运行期由服务端自带（Paper 1.20.1 为 4.1.82）。
     // 选 4.1.82 是因为 ChannelDuplexHandler / ChannelHandlerContext / ByteBuf 的
@@ -50,7 +50,7 @@ dependencies {
     // compileOnly 不进测试运行期，因此测试侧显式补齐。
     testImplementation("com.google.guava:guava:33.4.0-jre")
     // 服务端运行期自带 SnakeYAML；单测 JVM 需要显式补齐才能用 Bukkit 同族解析器校验候选 YAML。
-    testImplementation("org.yaml:snakeyaml:2.2")
+    testImplementation("org.yaml:snakeyaml:2.7")
     // serverops JSON 写出依赖 core 的 Gson 路径，测试运行期同样需要。
     testImplementation("com.google.code.gson:gson:2.10.1")
     // Folia region 与 Incision 单测直接使用 core 的纯逻辑辅助类。
