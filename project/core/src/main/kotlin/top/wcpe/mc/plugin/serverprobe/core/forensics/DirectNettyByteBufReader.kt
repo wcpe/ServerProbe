@@ -2,6 +2,7 @@ package top.wcpe.mc.plugin.serverprobe.core.forensics
 
 import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 直连 Netty `ByteBuf` 的读取器模板：摘要、分块、VarInt 包 ID 与十六进制转换等公共逻辑在此共享。
@@ -32,12 +33,40 @@ abstract class DirectNettyByteBufReader : NettyByteBufReader {
         } else {
             copyChunked(buffer, readerIndex, length, candidate, digest)
         }
-        val packetId = readVarInt(candidate) ?: UNKNOWN_PACKET_ID
+        val packetId = readVarInt(candidate, candidate.size)
         return NettyRawPacketCapture(
             length,
             hex(digest.digest()),
             candidate,
-            "$platformId.raw.${direction.name.lowercase()}.$packetId",
+            NettyFallbackPacketTypes.of(platformId, direction, packetId),
+        )
+    }
+
+    /**
+     * 取证存储关闭期间的轻量读取：只取长度与 VarInt 头部判别的数个前缀字节。
+     *
+     * 关闭时逐包明细不会入队，摘要 / hex / 候选载荷数组纯属被丢弃的计算。前缀字节不出
+     * 本函数作用域，线程缓冲复用消除逐包 5 字节数组分配；长度与回退类型与 [read] 一致。
+     */
+    final override fun readLightweight(
+        message: Any,
+        platformId: String,
+        direction: PacketDirection,
+    ): NettyRawPacketCapture? {
+        val buffer = byteBufOf(message) ?: return null
+        val length = readableBytesOf(buffer).coerceAtLeast(0)
+        val prefix = varIntScratch()
+        val prefixLen = length.coerceAtMost(MAX_VAR_INT_BYTES)
+        if (prefixLen > 0) getBytesOf(buffer, readerIndexOf(buffer), prefix, 0, prefixLen)
+        return NettyRawPacketCapture(
+            originalLength = length,
+            sha256 = "",
+            candidatePayload = EMPTY_PAYLOAD,
+            fallbackPacketType = NettyFallbackPacketTypes.of(
+                platformId,
+                direction,
+                readVarInt(prefix, prefixLen),
+            ),
         )
     }
 
@@ -84,10 +113,13 @@ abstract class DirectNettyByteBufReader : NettyByteBufReader {
     private fun reusableChunk(): ByteArray =
         chunkHolder.get() ?: ByteArray(CHUNK_BYTES).also(chunkHolder::set)
 
+    private fun varIntScratch(): ByteArray =
+        varIntHolder.get() ?: ByteArray(MAX_VAR_INT_BYTES).also(varIntHolder::set)
+
     /** 手写循环而非 `bytes.take(...).forEachIndexed`：后者每包分配一个装箱的 `List<Byte>`，与热路径零分配相悖。 */
-    private fun readVarInt(bytes: ByteArray): Int? {
+    private fun readVarInt(bytes: ByteArray, length: Int): Int? {
         var result = 0
-        val limit = bytes.size.coerceAtMost(MAX_VAR_INT_BYTES)
+        val limit = length.coerceAtMost(MAX_VAR_INT_BYTES)
         for (index in 0 until limit) {
             val byte = bytes[index].toInt()
             result = result or ((byte and VALUE_MASK) shl (BITS_PER_BYTE * index))
@@ -113,6 +145,7 @@ abstract class DirectNettyByteBufReader : NettyByteBufReader {
     private val digestHolder = ThreadLocal<MessageDigest?>()
     private val chunkHolder = ThreadLocal<ByteArray?>()
     private val hexHolder = ThreadLocal<CharArray?>()
+    private val varIntHolder = ThreadLocal<ByteArray?>()
     private val hexDigits = "0123456789abcdef".toCharArray()
 
     private companion object {
@@ -122,7 +155,49 @@ abstract class DirectNettyByteBufReader : NettyByteBufReader {
         private const val BITS_PER_BYTE = 7
         private const val VALUE_MASK = 0x7F
         private const val CONTINUATION_MASK = 0x80
-        private const val UNKNOWN_PACKET_ID = "unknown"
         private const val SHA256_HEX_CHARS = 64
+        private val EMPTY_PAYLOAD = ByteArray(0)
+    }
+}
+
+/**
+ * 代理端原始包回退类型缓存：回退类型字符串只由（平台, 方向, 包 ID）决定。
+ *
+ * 逐包拼接字符串是包洪流下的实测分配热点；按平台分表，小包 ID 走定长数组槽
+ * 避免装箱与哈希，未知/大 ID 走 CHM。缓存值不可变且回退值幂等，
+ * 多 EventLoop 并发写入最坏重复构建一次，不影响正确性。
+ */
+internal object NettyFallbackPacketTypes {
+
+    private const val SMALL_ID_SLOTS = 4096
+    private const val UNKNOWN_PACKET_ID = "unknown"
+    private val TABLES = ConcurrentHashMap<String, PlatformTable>()
+
+    fun of(platformId: String, direction: PacketDirection, packetId: Int?): String =
+        TABLES.getOrPut(platformId) { PlatformTable(platformId) }.resolve(direction, packetId)
+
+    private class PlatformTable(private val platformId: String) {
+
+        private val directionCount = PacketDirection.values().size
+        private val directionNames = Array(directionCount) { PacketDirection.values()[it].name.lowercase() }
+        private val slots = Array(directionCount) { arrayOfNulls<String>(SMALL_ID_SLOTS) }
+        private val unknown = arrayOfNulls<String>(directionCount)
+        private val overflow = ConcurrentHashMap<Long, String>()
+
+        fun resolve(direction: PacketDirection, packetId: Int?): String {
+            if (packetId == null) {
+                val index = direction.ordinal
+                return unknown[index] ?: build(direction, null).also { unknown[index] = it }
+            }
+            if (packetId in 0 until SMALL_ID_SLOTS) {
+                val row = slots[direction.ordinal]
+                return row[packetId] ?: build(direction, packetId).also { row[packetId] = it }
+            }
+            val key = (direction.ordinal.toLong() shl 32) or (packetId.toLong() and 0xFFFFFFFFL)
+            return overflow.getOrPut(key) { build(direction, packetId) }
+        }
+
+        private fun build(direction: PacketDirection, packetId: Int?): String =
+            "$platformId.raw.${directionNames[direction.ordinal]}.${packetId ?: UNKNOWN_PACKET_ID}"
     }
 }

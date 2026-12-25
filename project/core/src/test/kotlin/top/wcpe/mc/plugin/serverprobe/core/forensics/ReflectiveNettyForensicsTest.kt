@@ -2,9 +2,11 @@ package top.wcpe.mc.plugin.serverprobe.core.forensics
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.ChannelDuplexHandler
 import io.netty.channel.ChannelHandlerContext
@@ -69,6 +71,165 @@ class ReflectiveNettyForensicsTest {
         assertEquals("bungee.PluginMessage", observations.single().packetType)
         assertEquals("serverprobe:test", observations.single().channel)
         assertNotNull(observations.single().payload.payloadBase64)
+    }
+
+    /** 普通解码包按类生成稳定类型名，且频道为空。 */
+    @Test
+    fun `普通解码包生成稳定类型名且无频道`() {
+        val observations = ArrayList<PacketForensicsObservation>()
+        val recorder = NettyPacketForensicsRecorder(
+            enqueue = { observations += it; true },
+            aggregator = PacketTrafficAggregator(),
+            capturePolicy = PacketCapturePolicy(emptySet(), emptySet(), 64),
+            nowMs = { 123L },
+        )
+        val pairing = NettyPacketPairing(
+            identity = NettyPacketIdentity("uuid", "玩家", "203.0.113.77"),
+            platformId = "velocity",
+            recorder = recorder,
+        )
+        pairing.decodedHandlerAvailable = true
+
+        pairing.onInboundRaw(NettyRawPacketCapture(2, "hash", byteArrayOf(1, 2), "velocity.raw.ingress.1"))
+        pairing.onInboundPacket(PlainPacket())
+        pairing.onInboundRaw(NettyRawPacketCapture(2, "hash", byteArrayOf(1, 2), "velocity.raw.ingress.1"))
+        pairing.onInboundPacket(PlainPacket())
+
+        assertEquals(2, observations.size)
+        assertTrue(observations.all { it.packetType == "velocity.PlainPacket" && it.channel == null })
+    }
+
+    /** 取证关闭时流量聚合仍记录，但逐包观测对象不再构造与入队。 */
+    @Test
+    fun `取证关闭时跳过观测构造但仍记录流量聚合`() {
+        val observations = ArrayList<PacketForensicsObservation>()
+        val traffic = PacketTrafficAggregator()
+        val recorder = NettyPacketForensicsRecorder(
+            enqueue = { observations += it; true },
+            aggregator = traffic,
+            capturePolicy = PacketCapturePolicy(emptySet(), emptySet(), 64),
+            detailCaptureActive = { false },
+        )
+
+        recorder.record(
+            NettyPacketIdentity("uuid", "玩家", "203.0.113.77"),
+            PacketDirection.INGRESS,
+            "bungee.raw.ingress.5",
+            null,
+            NettyRawPacketCapture(4, "", ByteArray(0), "bungee.raw.ingress.5"),
+        )
+
+        assertTrue(observations.isEmpty())
+        val report = traffic.snapshotAndReset(1_000)
+        assertEquals(4, report.ingressBytesPerSecond)
+        assertEquals(1, report.ingressPacketsPerSecond)
+        assertEquals(mapOf("bungee.raw.ingress.5" to 1L), report.packetTypeCounts)
+    }
+
+    /** 取证关闭时代理端读取走轻量路径：保留长度与回退类型，摘要为空、载荷不复制。 */
+    @Test
+    fun `取证关闭时代理端读取降级为轻量捕获`() {
+        val observations = ArrayList<PacketForensicsObservation>()
+        val channel = decodingChannel()
+        val registry = ReflectiveNettyForensicsRegistry(
+            platformId = "bungee",
+            channelGetterPath = emptyList(),
+            decoderHandlerName = "packet-decoder",
+            encoderHandlerName = "packet-encoder",
+            recorder = NettyPacketForensicsRecorder(
+                enqueue = { observations += it; true },
+                aggregator = PacketTrafficAggregator(),
+                capturePolicy = PacketCapturePolicy(emptySet(), emptySet(), 64),
+            ),
+            maxPayloadBytes = 64,
+            payloadCaptureActive = { false },
+        )
+
+        assertTrue(registry.attach(channel, NettyPacketIdentity(null, "玩家", "203.0.113.77")))
+        channel.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(0x05, 1, 2, 3)))
+        registry.detach(channel)
+        channel.finishAndReleaseAll()
+
+        val observation = observations.single()
+        assertEquals("bungee.raw.ingress.5", observation.packetType)
+        assertEquals(4, observation.payload.originalLength)
+        assertEquals("", observation.payload.sha256)
+        assertNull(observation.payload.payloadBase64)
+    }
+
+    /** 取证开启时代理端读取保留完整摘要。 */
+    @Test
+    fun `取证开启时代理端读取保留摘要`() {
+        val observations = ArrayList<PacketForensicsObservation>()
+        val channel = decodingChannel()
+        val registry = ReflectiveNettyForensicsRegistry(
+            platformId = "bungee",
+            channelGetterPath = emptyList(),
+            decoderHandlerName = "packet-decoder",
+            encoderHandlerName = "packet-encoder",
+            recorder = NettyPacketForensicsRecorder(
+                enqueue = { observations += it; true },
+                aggregator = PacketTrafficAggregator(),
+                capturePolicy = PacketCapturePolicy(emptySet(), emptySet(), 64),
+            ),
+            maxPayloadBytes = 64,
+        )
+
+        assertTrue(registry.attach(channel, NettyPacketIdentity(null, "玩家", "203.0.113.77")))
+        channel.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(0x05, 1, 2, 3)))
+        registry.detach(channel)
+        channel.finishAndReleaseAll()
+
+        val observation = observations.single()
+        assertEquals("bungee.raw.ingress.5", observation.packetType)
+        assertEquals(64, observation.payload.sha256.length)
+    }
+
+    /** 注入的直连读取器按取证开关分流到轻量读取与完整读取。 */
+    @Test
+    fun `注入读取器按取证开关分流到轻量与完整读取`() {
+        val calls = ArrayList<String>()
+        val reader = object : NettyByteBufReader {
+            override fun read(
+                message: Any,
+                platformId: String,
+                direction: PacketDirection,
+                maxPayloadBytes: Int,
+            ): NettyRawPacketCapture {
+                calls += "read"
+                return NettyRawPacketCapture(1, "hash", byteArrayOf(1), "$platformId.raw.${direction.name.lowercase()}.1")
+            }
+
+            override fun readLightweight(
+                message: Any,
+                platformId: String,
+                direction: PacketDirection,
+            ): NettyRawPacketCapture {
+                calls += "lightweight"
+                return NettyRawPacketCapture(1, "", ByteArray(0), "$platformId.raw.${direction.name.lowercase()}.1")
+            }
+        }
+        var active = false
+        val channel = decodingChannel()
+        val registry = ReflectiveNettyForensicsRegistry(
+            platformId = "velocity",
+            channelGetterPath = emptyList(),
+            decoderHandlerName = "packet-decoder",
+            encoderHandlerName = "packet-encoder",
+            recorder = recorder(),
+            maxPayloadBytes = 64,
+            byteBufReader = reader,
+            payloadCaptureActive = { active },
+        )
+
+        assertTrue(registry.attach(channel, NettyPacketIdentity(null, "玩家", "203.0.113.77")))
+        channel.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(1)))
+        active = true
+        channel.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(2)))
+        registry.detach(channel)
+        channel.finishAndReleaseAll()
+
+        assertEquals(listOf("lightweight", "read"), calls)
     }
 
     /** 代理端身份提取只依赖稳定 getter，不与具体平台代理 API 耦合。 */
@@ -196,6 +357,9 @@ class ReflectiveNettyForensicsTest {
         val channel: String = "serverprobe:debug"
     }
 
+    /** 模拟普通已解码包：类名不含 PluginMessage/CustomPayload，频道应为空。 */
+    private class PlainPacket
+
     class PacketWrapper(@JvmField val packet: PluginMessage)
 
     class PluginMessage(private val tag: String) {
@@ -260,6 +424,18 @@ class ReflectiveNettyForensicsTest {
     private fun embeddedChannel(): EmbeddedChannel = EmbeddedChannel().also { channel ->
         channel.pipeline().addLast("packet-decoder", ChannelDuplexHandler())
         channel.pipeline().addLast("packet-encoder", ChannelDuplexHandler())
+    }
+
+    /** 模拟真实解码器消费原始 ByteBuf 而不再向后转发，避免裸字节被误当作已解码包配对。 */
+    private fun decodingChannel(): EmbeddedChannel {
+        val channel = EmbeddedChannel()
+        channel.pipeline().addLast("packet-decoder", object : ChannelInboundHandlerAdapter() {
+            override fun channelRead(context: ChannelHandlerContext, msg: Any) {
+                if (msg is ByteBuf) msg.release()
+            }
+        })
+        channel.pipeline().addLast("packet-encoder", ChannelDuplexHandler())
+        return channel
     }
 
     private class InboundTerminal : ChannelInboundHandlerAdapter() {

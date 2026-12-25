@@ -41,6 +41,7 @@ class NettyPacketForensicsRecorder(
     private val aggregator: PacketTrafficAggregator,
     private val capturePolicy: PacketCapturePolicy,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val detailCaptureActive: () -> Boolean = { true },
 ) {
 
     /** 写入已完成类型关联的原始包，不执行磁盘 IO。 */
@@ -52,6 +53,9 @@ class NettyPacketForensicsRecorder(
         raw: NettyRawPacketCapture,
     ) {
         aggregator.record(direction, packetType, raw.originalLength, identity.ip)
+        // 取证存储关闭时 enqueue 恒 false——逐包构造观测对象纯属丢弃的计算；
+        // 流量聚合不受影响，取证开启后行为逐字节恢复。
+        if (!detailCaptureActive()) return
         enqueue(
             PacketForensicsObservation(
                 capturedAtMs = nowMs(),
@@ -175,6 +179,11 @@ class ReflectiveNettyForensicsRegistry(
      * 平台模块可注入直连 `ByteBuf` 的实现，省掉每包三次 `Method.invoke`。
      */
     private val byteBufReader: NettyByteBufReader? = null,
+    /**
+     * 取证存储是否活动：关闭时逐包明细不会入队，原始字节改走只取长度与
+     * 回退类型判别的轻量路径；流量聚合与包类型配对语义不变。
+     */
+    private val payloadCaptureActive: () -> Boolean = { true },
 ) {
 
     private val attached = ConcurrentHashMap<Any, AttachedChannel>()
@@ -251,12 +260,18 @@ class ReflectiveNettyForensicsRegistry(
 
     private fun read(message: Any, direction: PacketDirection): NettyRawPacketCapture? =
         runCatching {
-            // 平台模块注入直连读取器时零反射；未注入时退回 core 内的反射实现（已优化缓存）
             val reader = byteBufReader
-            if (reader != null) {
-                reader.read(message, platformId, direction, maxPayloadBytes)
+            if (payloadCaptureActive()) {
+                // 平台模块注入直连读取器时零反射；未注入时退回 core 内的反射实现（已优化缓存）
+                if (reader != null) {
+                    reader.read(message, platformId, direction, maxPayloadBytes)
+                } else {
+                    ReflectiveNettyByteBufReader.read(message, platformId, direction, maxPayloadBytes)
+                }
+            } else if (reader != null) {
+                reader.readLightweight(message, platformId, direction)
             } else {
-                ReflectiveNettyByteBufReader.read(message, platformId, direction, maxPayloadBytes)
+                ReflectiveNettyByteBufReader.readLightweight(message, platformId, direction)
             }
         }.getOrNull()
 
@@ -554,13 +569,33 @@ private object ReflectiveNettyByteBufReader {
                 offset += chunk.size
             }
         }
-        val packetId = readVarInt(candidate) ?: UNKNOWN_PACKET_ID
-        return NettyRawPacketCapture(length, hex(digest.digest()), candidate, "$platformId.raw.${direction.name.lowercase()}.$packetId")
+        val packetId = readVarInt(candidate, candidate.size)
+        return NettyRawPacketCapture(
+            length,
+            hex(digest.digest()),
+            candidate,
+            NettyFallbackPacketTypes.of(platformId, direction, packetId),
+        )
     }
 
-    private fun readVarInt(bytes: ByteArray): Int? {
+    /** 取证存储关闭期间的轻量读取：只读长度与 VarInt 头部判别的数个前缀字节。 */
+    fun readLightweight(message: Any, platformId: String, direction: PacketDirection): NettyRawPacketCapture? {
+        val access = ByteBufAccess.create(message) ?: return null
+        val length = access.readableBytes().coerceAtLeast(0)
+        val prefix = PREFIX_BUFFER.get()
+        val prefixLen = length.coerceAtMost(MAX_VAR_INT_BYTES)
+        if (prefixLen > 0) access.getBytes(access.readerIndex(), prefix, 0, prefixLen)
+        return NettyRawPacketCapture(
+            length,
+            "",
+            EMPTY_PAYLOAD,
+            NettyFallbackPacketTypes.of(platformId, direction, readVarInt(prefix, prefixLen)),
+        )
+    }
+
+    private fun readVarInt(bytes: ByteArray, length: Int): Int? {
         var result = 0
-        val limit = bytes.size.coerceAtMost(MAX_VAR_INT_BYTES)
+        val limit = length.coerceAtMost(MAX_VAR_INT_BYTES)
         for (index in 0 until limit) {
             val byte = bytes[index].toInt()
             result = result or ((byte and VALUE_MASK) shl (BITS_PER_BYTE * index))
@@ -590,38 +625,48 @@ private object ReflectiveNettyByteBufReader {
 
     private val DIGEST_CACHE: ThreadLocal<MessageDigest> = ThreadLocal.withInitial { MessageDigest.getInstance(SHA_256) }
     private val HEX_BUFFER: ThreadLocal<CharArray> = ThreadLocal.withInitial { CharArray(SHA256_HEX_CHARS) }
+    private val PREFIX_BUFFER: ThreadLocal<ByteArray> = ThreadLocal.withInitial { ByteArray(MAX_VAR_INT_BYTES) }
     private const val SHA256_HEX_CHARS = 64
     private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+    private val EMPTY_PAYLOAD = ByteArray(0)
 
     private class ByteBufAccess private constructor(
         private val value: Any,
-        private val readableBytes: Method,
-        private val readerIndex: Method,
-        private val getBytes: Method,
+        private val methods: Methods,
     ) {
 
-        fun readableBytes(): Int = readableBytes.invoke(value) as Int
+        fun readableBytes(): Int = methods.readableBytes.invoke(value) as Int
 
-        fun readerIndex(): Int = readerIndex.invoke(value) as Int
+        fun readerIndex(): Int = methods.readerIndex.invoke(value) as Int
 
         fun getBytes(index: Int, bytes: ByteArray) {
-            getBytes.invoke(value, index, bytes)
+            methods.getBytes.invoke(value, index, bytes)
         }
 
+        fun getBytes(index: Int, bytes: ByteArray, offset: Int, length: Int) {
+            methods.getBytesRange.invoke(value, index, bytes, offset, length)
+        }
+
+        private class Methods(
+            val readableBytes: Method,
+            val readerIndex: Method,
+            val getBytes: Method,
+            val getBytesRange: Method,
+        )
 
         companion object {
             /** 方法查找结果按类缓存（含否定结果）：每包全方法表拷贝是 EventLoop 实测第一热点。 */
-            private val methodCache = java.util.concurrent.ConcurrentHashMap<Class<*>, java.util.Optional<Triple<Method, Method, Method>>>()
+            private val methodCache = java.util.concurrent.ConcurrentHashMap<Class<*>, java.util.Optional<Methods>>()
 
             fun create(value: Any): ByteBufAccess? {
                 val type = value.javaClass
                 val methods = methodCache.computeIfAbsent(type) {
                     java.util.Optional.ofNullable(lookupMethods(type))
                 }.orElse(null) ?: return null
-                return ByteBufAccess(value, methods.first, methods.second, methods.third)
+                return ByteBufAccess(value, methods)
             }
 
-            private fun lookupMethods(type: Class<*>): Triple<Method, Method, Method>? {
+            private fun lookupMethods(type: Class<*>): Methods? {
                 if (!isByteBuf(type)) return null
                 val readable = type.methods.firstOrNull { it.name == "readableBytes" && it.parameterTypes.isEmpty() } ?: return null
                 val index = type.methods.firstOrNull { it.name == "readerIndex" && it.parameterTypes.isEmpty() } ?: return null
@@ -630,7 +675,17 @@ private object ReflectiveNettyByteBufReader {
                         arrayOf(Int::class.javaPrimitiveType, ByteArray::class.java),
                     )
                 } ?: return null
-                return Triple(readable, index, bytes)
+                val bytesRange = type.methods.firstOrNull { method ->
+                    method.name == "getBytes" && method.parameterTypes.contentEquals(
+                        arrayOf(
+                            Int::class.javaPrimitiveType,
+                            ByteArray::class.java,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                        ),
+                    )
+                } ?: return null
+                return Methods(readable, index, bytes, bytesRange)
             }
 
             private fun isByteBuf(type: Class<*>?): Boolean {
@@ -647,7 +702,6 @@ private object ReflectiveNettyByteBufReader {
     private const val BITS_PER_BYTE = 7
     private const val VALUE_MASK = 0x7F
     private const val CONTINUATION_MASK = 0x80
-    private const val UNKNOWN_PACKET_ID = "unknown"
     private const val BYTE_BUF_CLASS = "io.netty.buffer.ByteBuf"
 }
 
@@ -658,12 +712,21 @@ private data class NettyPacketMetadata(val packetType: String, val channel: Stri
         /** simpleName 按类缓存：每包重复做字符串截取在包洪流下是实测热点。 */
         private val SIMPLE_NAME_CACHE = java.util.concurrent.ConcurrentHashMap<Class<*>, String>()
 
+        /** 非插件消息元数据按（平台, 类）缓存：逐包拼类型名与构造对象在包洪流下是实测热点。 */
+        private val PLAIN_METADATA_CACHE =
+            java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<Class<*>, NettyPacketMetadata>>()
+
         private fun simpleNameOf(type: Class<*>): String =
             SIMPLE_NAME_CACHE.getOrPut(type) { type.simpleName.ifEmpty { type.name.substringAfterLast('.') } }
 
         fun from(platformId: String, packet: Any): NettyPacketMetadata {
             val decoded = unwrapBungeePluginMessage(platformId, packet)
             val simpleName = simpleNameOf(decoded.javaClass)
+            // 非插件消息包的元数据完全由类决定（频道恒 null），可安全按类缓存。
+            if (!isPluginMessageName(simpleName)) {
+                val byType = PLAIN_METADATA_CACHE.getOrPut(platformId) { java.util.concurrent.ConcurrentHashMap() }
+                return byType.getOrPut(decoded.javaClass) { NettyPacketMetadata("$platformId.$simpleName", null) }
+            }
             return NettyPacketMetadata("$platformId.$simpleName", ReflectivePluginMessageChannel.resolve(decoded))
         }
 
@@ -696,6 +759,10 @@ private val SIMPLE_NAME_CACHE_SHARED = java.util.concurrent.ConcurrentHashMap<Cl
 
 private fun simpleNameOfType(type: Class<*>): String =
     SIMPLE_NAME_CACHE_SHARED.getOrPut(type) { type.simpleName.ifEmpty { type.name.substringAfterLast('.') } }
+
+/** 类名是否疑似插件消息包；只依赖类名，可安全用于按类缓存分流。 */
+private fun isPluginMessageName(simpleName: String): Boolean =
+    simpleName.contains("PluginMessage", ignoreCase = true) || simpleName.contains("CustomPayload", ignoreCase = true)
 
 private object ReflectivePluginMessageChannel {
 
@@ -742,8 +809,7 @@ private object ReflectivePluginMessageChannel {
     private val methodCache = ConcurrentHashMap<MethodKey, java.util.Optional<Method>>()
     private val stringFieldCache = ConcurrentHashMap<Class<*>, java.util.Optional<java.lang.reflect.Field>>()
 
-    private fun isPluginMessage(simpleName: String): Boolean =
-        simpleName.contains("PluginMessage", ignoreCase = true) || simpleName.contains("CustomPayload", ignoreCase = true)
+    private fun isPluginMessage(simpleName: String): Boolean = isPluginMessageName(simpleName)
 
     private const val UNRESOLVED_CHANNEL = "<未解析插件频道>"
     private val CHANNEL_METHOD_NAMES = setOf("getChannel", "channel", "getTag", "tag", "getIdentifier", "identifier")
