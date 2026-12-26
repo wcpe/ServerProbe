@@ -6,6 +6,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import taboolib.module.incision.annotation.Lead
+import taboolib.module.incision.annotation.Surgeon
+import taboolib.module.incision.annotation.Trail
 import taboolib.module.incision.api.MethodCoordinate
 import taboolib.module.incision.api.Resume
 import taboolib.module.incision.api.Theatre
@@ -14,12 +17,6 @@ import top.wcpe.mc.plugin.serverprobe.core.incision.IncisionStartupDataStore
 /**
  * [IncisionEnablePluginInstrumentation] 的行为测试。
  *
- * <h2>为什么不靠反射</h2>
- * <p>以前这里用 `getDeclaredMethod(...).getAnnotation(Lead::class.java)` + `assertNotNull(getAnnotation(Surgeon))`
- * 断言“注解写了什么”。那些只能证明<b>声明在</b>，而一条把 `startupDataStore.recordPluginEnable(...)`
- * 删掉的 advice 照样能通过。
- *
- * <h2>现在测什么</h2>
  * <p>直接按织入后的调用方式驱动 advice：
  * 先 `beforeEnablePlugin`（目标方法入口）、再 `afterEnablePlugin`（出口），
  * 然后看 [IncisionStartupDataStore] 里真的沉淀了什么：
@@ -31,11 +28,8 @@ import top.wcpe.mc.plugin.serverprobe.core.incision.IncisionStartupDataStore
  *   <li>配置关闭 → 一条都不记（默认关闭是本能力的契约）。</li>
  * </ul>
  *
- * <p><b>“切点真的命中 `SimplePluginManager#enablePlugin`”</b>这一点无法用行为验：
- * 它需要 Incision 对真实 Bukkit 类做字节码织入。但那条契约的**声明**（切点字符串）
- * 是编译后必然落进 class 常量池的，因此另有一条 class 字节码断言直接读
- * 本模块编译产物验证——没有反射，也不读源码文本。真正织入了没有，由
- * `mcp-diagnostics-paper` / `mcp-diagnostics-folia` 真机场景与开启后的启动画像共同守住。</p>
+ * 另外核对 Incision 实际读取的入口和出口注解，确保两者绑定同一目标且异常出口也会触发。
+ * 真实的 Bukkit 字节码织入由 Paper 和 Folia 真机场景验证。
  */
 class IncisionEnablePluginInstrumentationTest {
 
@@ -148,34 +142,16 @@ class IncisionEnablePluginInstrumentationTest {
     }
 
     @Test
-    @DisplayName("编译产物里带着 enablePlugin 切点字符串（织入的目标不能被默默改掉）")
-    fun `class字节码带着目标切点`() {
-        val location = IncisionEnablePluginInstrumentation::class.java.protectionDomain.codeSource.location
-        val classesRoot = java.io.File(location.toURI())
-        val classFile = classesRoot.resolve(CLASS_RELATIVE_PATH)
-
-        assertTrue(classFile.isFile, "必须能定位到本类的编译产物，实际=${classFile.absolutePath}")
-
-        val bytes = classFile.readBytes()
-        assertTrue(
-            contains(bytes, ENABLE_PLUGIN_TARGET.toByteArray(Charsets.UTF_8)),
-            "切点字符串必须编进本类常量池，否则注解的 scope 被改掉而无人发现：" +
-                "期望包含 $ENABLE_PLUGIN_TARGET",
-        )
-    }
-
-    // ────────────────── 夹具 ──────────────────
-
-    /** 在字节数组里找一个 ASCII 子串。 */
-    private fun contains(haystack: ByteArray, needle: ByteArray): Boolean {
-        if (needle.isEmpty() || needle.size > haystack.size) return false
-        outer@ for (start in 0..haystack.size - needle.size) {
-            for (offset in needle.indices) {
-                if (haystack[start + offset] != needle[offset]) continue@outer
-            }
-            return true
-        }
-        return false
+    @DisplayName("入口与出口绑定同一 enablePlugin 切点，异常出口也会运行")
+    fun `切点覆盖正常和异常出口`() {
+        val type = IncisionEnablePluginInstrumentation::class.java
+        val entry = type.getMethod(IncisionEnablePluginInstrumentation::beforeEnablePlugin.name, Theatre::class.java)
+        val exit = type.getMethod(IncisionEnablePluginInstrumentation::afterEnablePlugin.name, Theatre::class.java)
+        assertTrue(type.isAnnotationPresent(Surgeon::class.java))
+        assertEquals(ENABLE_PLUGIN_TARGET, entry.getAnnotation(Lead::class.java)?.scope)
+        val trail = requireNotNull(exit.getAnnotation(Trail::class.java))
+        assertEquals(ENABLE_PLUGIN_TARGET, trail.scope)
+        assertTrue(trail.onThrow)
     }
 
     /** 跑一对完整的 before/after，模拟一次 `enablePlugin` 被织入后的完整调用。 */
@@ -220,10 +196,6 @@ class IncisionEnablePluginInstrumentationTest {
         /** Incision 织入的目标方法（切点字符串，会被编进 class 常量池）。 */
         const val ENABLE_PLUGIN_TARGET =
             "method:org.bukkit.plugin.SimplePluginManager#enablePlugin(org.bukkit.plugin.Plugin)V"
-
-        /** 本类在模块编译输出目录里的相对路径。 */
-        const val CLASS_RELATIVE_PATH =
-            "top/wcpe/mc/plugin/serverprobe/bukkit/incision/IncisionEnablePluginInstrumentation.class"
 
         /** advice 不读它，仅为了构造一个完整坐标。 */
         val COORDINATE = MethodCoordinate(

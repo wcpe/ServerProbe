@@ -25,6 +25,8 @@ dependencies {
     compileOnly("io.netty:netty-buffer:4.1.82.Final")
     compileOnly("io.netty:netty-common:4.1.82.Final")
     testImplementation("net.md-5:bungeecord-api:1.20-R0.2")
+    // 检查取证监听器的实际事件类型引用。
+    testImplementation("org.ow2.asm:asm-commons:9.11.1")
     // 测试需解析 LogPathProvider 父接口（日志路径适配器单测），取证服务的行为测试还要实例化
     // BungeeNettyForensicsService——其父类型与协作方都在 core/api 里，compileOnly 不进测试运行期，
     // 故测试侧显式补齐。

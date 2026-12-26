@@ -6,10 +6,14 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.api.parallel.ResourceLock
+import org.junit.jupiter.api.parallel.Resources
 import java.io.File
-import java.nio.file.Files
+import java.util.Properties
 
 /** [ServerOpsRedaction] 与配置读写链路的脱敏行为。 */
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class ServerOpsRedactionTest {
 
     private val originalUserDir = System.getProperty("user.dir")
@@ -42,8 +46,7 @@ class ServerOpsRedactionTest {
 
     @Test
     @DisplayName("config.read 对敏感键返回掩码而非原值")
-    fun configReadMasksSensitiveEntries() {
-        val directory = Files.createTempDirectory("serverops-redact").toFile()
+    fun configReadMasksSensitiveEntries(@TempDir directory: File) {
         System.setProperty("user.dir", directory.absolutePath)
         File(directory, "server.properties").writeText(
             "server-port=25565\nrcon.password=topsecret\n",
@@ -58,15 +61,16 @@ class ServerOpsRedactionTest {
 
     @Test
     @DisplayName("config.set 回执不回显写入的敏感值")
-    fun configSetReceiptDoesNotEchoSecret() {
-        val directory = Files.createTempDirectory("serverops-redact").toFile()
+    fun configSetReceiptDoesNotEchoSecret(@TempDir directory: File) {
         System.setProperty("user.dir", directory.absolutePath)
-        File(directory, "server.properties").writeText("rcon.password=old\n", Charsets.UTF_8)
+        val file = File(directory, "server.properties")
+        file.writeText("rcon.password=old\n", Charsets.UTF_8)
 
         val receipt = ServerOpsConfigStore.set("server.properties", "rcon.password", "newsecret", true)
 
         assertEquals(ServerOpsRedaction.MASK, receipt.value)
-        assertTrue(File(directory, "server.properties").readText(Charsets.UTF_8).contains("newsecret"),
-            "脱敏只作用于出桥回执，磁盘上必须写入真实值")
+        val saved = Properties()
+        file.inputStream().use { saved.load(it) }
+        assertEquals("newsecret", saved.getProperty("rcon.password"), "写入值应完整保留，只有回执需要脱敏")
     }
 }

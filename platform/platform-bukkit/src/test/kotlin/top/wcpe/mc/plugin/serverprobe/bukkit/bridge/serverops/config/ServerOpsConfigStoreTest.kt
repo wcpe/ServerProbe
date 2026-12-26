@@ -1,10 +1,15 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config
 
+import org.bukkit.configuration.file.YamlConfiguration
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.api.parallel.ResourceLock
+import org.junit.jupiter.api.parallel.Resources
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -12,9 +17,18 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** [ServerOpsConfigStore] 的文件写回语义。 */
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class ServerOpsConfigStoreTest {
 
+    @TempDir
+    lateinit var directory: File
+
     private val originalUserDir = System.getProperty("user.dir")
+
+    @BeforeEach
+    fun useServerDirectory() {
+        System.setProperty("user.dir", directory.absolutePath)
+    }
 
     @AfterEach
     fun tearDown() {
@@ -24,8 +38,6 @@ class ServerOpsConfigStoreTest {
     @Test
     @DisplayName("并发写入同一配置文件不会丢失已确认的修改")
     fun concurrentWritesDoNotLoseConfirmedChanges() {
-        val directory = Files.createTempDirectory("serverops-store").toFile()
-        System.setProperty("user.dir", directory.absolutePath)
         File(directory, "bukkit.yml").writeText("first: false\nsecond: false\n", Charsets.UTF_8)
         val pool = Executors.newFixedThreadPool(2)
         val ready = CountDownLatch(1)
@@ -57,8 +69,6 @@ class ServerOpsConfigStoreTest {
     @Test
     @DisplayName("同一毫秒内的备份文件名仍按创建顺序排序")
     fun backupNamesRemainOrderedWithinSameMillisecond() {
-        val directory = Files.createTempDirectory("serverops-store").toFile()
-        System.setProperty("user.dir", directory.absolutePath)
         File(directory, "bukkit.yml").writeText("value: false\n", Charsets.UTF_8)
 
         val names = (1..6).map {
@@ -71,21 +81,18 @@ class ServerOpsConfigStoreTest {
     @Test
     @DisplayName("POSIX 文件权限在替换写盘后保留")
     fun posixPermissionsSurviveReplacement() {
-        val directory = Files.createTempDirectory("serverops-store").toFile()
-        System.setProperty("user.dir", directory.absolutePath)
         val file = File(directory, "bukkit.yml")
         file.writeText("first: false\n", Charsets.UTF_8)
         val permissions = runCatching { Files.getPosixFilePermissions(file.toPath()) }.getOrNull() ?: return
         ServerOpsConfigStore.set("bukkit.yml", "first", "true", true)
         assertEquals(permissions, Files.getPosixFilePermissions(file.toPath()))
-        assertTrue(file.readText().contains("first: true"))
+        val saved = YamlConfiguration().apply { load(file) }
+        assertEquals(true, saved.get("first"))
     }
 
     @Test
     @DisplayName("UTF-8 保存的 server.properties 修改无关键后中文 MOTD 不乱码")
     fun utf8PropertiesKeepChineseMotdWhenEditingOtherKeys() {
-        val directory = Files.createTempDirectory("serverops-store").toFile()
-        System.setProperty("user.dir", directory.absolutePath)
         val file = File(directory, "server.properties")
         // 新版服务端以 UTF-8 原样保存中文。
         file.writeText("motd=世界\nmax-players=20\n", Charsets.UTF_8)
@@ -103,8 +110,6 @@ class ServerOpsConfigStoreTest {
     @Test
     @DisplayName("旧版转义格式的 server.properties 修改无关键后 MOTD 保持原值")
     fun legacyEscapedPropertiesKeepMotdWhenEditingOtherKeys() {
-        val directory = Files.createTempDirectory("serverops-store").toFile()
-        System.setProperty("user.dir", directory.absolutePath)
         val file = File(directory, "server.properties")
         // 旧版服务端的标准转义格式（纯 ASCII）。
         file.writeText("motd=\\u4e16\\u754c\nmax-players=20\n", Charsets.US_ASCII)

@@ -13,6 +13,11 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.commons.ClassRemapper
+import org.objectweb.asm.commons.Remapper
+import org.objectweb.asm.tree.ClassNode
 import java.io.File
 import java.lang.reflect.Array
 import java.lang.reflect.InvocationTargetException
@@ -317,9 +322,21 @@ class FoliaRegionBridgeTest {
         val classes = implementationClasses()
         assertTrue(classes.isNotEmpty(), "生产 impl 包至少应产出一个 class")
         classes.forEach { (name, bytes) ->
-            val text = String(bytes, Charsets.ISO_8859_1)
-            assertFalse(text.contains("net/minecraft"), "$name 字节码不应引用 net/minecraft")
-            assertFalse(text.contains("net.minecraft"), "$name 字节码不应引用 net.minecraft")
+            val references = object : Remapper(Opcodes.ASM9) {
+                override fun map(internalName: String): String {
+                    assertFalse(internalName.startsWith("net/minecraft/"), "$name 绑定了 $internalName")
+                    return internalName
+                }
+
+                // 反射使用的类名是字符串常量，不经过类型映射。
+                override fun mapValue(value: Any?): Any? {
+                    if (value is String) {
+                        assertFalse(value.replace('.', '/').startsWith("net/minecraft/"), "$name 写死了映射名 $value")
+                    }
+                    return super.mapValue(value)
+                }
+            }
+            ClassReader(bytes).accept(ClassRemapper(ClassNode(), references), 0)
         }
     }
 }
