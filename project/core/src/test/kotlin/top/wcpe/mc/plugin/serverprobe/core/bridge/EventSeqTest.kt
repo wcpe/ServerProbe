@@ -195,20 +195,19 @@ class EventSeqTest {
         assertTrue(base > 32_000_000_000_000L, "起跳值应远高于任何现实的历史序号，实际=$base")
     }
 
-    /** 状态文件的行格式可被人工阅读，且**域名与数值都在**（可运维性）。 */
+    /** 从非默认代际起跑，避免遗漏代际字段时被加载器的默认值掩盖。 */
     @Test
-    fun `状态文件内容可读且含域名与最大序号`(@TempDir dir: File) {
+    fun `停机后重新加载保留代际与各域最大序号`(@TempDir dir: File) {
         val store = EventSeqStore(dir)
+        val epoch = EventSeqStore.INITIAL_EPOCH + 1
+        store.persist(epoch, emptyMap())
         val allocator = EventSeqAllocator(store) { FIXED_CLOCK }
         allocator.load()
         repeat(3) { allocator.next("activity") }
         allocator.shutdown()
 
-        val text = File(store.filePath()).readText()
-
-        assertTrue(text.contains("epoch"), "应含 epoch 行，实际=$text")
-        assertTrue(text.contains("activity\t"), "应含域名，实际=$text")
-        assertTrue(text.lines().any { it.startsWith("activity\t") && it.endsWith("\t3") }, "应记录该域最大序号，实际=$text")
+        val loaded = EventSeqStore(dir).load() as EventSeqStore.LoadResult.Present
+        assertEquals(EventSeqStore.SeqState(epoch, mapOf("activity" to 3L)), loaded.state)
     }
 
     /** 状态文件损坏 → 按"持久化丢失"处理并**照常分配**（绝不因此拒绝上报）。 */

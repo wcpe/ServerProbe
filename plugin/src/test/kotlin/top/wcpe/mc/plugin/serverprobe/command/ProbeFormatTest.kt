@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.parallel.ResourceLock
+import org.junit.jupiter.api.parallel.Resources
 import java.util.Locale
 
 /**
@@ -26,6 +28,7 @@ import java.util.Locale
  *
  * 注意：区域相关的用例会改全局默认值，必须 [AfterEach] 还原，否则会污染同 JVM 的其它测试。
  */
+@ResourceLock(Resources.LOCALE)
 @DisplayName("ProbeFormat 数值格式化")
 class ProbeFormatTest {
 

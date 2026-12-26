@@ -1,5 +1,6 @@
 package top.wcpe.mc.plugin.serverprobe.core.mcp
 
+import com.google.gson.JsonParser
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -97,7 +98,7 @@ class LogTailToolProviderTest {
         assertEquals(1, hits.size)
         val hit = hits[0] as Map<*, *>
         assertEquals(9L, hit["offset"])
-        assertTrue((hit["text"] as String).contains("ERROR"))
+        assertEquals("ERROR DATABASE connection failed", hit["text"])
     }
 
     /** 字节偏移游标分页：首页返回 nextOffset，续页从偏移继续，命中行不重复。 */
@@ -149,7 +150,7 @@ class LogTailToolProviderTest {
         val result = provider(log = tempDir.resolve("logs/不存在.log")).call("log_tail", null)
 
         assertEquals(false, result["available"])
-        assertTrue((result["reason"] as String).contains("不存在"))
+        assertEquals("日志文件不存在", result["reason"])
     }
 
     /** 平台不支持时返回结构化不可用。 */
@@ -163,13 +164,14 @@ class LogTailToolProviderTest {
     /** 路径穿越：日志路径不在服务端根目录内时必须被前缀校验拒绝。 */
     @Test
     fun `路径前缀校验拒绝根目录外的日志路径`() {
-        val outside = tempDir.parent.resolve("outside.log")
+        val root = Files.createDirectory(tempDir.resolve("server"))
+        val outside = tempDir.resolve("outside.log")
         Files.write(outside, "外部文件".toByteArray(charset))
 
-        val result = provider(log = outside).call("log_tail", null)
+        val result = provider(root = root, log = outside).call("log_tail", null)
 
         assertEquals(false, result["available"])
-        assertTrue((result["reason"] as String).contains("根目录"))
+        assertEquals("日志路径超出服务端根目录范围", result["reason"])
     }
 
     /** 相对路径经规范化后仍须通过前缀校验。 */
@@ -208,7 +210,7 @@ class LogTailToolProviderTest {
 
         val lines = result["lines"] as List<*>
         val encoded = McpJsonWriter.encode(result)
-        val encodedCount = Regex("\"lineNumber\"").findAll(encoded).count()
+        val encodedCount = JsonParser.parseString(encoded).asJsonObject.getAsJsonArray("lines").size()
         assertTrue(
             encodedCount == lines.size || result["itemsTruncated"] == true,
             "请求 300 行不得静默截断:返回 ${lines.size} 行、编码后 $encodedCount 条、标记=${result["itemsTruncated"]}"
@@ -226,7 +228,7 @@ class LogTailToolProviderTest {
         val result = provider().call("log_tail", arguments(mapOf("lines" to 10, "level" to "warn")))
         val lines = result["lines"] as List<*>
         assertEquals(1, lines.size)
-        assertTrue((lines[0] as Map<*, *>)["text"].toString().contains("警告内容"))
+        assertEquals("[12:00:02] [Server thread/WARN]: 警告内容", (lines.single() as Map<*, *>)["text"])
     }
 
     /** 级别过滤在 log_search 游标检索同样生效。 */
@@ -239,7 +241,7 @@ class LogTailToolProviderTest {
         val result = provider().call("log_search", arguments(mapOf("keyword" to "命中目标", "level" to "ERROR")))
         val hits = result["hits"] as List<*>
         assertEquals(1, hits.size)
-        assertTrue((hits[0] as Map<*, *>)["text"].toString().contains("ERROR"))
+        assertEquals("[12:00:02] [Server thread/ERROR]: 命中目标", (hits.single() as Map<*, *>)["text"])
     }
 
     /** 自定义格式（无 /LEVEL] 结构）的行在级别过滤下不命中。 */

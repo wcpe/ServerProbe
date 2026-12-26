@@ -19,6 +19,7 @@ import top.wcpe.mc.plugin.serverprobe.api.bridge.LegacyBusinessProviderAdapter
 import top.wcpe.mc.plugin.serverprobe.api.bridge.Principal
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ProviderHealth
 import top.wcpe.mc.plugin.serverprobe.api.bridge.RiskLevel
+import top.wcpe.mc.plugin.serverprobe.core.bridge.BusinessHostImpl.RegistrationIssue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -32,6 +33,8 @@ import java.util.concurrent.atomic.AtomicReference
 class BusinessManifestStrongTypingTest {
 
     private val hosts = ArrayList<BusinessHostImpl>()
+    private val warnings = mutableListOf<RegistrationIssue>()
+    private val errors = mutableListOf<RegistrationIssue>()
 
     @AfterEach
     fun tearDown() {
@@ -39,10 +42,10 @@ class BusinessManifestStrongTypingTest {
         hosts.clear()
     }
 
-    /** 建一个静音宿主（校验用例会走 ERROR/WARN 分支，默认日志出口会往测试输出里刷中文）。 */
+    /** 记录当前用例的注册结果，分开验证拒绝和降级。 */
     private fun newHost(): BusinessHostImpl = BusinessHostImpl().also {
-        it.warn = { }
-        it.error = { }
+        it.warn = { reason, _ -> warnings.add(reason) }
+        it.error = { reason, _ -> errors.add(reason) }
         hosts.add(it)
     }
 
@@ -249,11 +252,9 @@ class BusinessManifestStrongTypingTest {
                 handle.getInactiveReason(),
                 "拒绝原因应为 INVALID：\"$domain\"",
             )
-            assertTrue(
-                handle.getInactiveDetail().contains("格式"),
-                "失效原因应点明格式问题：${handle.getInactiveDetail()}",
-            )
+            assertTrue(handle.getInactiveDetail().isNotBlank(), "拒绝时应提供原因")
         }
+        assertEquals(List(illegal.size) { RegistrationIssue.INVALID_DOMAIN }, errors)
         assertTrue(host.domains().isEmpty(), "被拒的域不得出现在注册表里")
     }
 
@@ -271,8 +272,6 @@ class BusinessManifestStrongTypingTest {
     @Test
     fun `动作名重复被拒绝注册并记错误`() {
         val host = newHost()
-        val errors = ArrayList<String>()
-        host.error = { errors.add(it) }
 
         val handle = host.register(
             TypedProvider("activity") {
@@ -283,7 +282,8 @@ class BusinessManifestStrongTypingTest {
         assertFalse(handle.getActive(), "动作名重复应拒绝注册")
         assertEquals(Registration.InactiveReason.INVALID, handle.getInactiveReason())
         assertTrue(handle.getInactiveDetail().contains("start"), "失效原因应点名重复的动作：${handle.getInactiveDetail()}")
-        assertTrue(errors.any { it.contains("动作名重复") }, "必须记 ERROR：$errors")
+        assertEquals(listOf(RegistrationIssue.DUPLICATE_ACTIONS), errors)
+        assertTrue(warnings.isEmpty())
         assertTrue(host.domains().isEmpty(), "被拒的域不得写入注册表")
     }
 
@@ -317,8 +317,6 @@ class BusinessManifestStrongTypingTest {
     @Test
     fun `apiVersion 不匹配时降级而非拒绝`() {
         val host = newHost()
-        val warnings = ArrayList<String>()
-        host.warn = { warnings.add(it) }
 
         val future = DomainManifest(
             DomainManifest.CURRENT_API_VERSION + 1,
@@ -332,7 +330,8 @@ class BusinessManifestStrongTypingTest {
         val handle = host.register(TypedProvider("activity") { future })
 
         assertTrue(handle.getActive(), "版本不支持不得拒绝注册：${handle.getInactiveDetail()}")
-        assertTrue(warnings.any { it.contains("apiVersion") }, "必须记 WARN：$warnings")
+        assertEquals(listOf(RegistrationIssue.UNSUPPORTED_VERSION), warnings)
+        assertTrue(errors.isEmpty())
 
         val domain = domainOf(host.manifest(), "activity")
         assertEquals(false, domain["specDeclared"], "降级后应标 specDeclared=false")
@@ -345,8 +344,6 @@ class BusinessManifestStrongTypingTest {
     @Test
     fun `未声明风险的动作按 WRITE 处理并告警`() {
         val host = newHost()
-        val warnings = ArrayList<String>()
-        host.warn = { warnings.add(it) }
 
         host.register(
             TypedProvider("demo") {
@@ -361,7 +358,8 @@ class BusinessManifestStrongTypingTest {
         )
 
         assertEquals("WRITE", actionOf(domainOf(host.manifest(), "demo"), "op")["risk"], "未声明风险默认 WRITE")
-        assertTrue(warnings.any { it.contains("风险") }, "必须记 WARN：$warnings")
+        assertEquals(listOf(RegistrationIssue.UNDECLARED_RISK), warnings)
+        assertTrue(errors.isEmpty())
     }
 
     /** manifest() 抛异常的域：注册不失败（动作往往仍可用），聚合里呈现 error 且隔离于其它域。 */

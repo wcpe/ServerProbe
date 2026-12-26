@@ -1,10 +1,13 @@
 package top.wcpe.mc.plugin.serverprobe.core.control
 
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.Calendar
 import java.util.Date
 import java.util.GregorianCalendar
@@ -19,10 +22,12 @@ import java.util.TimeZone
  */
 class ControlPlaneModeDeciderTest {
 
+    @TempDir
+    lateinit var dir: Path
+
     /** 有合法身份文件 → 托管模式，且无需迁移（配置文件里已无 `bridge` 段）。 */
     @Test
     fun `合法身份直接进入托管模式`() {
-        val dir = Files.createTempDirectory("probe-mode-managed")
         val identity = sample()
         IdentityFileStore.write(dir.resolve("agent-identity.json"), identity)
         Files.write(dir.resolve("config.yml"), "collect-period-ticks: 100\n".toByteArray(Charsets.UTF_8))
@@ -38,7 +43,6 @@ class ControlPlaneModeDeciderTest {
     /** 无身份文件 + 可迁移桥段 → 自动迁移后托管。 */
     @Test
     fun `无身份且有可迁移桥段时自动迁移并托管`() {
-        val dir = Files.createTempDirectory("probe-mode-migrate")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val identityFile = dir.resolve("agent-identity.json")
@@ -48,15 +52,14 @@ class ControlPlaneModeDeciderTest {
         assertTrue(decision is ControlPlaneModeDecider.Decision.Managed, "迁移成功应进入托管，实际:$decision")
         val managed = decision as ControlPlaneModeDecider.Decision.Managed
         assertEquals("instance-abc", managed.identity.instanceId)
-        assertTrue(managed.migration != null, "应带回迁移结果（供上报事件）")
-        assertTrue(Files.exists(identityFile), "身份文件应已落盘")
-        assertFalse(BridgeSection.exists(String(Files.readAllBytes(config), Charsets.UTF_8)), "配置里的段应被移除")
+        assertTrue(managed.migration?.bridgeRemoved == true, "应报告段移除")
+        assertTrue(Files.isRegularFile(config))
+        assertEquals(managed.copy(migration = null), ControlPlaneModeDecider.decide(identityFile, config, FIXED_TIME))
     }
 
     /** 身份存在但配置仍残留桥段（上次迁移中断）→ 托管 + 补做清理。 */
     @Test
     fun `托管模式补做残留迁移清理`() {
-        val dir = Files.createTempDirectory("probe-mode-residual")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val identityFile = dir.resolve("agent-identity.json")
@@ -76,15 +79,15 @@ class ControlPlaneModeDeciderTest {
         val decision = ControlPlaneModeDecider.decide(identityFile, config, FIXED_TIME)
 
         val managed = decision as ControlPlaneModeDecider.Decision.Managed
-        assertTrue(managed.migration != null, "应补做残留清理")
-        assertFalse(BridgeSection.exists(String(Files.readAllBytes(config), Charsets.UTF_8)), "残留段应被移除")
+        assertTrue(managed.migration?.bridgeRemoved == true, "应补做残留清理")
+        assertTrue(Files.isRegularFile(config))
+        assertEquals(managed.copy(migration = null), ControlPlaneModeDecider.decide(identityFile, config, FIXED_TIME))
         assertEquals(existing, managed.identity, "已有身份不得被改写")
     }
 
     /** 既无身份也无桥段 → 独立模式（与改造前完全一致）。 */
     @Test
     fun `无身份也无桥段时为独立模式`() {
-        val dir = Files.createTempDirectory("probe-mode-standalone")
 
         val decision = ControlPlaneModeDecider.decide(
             dir.resolve("agent-identity.json"),
@@ -101,7 +104,6 @@ class ControlPlaneModeDeciderTest {
     /** 截断的身份文件 → 独立模式 + 明确原因，且不擅自迁移、不覆盖损坏文件（半写防御）。 */
     @Test
     fun `截断身份文件降级独立且不迁移`() {
-        val dir = Files.createTempDirectory("probe-mode-corrupt")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val identityFile = dir.resolve("agent-identity.json")
@@ -113,14 +115,13 @@ class ControlPlaneModeDeciderTest {
         val standalone = decision as ControlPlaneModeDecider.Decision.Standalone
         assertEquals(ControlPlaneModeDecider.StandaloneReason.CORRUPT_IDENTITY, standalone.reason)
         assertTrue(standalone.detail.contains("解析失败"), "应说明解析失败，实际:${standalone.detail}")
-        assertEquals(broken, String(Files.readAllBytes(identityFile), Charsets.UTF_8), "损坏文件不得被覆盖")
-        assertTrue(BridgeSection.exists(String(Files.readAllBytes(config), Charsets.UTF_8)), "损坏时不得擅自迁移")
+        assertArrayEquals(broken.toByteArray(), Files.readAllBytes(identityFile), "损坏文件不得被覆盖")
+        assertArrayEquals(BRIDGE_CONFIG.toByteArray(), Files.readAllBytes(config), "损坏时不得擅自迁移")
     }
 
     /** 未知 schemaVersion → 独立模式，告警必须明确说"版本未知"（不允许静默）。 */
     @Test
     fun `未知版本降级独立并说明版本未知`() {
-        val dir = Files.createTempDirectory("probe-mode-version")
         val identityFile = dir.resolve("agent-identity.json")
         Files.write(
             identityFile,
@@ -138,7 +139,6 @@ class ControlPlaneModeDeciderTest {
     /** 桥段启用但三要素不齐 → 独立模式 + WARN 语义（不迁移）。 */
     @Test
     fun `桥段字段不齐时保持独立且不迁移`() {
-        val dir = Files.createTempDirectory("probe-mode-incomplete")
         val config = dir.resolve("config.yml")
         Files.write(config, "bridge:\n  enabled: true\n  url: \"ws://h:1/ws\"\n".toByteArray(Charsets.UTF_8))
         val identityFile = dir.resolve("agent-identity.json")
@@ -153,7 +153,6 @@ class ControlPlaneModeDeciderTest {
     /** 默认模板形态（bridge 段存在但 enabled=false、字段全空）→ 独立模式，不迁移也不告警为"字段不齐"。 */
     @Test
     fun `默认模板的空桥段视为独立部署`() {
-        val dir = Files.createTempDirectory("probe-mode-default")
         val config = dir.resolve("config.yml")
         Files.write(
             config,

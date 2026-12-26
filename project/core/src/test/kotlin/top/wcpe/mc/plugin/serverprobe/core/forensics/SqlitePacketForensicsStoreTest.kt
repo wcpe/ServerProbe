@@ -12,6 +12,7 @@ import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
@@ -22,17 +23,16 @@ class SqlitePacketForensicsStoreTest {
     @Test
     @DisplayName("异步单写后可按游标分页查询")
     fun asyncSingleWriterReturnsCursorPages(@TempDir directory: Path) {
-        val warnings = mutableListOf<String>()
         SqlitePacketForensicsStore(
             directory.resolve("packets.db"),
             batchSize = 2,
-            hooks = SqlitePacketForensicsStore.Hooks(onWarning = warnings::add, nowMs = { 4_000 }),
+            hooks = SqlitePacketForensicsStore.Hooks(nowMs = { 4_000 }),
         ).use { store ->
             assertTrue(store.awaitReady(), store.status().unavailableReason)
             store.enqueue(observation(1_000))
             store.enqueue(observation(2_000))
             store.enqueue(observation(3_000))
-            assertTrue(store.awaitIdle(), "$warnings ${store.status().unavailableReason}")
+            assertTrue(store.awaitIdle(), store.status().unavailableReason)
 
             val first = store.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(4_000).limit(2).build())
             assertEquals(listOf(3_000L, 2_000L), first.records.map { it.capturedAtMs })
@@ -205,22 +205,32 @@ class SqlitePacketForensicsStoreTest {
     @Test
     @DisplayName("驱动缺失时明确降级")
     fun missingDriverDegradesClearly(@TempDir directory: Path) {
-        val warnings = mutableListOf<String>()
+        val db = directory.resolve("packets.db")
+        val attempts = AtomicInteger()
+        val warnings = AtomicInteger()
+        val warned = CountDownLatch(1)
         SqlitePacketForensicsStore(
-            databasePath = directory.resolve("packets.db"),
+            databasePath = db,
             hooks = SqlitePacketForensicsStore.Hooks(
-                driverLoader = { throw ClassNotFoundException("org.sqlite.JDBC") },
-                onWarning = warnings::add,
+                driverLoader = {
+                    attempts.incrementAndGet()
+                    throw ClassNotFoundException("org.sqlite.JDBC")
+                },
+                onWarning = {
+                    warnings.incrementAndGet()
+                    warned.countDown()
+                },
             ),
         ).use { store ->
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-            while (warnings.isEmpty() && System.nanoTime() < deadline) {
-                Thread.sleep(10)
-            }
+            assertTrue(warned.await(5, TimeUnit.SECONDS), "驱动加载失败后应通知调用方")
+            assertFalse(store.isPreparing())
             assertFalse(store.status().available)
+            assertFalse(store.status().unavailableReason.isNullOrBlank())
             assertFalse(store.enqueue(observation(1_000)))
-            assertTrue(warnings.single().contains("SQLite JDBC 驱动"), "应明确报告驱动缺失，实际告警=$warnings")
         }
+        assertEquals(1, attempts.get())
+        assertEquals(1, warnings.get())
+        assertFalse(Files.exists(db), "驱动缺失时不应继续建库")
     }
 
     @Test

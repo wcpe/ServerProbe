@@ -65,7 +65,7 @@ class EventSpillStoreTest {
             store.resetReplay()
             val replayed = store.next()
             assertNotNull(replayed, "未确认记录必须能被重放")
-            assertTrue(replayed!!.payload.contains("\"index\":1"), "重放的应是未确认的那条")
+            assertEquals(second!!.payload, replayed!!.payload, "重放的应是未确认的那条")
         } finally {
             store.shutdown()
         }
@@ -114,13 +114,23 @@ class EventSpillStoreTest {
     @Test
     fun `装载时截断半截尾行`(@TempDir dir: File) {
         val data = File(dir, "spill.jsonl")
-        data.writeText("{\"type\":\"event\"}\n{\"type\":\"ev")
+        val complete = frame(1)
+        val writer = EventSpillStore(settings(dir))
+        writer.load()
+        try {
+            assertTrue(writer.append(complete))
+            writer.flushForTest()
+        } finally {
+            writer.shutdown()
+        }
+        val validLength = data.length()
+        data.appendText("{\"type\":\"ev")
         val store = EventSpillStore(settings(dir))
         store.load()
         try {
-            // 截断后只剩完整的一行(该行内容不是本类可解码的形态则 next 返回 null,但不崩)
-            assertTrue(data.length() > 0, "完整行应保留")
-            assertTrue(data.readText().endsWith("\n"), "文件应以换行结尾")
+            assertEquals(validLength, data.length(), "应恰好截去损坏的尾行")
+            assertEquals(complete.payload, store.next()?.payload)
+            assertNull(store.next(), "残行不得回放")
         } finally {
             store.shutdown()
         }

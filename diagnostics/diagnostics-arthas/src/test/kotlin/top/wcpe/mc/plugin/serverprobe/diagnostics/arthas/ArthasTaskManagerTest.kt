@@ -9,6 +9,7 @@ import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -37,7 +38,7 @@ class ArthasTaskManagerTest {
         val started = CountDownLatch(1)
         val tasks = ArthasTaskManager(ArthasCommandRunner { _, _ ->
             started.countDown()
-            Thread.sleep(TimeUnit.SECONDS.toMillis(10))
+            CountDownLatch(1).await()
         })
         try {
             val task = tasks.submit(ArthasCommandRequest("trace A m", 5_000))
@@ -52,33 +53,38 @@ class ArthasTaskManagerTest {
     @Test
     fun `超时中断后保留超时状态而非误标为取消`() {
         val started = CountDownLatch(1)
-        val tasks = ArthasTaskManager(ArthasCommandRunner { _, _ ->
+        val interrupted = CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        val executor = worker.awaitStart(started)
+        val runner = ArthasCommandRunner { _, _ ->
             started.countDown()
-            Thread.sleep(TimeUnit.SECONDS.toMillis(10))
-        })
-        try {
+            try {
+                CountDownLatch(1).await()
+            } catch (error: InterruptedException) {
+                interrupted.countDown()
+                throw error
+            }
+        }
+        ArthasTaskManager(runner, executor = executor).use { tasks ->
             val task = tasks.submit(ArthasCommandRequest("watch A m", 20))
-            assertTrue(started.await(1, TimeUnit.SECONDS))
-            waitFor(tasks, task.taskId)
-
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS))
+            // 同一执行器上的下一项完成时，原运行器已经退出并尝试写回终态。
+            worker.submit {}.get(5, TimeUnit.SECONDS)
             assertEquals(ArthasTaskState.TIMED_OUT, tasks.status(task.taskId).state)
-        } finally {
-            tasks.close()
         }
     }
 
     @Test
     fun `完成任务超过保留期后自动清理`() {
         val tasks = ArthasTaskManager(
-            ArthasCommandRunner { _, _ -> Unit },
-            settings = ArthasTaskSettings(completionRetentionMillis = 1),
+            ArthasCommandRunner { _, _ -> },
             executor = InlineExecutorService(),
         )
         try {
             val task = tasks.submit(ArthasCommandRequest("sc *", 0))
-            waitFor(tasks, task.taskId)
-            Thread.sleep(2)
             tasks.cleanupCompleted()
+            assertEquals(ArthasTaskState.SUCCEEDED, tasks.status(task.taskId).state)
+            tasks.expireCompleted()
 
             assertEquals(ArthasTaskState.FAILED, tasks.status(task.taskId).state)
         } finally {
@@ -135,17 +141,17 @@ class ArthasTaskManagerTest {
         val gate = CountDownLatch(1)
         val records = CopyOnWriteArrayList<ArthasAuditRecord>()
         val runner = ArthasCommandRunner { _, _ -> started.countDown(); gate.await() }
-        val settings = ArthasTaskSettings(maxConcurrent = 1, completionRetentionMillis = 200)
-        ArthasTaskManager(runner, settings, audit = { records.add(it) }).use { tasks ->
+        val audited = CountDownLatch(2)
+        val settings = ArthasTaskSettings(maxConcurrent = 1)
+        ArthasTaskManager(runner, settings, audit = { records.add(it); audited.countDown() }).use { tasks ->
             val active = tasks.submit(ArthasCommandRequest("运行中", 0)).taskId
             assertTrue(started.await(5, TimeUnit.SECONDS))
             val cancelled = tasks.submit(ArthasCommandRequest("排队取消", 0)).taskId
             val timed = tasks.submit(ArthasCommandRequest("排队超时", 25)).taskId
             repeat(2) { assertEquals(ArthasTaskState.CANCELLED, tasks.cancel(cancelled).state) }
-            waitFor(tasks, timed)
+            assertTrue(audited.await(5, TimeUnit.SECONDS))
             assertEquals(ArthasTaskState.TIMED_OUT, tasks.status(timed).state)
-            Thread.sleep(250)
-            tasks.cleanupCompleted()
+            tasks.expireCompleted()
             assertEquals(ArthasTaskState.FAILED, tasks.status(cancelled).state)
             assertEquals(ArthasTaskState.FAILED, tasks.status(timed).state)
             assertEquals(ArthasTaskState.RUNNING, tasks.status(active).state)
@@ -157,7 +163,7 @@ class ArthasTaskManagerTest {
 
     @Test
     fun `中断后正常返回或抛错均不能覆盖超时或取消`() {
-        for (timeout in listOf(0L, 250L)) {
+        for (timeout in listOf(0L, 20L)) {
             val started = CountDownLatch(1)
             val records = CopyOnWriteArrayList<ArthasAuditRecord>()
             val audited = CountDownLatch(1)
@@ -170,7 +176,7 @@ class ArthasTaskManagerTest {
                     check(timeout > 0) { interrupted }
                 }
             }
-            ArthasTaskManager(runner, audit = { records.add(it); audited.countDown() }, executor = pool).use { tasks ->
+            ArthasTaskManager(runner, audit = { records.add(it); audited.countDown() }, executor = pool.awaitStart(started)).use { tasks ->
                 val id = tasks.submit(ArthasCommandRequest("运行中", timeout)).taskId
                 assertTrue(started.await(5, TimeUnit.SECONDS))
                 val expected = if (timeout == 0L) ArthasTaskState.CANCELLED else ArthasTaskState.TIMED_OUT
@@ -252,7 +258,7 @@ class ArthasTaskManagerTest {
     @Test
     fun `总输出按实际写入截断并拒绝新任务且清理后可再用`() {
         val runner = ArthasCommandRunner { command, output -> output.append(command) }
-        val settings = ArthasTaskSettings(maxConcurrent = 1, maxOutputChars = 5, completionRetentionMillis = 200)
+        val settings = ArthasTaskSettings(maxConcurrent = 1, maxOutputChars = 5)
         ArthasTaskManager(runner, settings, executor = InlineExecutorService()).use { tasks ->
             val request = ArthasCommandRequest("abc", 0)
             val first = tasks.submit(request)
@@ -264,8 +270,7 @@ class ArthasTaskManagerTest {
             val rejected = tasks.submit(request)
             assertEquals(ArthasTaskState.FAILED, rejected.state)
             assertTrue(rejected.taskId.isEmpty() && rejected.message.contains("输出"))
-            Thread.sleep(250)
-            tasks.cleanupCompleted()
+            tasks.expireCompleted()
             assertEquals(ArthasTaskState.SUCCEEDED, tasks.submit(request).state)
         }
     }
@@ -317,17 +322,18 @@ class ArthasTaskManagerTest {
         }
     }
 
-    /**
-     * 等待任务离开 RUNNING / QUEUED。**仅供必须走真实线程池的异步用例**（取消、超时）使用：
-     * 断言终态的用例请改用 [InlineExecutorService]，让终态在 `submit` 返回前就已落定。
-     *
-     * 预算取 5s：CI 共享 runner 上工作线程被延迟调度可达数百毫秒，原先 500ms 的预算会让断言
-     * 在状态仍是 RUNNING 时就执行——CI 覆盖率 job 因此出现过偶发假红。
-     */
-    private fun waitFor(tasks: ArthasTaskManager, taskId: String) {
-        repeat(500) {
-            if (tasks.status(taskId).state != ArthasTaskState.RUNNING && tasks.status(taskId).state != ArthasTaskState.QUEUED) return
-            Thread.sleep(10)
+    /** 模拟默认保留期结束，生产定时器仍使用真实时钟。 */
+    private fun ArthasTaskManager.expireCompleted() =
+        cleanupCompleted(System.currentTimeMillis() + ArthasTaskSettings().completionRetentionMillis)
+
+    /** 计时包含排队时间。先确认已进入运行器，避免将运行中断和排队超时混为一谈。 */
+    private fun ExecutorService.awaitStart(started: CountDownLatch): ExecutorService {
+        val worker = this
+        return object : ExecutorService by worker {
+            override fun execute(command: Runnable) {
+                worker.execute(command)
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+            }
         }
     }
 

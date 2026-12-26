@@ -103,7 +103,7 @@ class ArthasTaskManager(
     )
     private val timeouts = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private val cleanup = settings.completionRetentionMillis.takeIf { it > 0 }?.let { retention ->
-        timeouts.scheduleWithFixedDelay(::cleanupCompleted, retention, retention, TimeUnit.MILLISECONDS)
+        timeouts.scheduleWithFixedDelay({ cleanupCompleted() }, retention, retention, TimeUnit.MILLISECONDS)
     }
 
     override fun submit(request: ArthasCommandRequest): ArthasTaskSnapshot {
@@ -249,9 +249,9 @@ class ArthasTaskManager(
     }
 
     /** 清理已完成且超过保留期的任务，运行中任务绝不移除。 */
-    internal fun cleanupCompleted() {
+    internal fun cleanupCompleted(nowMillis: Long = System.currentTimeMillis()) {
         if (settings.completionRetentionMillis == 0L) return
-        val deadline = System.currentTimeMillis() - settings.completionRetentionMillis
+        val deadline = nowMillis - settings.completionRetentionMillis
         val removed = synchronized(tasks) {
             tasks.values.filter { it.completedAtMillis in 1..deadline }.onEach { tasks.remove(it.id) }
         }

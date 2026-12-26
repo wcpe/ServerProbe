@@ -1,10 +1,13 @@
 package top.wcpe.mc.plugin.serverprobe.core.control
 
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.Calendar
 import java.util.Date
 import java.util.GregorianCalendar
@@ -19,10 +22,12 @@ import java.util.TimeZone
  */
 class IdentityMigrationFailureTest {
 
+    @TempDir
+    lateinit var dir: Path
+
     /** 身份文件不可写（父路径被同名普通文件占据）→ 迁移在第一步就失败，配置保持原样。 */
     @Test
     fun `身份文件写入失败时配置不被改动`() {
-        val dir = Files.createTempDirectory("probe-migrate-fail-identity")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         // 用一个同名普通文件占住身份文件的父路径,制造"目录创建失败"
@@ -34,13 +39,12 @@ class IdentityMigrationFailureTest {
         assertTrue(outcome is IdentityMigration.Outcome.Failed, "应报告失败而非抛出，实际:$outcome")
         val failed = outcome as IdentityMigration.Outcome.Failed
         assertFalse(failed.identityWritten, "身份未写入，调用方据此保持独立模式")
-        assertEquals(BRIDGE_CONFIG, String(Files.readAllBytes(config), Charsets.UTF_8), "配置不得被改动")
+        assertArrayEquals(BRIDGE_CONFIG.toByteArray(), Files.readAllBytes(config), "配置不得被改动")
     }
 
     /** 故障消除后重跑：迁移正常完成，终态与一次跑完一致（幂等收口）。 */
     @Test
     fun `故障消除后重跑收敛到同一终态`() {
-        val dir = Files.createTempDirectory("probe-migrate-recover")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val blocker = dir.resolve("blocked")
@@ -58,8 +62,10 @@ class IdentityMigrationFailureTest {
         val outcome = IdentityMigration.migrate(config, recovered, null, FIXED_TIME)
 
         assertTrue(outcome is IdentityMigration.Outcome.Migrated, "重跑应成功，实际:$outcome")
-        assertFalse(BridgeSection.exists(String(Files.readAllBytes(config), Charsets.UTF_8)), "段应被移除")
-        assertTrue(Files.exists(recovered), "身份文件应已落盘")
+        val identity = (IdentityFileStore.read(recovered) as IdentityLoadResult.Loaded).identity
+        assertEquals((outcome as IdentityMigration.Outcome.Migrated).identity, identity)
+        assertTrue(Files.isRegularFile(config))
+        assertEquals(IdentityMigration.Outcome.NoBridgeSection, IdentityMigration.migrate(config, recovered, identity, FIXED_TIME))
     }
 
     private companion object {
