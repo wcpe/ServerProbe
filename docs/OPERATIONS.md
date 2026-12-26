@@ -2,7 +2,7 @@
 
 > 部署、升级、备份恢复、回滚、排障的操作指南。运维方式变化时更新。
 >
-> 版本状态：`v0.9.0` 已正式发布（2026-12-21）；FR-49 与 FR-52 已登记为 `已交付@v0.9.0`。FR-50/FR-51 的实现已随版本发布，但字段级契约与三轮性能复测仍明确留待后续补齐。正式 Release 附带构建 jar；BungeeCord b2119、Folia 双区和存储回退证据见发布工作流结果。
+> [最新正式版](https://github.com/wcpe/ServerProbe/releases/latest)提供发行 jar 与 `SHA256SUMS.txt`。升级前请查看[更新日志](../CHANGELOG.md)，各版本的真机验收结果见 [Release 工作流](https://github.com/wcpe/ServerProbe/actions/workflows/release.yml)。
 
 ---
 
