@@ -10,6 +10,8 @@ import org.junit.jupiter.api.io.TempDir
 import top.wcpe.mc.plugin.serverprobe.core.json.JsonObject
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** 原生诊断工具必须只返回有界、可序列化的诊断数据。 */
 class NativeMcpToolProviderTest {
@@ -40,43 +42,47 @@ class NativeMcpToolProviderTest {
     /** 线程过滤：名称子串命中标记线程、未命中时列表为空、状态过滤叠加生效。 */
     @Test
     fun `线程工具按名称与状态过滤`() {
-        val marker = Thread({ Thread.sleep(5_000) }, "Fr50FilterMarker-Probe")
-        marker.isDaemon = true
-        marker.start()
+        fun args(values: Map<String, Any?>): JsonObject = object : JsonObject {
+            override fun getRaw(key: String): Any? = values[key]
+            override fun getString(key: String, default: String): String = values[key]?.toString() ?: default
+            override fun getInt(key: String, default: Int): Int = default
+            override fun getLong(key: String, default: Long): Long = default
+            override fun getDouble(key: String, default: Double): Double = default
+            override fun getBoolean(key: String, default: Boolean): Boolean = default
+            override fun getStringList(key: String): List<String> = emptyList()
+            override fun contains(key: String): Boolean = values.containsKey(key)
+            override fun getObject(key: String): JsonObject? = null
+        }
+
+        // 由标记线程同步抓取自己的转储，采集期间它必然处于 RUNNABLE。
+        val markerName = "Fr50FilterMarker-Probe"
+        val worker = Executors.newSingleThreadExecutor { Thread(it, markerName) }
+        fun query(tool: String, filters: Map<String, Any?>) =
+            worker.submit<Map<String, Any?>> { provider.call(tool, args(filters)) }.get(5, TimeUnit.SECONDS)
+
+        val match = mapOf("nameContains" to "fr50filtermarker")
         try {
-            fun args(values: Map<String, Any?>): JsonObject = object : JsonObject {
-                override fun getRaw(key: String): Any? = values[key]
-                override fun getString(key: String, default: String): String = values[key]?.toString() ?: default
-                override fun getInt(key: String, default: Int): Int = default
-                override fun getLong(key: String, default: Long): Long = default
-                override fun getDouble(key: String, default: Double): Double = default
-                override fun getBoolean(key: String, default: Boolean): Boolean = default
-                override fun getStringList(key: String): List<String> = emptyList()
-                override fun contains(key: String): Boolean = values.containsKey(key)
-                override fun getObject(key: String): JsonObject? = null
-            }
+            val rows = query("thread_dump", match)["threads"] as List<*>
+            assertEquals(markerName, (rows.single() as Map<*, *>)["name"])
 
-            val hit = provider.call("thread_dump", args(mapOf("nameContains" to "fr50filtermarker")))
-            val rows = hit["threads"] as List<*>
-            assertTrue(rows.any { (it as Map<*, *>)["name"] == "Fr50FilterMarker-Probe" }, "名称过滤应命中标记线程")
-            assertTrue(rows.all { ((it as Map<*, *>)["name"] as String).lowercase().contains("fr50filtermarker") })
+            val miss = query("thread_dump", mapOf("nameContains" to "不存在的线程名xyz"))
+            assertTrue((miss["threads"] as List<*>).isEmpty())
 
-            val miss = provider.call("thread_dump", args(mapOf("nameContains" to "不存在的线程名xyz")))
-            assertTrue((miss["threads"] as List<*>).isEmpty(), "未命中时列表应为空")
+            val running = query("thread_dump", match + ("state" to "RUNNABLE"))["threads"] as List<*>
+            val stateMatch = running.single() as Map<*, *>
+            assertEquals(markerName, stateMatch["name"])
+            assertEquals("RUNNABLE", stateMatch["state"])
+            val waiting = query("thread_dump", match + ("state" to "WAITING"))["threads"] as List<*>
+            assertTrue(waiting.isEmpty(), "不符合状态的同名线程应被排除")
 
-            val stateFiltered = provider.call("thread_dump", args(mapOf("state" to "TIMED_WAITING")))
-            assertTrue((stateFiltered["threads"] as List<*>).all {
-                ((it as Map<*, *>)["state"] as String) == "TIMED_WAITING"
-            }, "状态过滤应只保留匹配状态")
-
-            val topFiltered = provider.call("thread_top", args(mapOf("nameContains" to "fr50filtermarker")))
-            if (topFiltered["available"] == true) {
-                assertTrue((topFiltered["threads"] as List<*>).all {
-                    ((it as Map<*, *>)["name"] as String).lowercase().contains("fr50filtermarker")
-                }, "thread_top 过滤应同样生效")
+            val top = query("thread_top", match)
+            if (top["available"] == true) {
+                val cpu = (top["threads"] as List<*>).single() as Map<*, *>
+                assertEquals(markerName, cpu["name"])
             }
         } finally {
-            marker.interrupt()
+            worker.shutdownNow()
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS))
         }
     }
 

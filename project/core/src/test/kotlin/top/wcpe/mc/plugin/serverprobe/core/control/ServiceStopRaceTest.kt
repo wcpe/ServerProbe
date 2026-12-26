@@ -16,7 +16,7 @@ import top.wcpe.mc.plugin.serverprobe.core.config.ManagedConfigService
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.mcp.McpBridgeService
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /**
@@ -57,17 +57,17 @@ class ServiceStopRaceTest {
         val service = MetricPushService()
         service.commandRegistry = registry
         service.modeService = ControlPlaneModeService()
-        val booted = CountDownLatch(1)
-        service.modeReadiness = { booted.countDown() }
+        val bootstrap = CompletableFuture<Thread>()
+        service.modeReadiness = { bootstrap.complete(Thread.currentThread()) }
 
-        service.start()
-        assertTrue(booted.await(WAIT_MS, TimeUnit.MILLISECONDS), "装配线程应当启动")
-        assertTrue(
-            awaitCondition { registry.dispatchCoreAction(command(METRICS_NOW)) != null },
-            "托管模式下应当注册 metrics_now",
-        )
-
-        service.stop()
+        try {
+            service.start()
+            awaitBootstrap(bootstrap)
+            assertNotNull(registry.dispatchCoreAction(command(METRICS_NOW)), "托管模式下应当注册 metrics_now")
+            assertTrue(threadAlive(METRIC_PUSH_THREAD), "装配完成后应启动推送线程")
+        } finally {
+            service.stop()
+        }
 
         assertNull(registry.dispatchCoreAction(command(METRICS_NOW)), "stop 后不得再分发 metrics_now")
         assertFalse(threadAlive(METRIC_PUSH_THREAD), "stop 后不得留下推送线程")
@@ -81,14 +81,14 @@ class ServiceStopRaceTest {
         val service = MetricPushService()
         service.commandRegistry = registry
         service.modeService = ControlPlaneModeService()
-        val booted = CountDownLatch(1)
-        service.modeReadiness = { booted.countDown() }
+        val bootstrap = CompletableFuture<Thread>()
+        service.modeReadiness = { bootstrap.complete(Thread.currentThread()) }
 
         service.stop()
         service.start()
 
-        assertTrue(booted.await(WAIT_MS, TimeUnit.MILLISECONDS), "装配线程应当启动（否则本用例无意义）")
-        assertTrue(awaitCondition { !threadAlive(METRIC_PUSH_THREAD) }, "stop 先到后不得起推送线程")
+        awaitBootstrap(bootstrap)
+        assertFalse(threadAlive(METRIC_PUSH_THREAD), "stop 先到后不得起推送线程")
         assertNull(registry.dispatchCoreAction(command(METRICS_NOW)), "stop 先到后不得注册 metrics_now")
     }
 
@@ -117,14 +117,14 @@ class ServiceStopRaceTest {
         val service = ManagedConfigService()
         service.commandRegistry = registry
         service.modeService = ControlPlaneModeService()
-        val booted = CountDownLatch(1)
-        service.modeReadiness = { booted.countDown() }
+        val bootstrap = CompletableFuture<Thread>()
+        service.modeReadiness = { bootstrap.complete(Thread.currentThread()) }
 
         service.stop()
         service.start()
 
-        assertTrue(booted.await(WAIT_MS, TimeUnit.MILLISECONDS), "装配线程应当启动（否则本用例无意义）")
-        assertTrue(awaitCondition { !threadAlive(CONFIG_STATE_THREAD) }, "stop 先到后不得起上报线程")
+        awaitBootstrap(bootstrap)
+        assertFalse(threadAlive(CONFIG_STATE_THREAD), "stop 先到后不得起上报线程")
         assertNull(registry.dispatchCoreAction(command(CONFIG_PUSH)), "stop 先到后不得注册 config_push")
     }
 
@@ -170,14 +170,11 @@ class ServiceStopRaceTest {
     /** 构造一条只用于分发的命令（执行体会失败，但“能不能被分发”才是本类要验的）。 */
     private fun command(action: String): BridgeCommand = BridgeCommand(action, "", "", "req-$action")
 
-    /** 有界等待条件成立；超时返回 false，让用例明确报错而不是隐式通过。 */
-    private fun awaitCondition(timeoutMs: Long = WAIT_MS, condition: () -> Boolean): Boolean {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (System.nanoTime() < deadline) {
-            if (condition()) return true
-            Thread.sleep(POLL_MS)
-        }
-        return condition()
+    /** readiness 在装配开始时触发。等实际装配线程退出后再校验注册或停止的结果。 */
+    private fun awaitBootstrap(bootstrap: CompletableFuture<Thread>) {
+        val thread = bootstrap.get(WAIT_MS, TimeUnit.MILLISECONDS)
+        thread.join(WAIT_MS)
+        assertFalse(thread.isAlive, "装配线程未结束")
     }
 
     private fun threadAlive(name: String): Boolean =
@@ -185,7 +182,6 @@ class ServiceStopRaceTest {
 
     private companion object {
         private const val WAIT_MS = 2_000L
-        private const val POLL_MS = 20L
         private const val METRICS_NOW = "metrics_now"
         private const val CONFIG_PUSH = "config_push"
         private const val MCP_ACTION = "mcp"

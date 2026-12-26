@@ -11,6 +11,7 @@ import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -21,9 +22,10 @@ class InstrumentationChainTest {
     @EnabledOnOs(OS.LINUX)
     fun `子进程保持输出管道打开或提前关闭都受同一时限约束且进程被回收`(@TempDir dir: Path) {
         for (redirect in listOf("", "1>&- 2>&-")) {
-            val script = helper(dir, "printf '%s' $$ > \"${'$'}2.pid\"\nexec sleep 2 $redirect")
+            val script = helper(dir, "printf '%s' $$ > \"${'$'}2.pid\"\nread -r line $redirect")
             val result = SubprocessAttacher({ script }, 250).attach(script)
-            assertTrue(!result.successful && result.message.contains("250ms"), result.message)
+            assertEquals(false, result.successful)
+            assertEquals("helper 进程 250ms 内未退出", result.message)
             val pid = Files.readAllLines(dir.resolve("helper.pid")).single()
             assertTrue(Files.notExists(Paths.get("/proc", pid)), "子进程仍存活：$pid")
         }
@@ -32,18 +34,24 @@ class InstrumentationChainTest {
     @Test
     @EnabledOnOs(OS.LINUX)
     fun `等待被中断时回收子进程并恢复调用线程中断标记`(@TempDir dir: Path) {
-        val script = helper(dir, "printf '%s' $$ > \"${'$'}2.pid\"\nexec sleep 5")
+        val script = helper(dir, "printf '%s' $$ > \"${'$'}2.pid\"\nread -r line")
         val interrupted = AtomicBoolean()
         val worker = Thread {
             val result = SubprocessAttacher({ script }, 10_000).attach(script)
             interrupted.set(!result.successful && Thread.currentThread().isInterrupted)
         }
-        worker.start()
         val pidFile = dir.resolve("helper.pid")
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-        while (Files.notExists(pidFile) && System.nanoTime() < deadline) Thread.sleep(5)
-        worker.interrupt()
-        worker.join(2_000)
+        dir.fileSystem.newWatchService().use { watcher ->
+            dir.register(watcher, ENTRY_MODIFY)
+            worker.start()
+            try {
+                val changed = watcher.poll(5, TimeUnit.SECONDS) ?: error("子进程未写入 PID")
+                assertTrue(changed.pollEvents().any { it.context() == pidFile.fileName })
+            } finally {
+                worker.interrupt()
+                worker.join(5_000)
+            }
+        }
         assertTrue(interrupted.get())
         val pid = Files.readAllLines(pidFile).single()
         assertTrue(Files.notExists(Paths.get("/proc", pid)))
