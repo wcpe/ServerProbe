@@ -7,6 +7,10 @@ import top.wcpe.mc.plugin.serverprobe.core.bridge.event.BridgeEventPublisher
 import top.wcpe.mc.plugin.serverprobe.core.bridge.event.EventPolicy
 import top.wcpe.mc.plugin.serverprobe.core.config.ChunkSettings
 import top.wcpe.mc.plugin.serverprobe.core.config.LineSettings
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -53,6 +57,7 @@ object BackfillBenchmark {
         /** 每批之间的读取停顿；0 = 最坏情况（DB 已在内存、全速灌入，不留给消费者任何喘息）。 */
         dbBatchPauseMs: Long = DB_BATCH_PAUSE_MS,
     ): Report {
+        require(total >= 0 && batchSize > 0 && dbBatchPauseMs >= 0)
         val settings = LineSettings()
         val sender = FrameSender(settings, null, FrameChunker(ChunkSettings()))
         val sink = CountingSink()
@@ -68,26 +73,17 @@ object BackfillBenchmark {
         val stats = Stats()
         val startNs = System.nanoTime()
 
-        var seq = 0
-        while (seq < total) {
-            val batchEnd = minOf(seq + batchSize, total)
-            while (seq < batchEnd) {
-                publishOne(publisher, seq, strategy, stats)
-                seq++
-            }
-            // 模拟数据库游标翻页的读取停顿（真实回灌里每批都要等一次查询）。
-            if (dbBatchPauseMs > 0) Thread.sleep(dbBatchPauseMs)
-        }
-
-        // 排空：让发送线程把队列写出去，否则统计的是"入队即成功"。
-        val drainDeadline = System.nanoTime() + DRAIN_TIMEOUT_MS * 1_000_000L
-        while (sender.status().reliableQueue > 0 && System.nanoTime() < drainDeadline) {
-            Thread.sleep(DRAIN_GRACE_MS)
+        try {
+            publishBatches(total, batchSize, dbBatchPauseMs) { seq -> publishOne(publisher, seq, strategy, stats) }
+            // 队列出队早于实际写出。以最后一条被接受的账单到达 sink 为准。
+            sink.awaitWrites(stats.accepted.get())
+        } finally {
+            sender.shutdown()
+            senderThread.join(5_000)
+            check(!senderThread.isAlive) { "回灌发送线程未退出" }
         }
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
         val status = sender.status()
-        sender.shutdown()
-        senderThread.join(1_000)
 
         return Report(
             strategy = strategy,
@@ -100,6 +96,31 @@ object BackfillBenchmark {
             stillQueued = status.reliableQueue,
             elapsedMs = elapsedMs,
         )
+    }
+
+    /** 零间隔直接满速生产，有间隔时由定时生产者模拟数据库分页到达。 */
+    private fun publishBatches(total: Int, size: Int, pauseMs: Long, publish: (Int) -> Unit) {
+        if (total == 0 || pauseMs == 0L) {
+            repeat(total, publish)
+            return
+        }
+        val producer = Executors.newSingleThreadScheduledExecutor()
+        val complete = CompletableFuture<Unit>()
+        var seq = 0
+        val nextPage = Runnable {
+            runCatching {
+                val end = seq + minOf(size, total - seq)
+                while (seq < end) publish(seq++)
+                if (seq == total) complete.complete(Unit)
+            }.onFailure { complete.completeExceptionally(it) }
+        }
+        try {
+            producer.scheduleWithFixedDelay(nextPage, 0, pauseMs, TimeUnit.MILLISECONDS)
+            complete.get()
+        } finally {
+            producer.shutdownNow()
+            check(producer.awaitTermination(5, TimeUnit.SECONDS)) { "回灌生产线程未退出" }
+        }
     }
 
     /**
@@ -193,9 +214,19 @@ object BackfillBenchmark {
     /** 假连接：只计数。回灌压测关心"能否全部送出"，不掺网络延迟。 */
     private class CountingSink : OutboundSink {
         private val written = AtomicLong()
+        private val delivered = CountDownLatch(1)
+
+        @Volatile
+        private var expected = Long.MAX_VALUE
+
         override fun sendText(text: String): Boolean {
-            written.incrementAndGet()
+            if (written.incrementAndGet() >= expected) delivered.countDown()
             return true
+        }
+
+        fun awaitWrites(target: Long) {
+            expected = target
+            if (written.get() < target) delivered.await(DRAIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         }
 
         fun count(): Long = written.get()
@@ -204,5 +235,4 @@ object BackfillBenchmark {
     private const val DB_BATCH_PAUSE_MS = 2L
     private const val BACKOFF_EVERY = 32L
     private const val DRAIN_TIMEOUT_MS = 30_000L
-    private const val DRAIN_GRACE_MS = 10L
 }

@@ -166,15 +166,16 @@ class FrameSender(
     /** 发送线程主循环;由桥装配处在独立 daemon 线程里跑。 */
     fun runLoop() {
         while (running) {
-            val group = pollNext()
-            if (group == null) {
-                awaitSignal()
-                continue
-            }
-            // 容量已腾出:唤醒可能正阻塞等待容量的回执提交方。
-            signalWakeup()
-            writer.writeGroup(group)
+            if (!sendNextGroup()) awaitSignal()
         }
+    }
+
+    /** 仅由单一消费者调用。返回时整组已处理完毕，包含写失败时的落盘与计数。 */
+    internal fun sendNextGroup(): Boolean {
+        val group = pollNext() ?: return false
+        signalWakeup()
+        writer.writeGroup(group)
+        return true
     }
 
     /**
