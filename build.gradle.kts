@@ -1,3 +1,6 @@
+import top.wcpe.mc.testkit.contract.McTestkitTaskNames
+import top.wcpe.mc.testkit.dsl.McTestkitExtension
+
 plugins {
     java
     id("serverprobe.version")
@@ -11,9 +14,39 @@ plugins {
     id("serverprobe.ci-verification")
 }
 
-// build-logic 的测试（TestKit 接线守卫）住在 included build 里，根项目的 check 图本来不含它们——
-// 不接进来，那些“证明任务真的注册、依赖真的挂上”的断言就永远不会在 CI 执行（等于不存在）。
-// 代价是 check/build 会多跑一次 included build 的 test（子项目级 GradleRunner，见实测耗时）。
+// 场景在配置末尾注册。在实际根工程上核对任务容器，无需从测试再启动本工程。
+val verifyBuildTopology = tasks.register("verifyBuildTopology") {
+    group = "verification"
+    description = "核对直连、机器人、代理、集群场景及 CI 任务的实际注册结果"
+}
+afterEvaluate {
+    val scenarios = extensions.getByType<McTestkitExtension>().declaredScenarios
+    val verificationTasks = buildSet {
+        for (scenario in scenarios) {
+            val name = scenario.name
+            val proxy = scenario.via
+            if (scenario.backend == null) {
+                add(McTestkitTaskNames.cluster(name))
+                continue
+            }
+            add(McTestkitTaskNames.verify(name))
+            when {
+                proxy != null -> add(McTestkitTaskNames.verifyVia(name, proxy))
+                scenario.botSpecs.isNotEmpty() -> add(McTestkitTaskNames.withBot(name))
+            }
+        }
+    }
+    // 合并调用时先生成本轮结果再汇总。独立执行汇总时仍不启动任何服务端。
+    tasks.named("verifyE2eResults") { mustRunAfter(verificationTasks) }
+    val ciTasks = setOf("verifyBytecodeGate", "generateOsvScanInput", "coverageSummary", "verifyE2eResults")
+    val missing = (verificationTasks + ciTasks) - tasks.names
+    verifyBuildTopology.configure {
+        doLast { check(missing.isEmpty()) { "缺少已声明的场景或 CI 任务 $missing" } }
+    }
+}
+
 tasks.named("check") {
+    dependsOn(verifyBuildTopology)
     dependsOn(gradle.includedBuild("build-logic").task(":test"))
+    dependsOn(gradle.includedBuild("build-logic").task(":functionalTest"))
 }

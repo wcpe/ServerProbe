@@ -4,6 +4,10 @@ plugins {
 
 group = "top.wcpe.mc.plugin.serverprobe.buildlogic"
 
+val functionalTest = sourceSets.create("functionalTest")
+gradlePlugin.testSourceSets(functionalTest)
+val junit = "org.junit.jupiter:junit-jupiter:5.14.5"
+
 dependencies {
     // 外部插件以 marker 坐标引入（group = 插件 id，artifact = 插件 id + ".gradle.plugin"），
     // 使 precompiled script plugins 可以在编译期引用其类型与 DSL。
@@ -24,19 +28,41 @@ dependencies {
     // 报“Unable to retrieve Instrumentation API”后退出，矩阵最老版本场景永远跑不通。
     implementation("top.wcpe.mc-testkit:top.wcpe.mc-testkit.gradle.plugin:0.23.2")
 
-    // Gradle 官方推荐的构建逻辑测试方式：TestKit 在真实 Gradle 运行中执行任务图。
-    // 用它替代原先“读 build.gradle.kts 文本 + contains()”的脆弱断言——
-    // 那些断言只能证明“文件里写了这行字”，而 TestKit 验证的是“任务真的被创建、依赖真的挂上”。
+    // ProjectBuilder 直接应用约定插件，仅增量构建验收需要 TestKit 的真实任务结果。
     testImplementation(gradleTestKit())
     // 工作流按 YAML 节点验证，避免将注释或其他步骤误当作发布门禁。
     testImplementation("org.yaml:snakeyaml:2.7")
-    testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
+    testImplementation(junit)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    add(functionalTest.implementationConfigurationName, junit)
+    add(functionalTest.runtimeOnlyConfigurationName, "org.junit.platform:junit-platform-launcher")
 }
+
+// 显式声明输入，工作流变更时会使契约测试失效，测试不再依赖启动目录。
+tasks.processTestResources {
+    from("../.github/workflows") {
+        include("release.yml", "snapshot.yml", "e2e.yml")
+        into("workflows")
+    }
+}
+
+// 该夹具只应用 CI 插件。只注入它所需的本工程类与插件描述符，避免转换整套平台插件。
+tasks.named<org.gradle.plugin.devel.tasks.PluginUnderTestMetadata>("pluginUnderTestMetadata") {
+    pluginClasspath.setFrom(sourceSets.main.get().output)
+}
+val verifyIncrementalBuild = tasks.register<Test>("functionalTest") {
+    group = "verification"
+    description = "在独立最小项目中验证 Gradle 增量执行结果"
+    testClassesDirs = functionalTest.output.classesDirs
+    classpath = functionalTest.runtimeClasspath
+    useJUnitPlatform()
+    shouldRunAfter(tasks.test)
+}
+tasks.check { dependsOn(verifyIncrementalBuild) }
 
 tasks.test {
     useJUnitPlatform()
-    // TestKit 会起真实 Gradle 进程，给宽一点的超时与独立的测试目录。
+    // ProjectBuilder 在当前测试进程内创建 Gradle 项目。
     maxHeapSize = "512m"
     testLogging {
         events("passed", "failed", "skipped")

@@ -7,7 +7,7 @@ allprojects {
     version = resolvedVersion.version
 }
 
-val printVersion by tasks.registering {
+tasks.register("printVersion") {
     group = "help"
     description = "只读打印当前构建版本及其来源"
     doLast {
