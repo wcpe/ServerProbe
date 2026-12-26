@@ -7,76 +7,14 @@
  * convention 应用顺序：plugins 块声明序（base 先于 bundle），脚本体直配（早于 TabooLib 的 afterEvaluate 读取 archiveBaseName）。
  */
 
+import top.wcpe.mc.plugin.serverprobe.buildlogic.PrepareArthasRuntime
 import top.wcpe.mc.plugin.serverprobe.buildlogic.VelocityDescriptor
-import java.nio.file.Files
-import java.security.MessageDigest
 import java.util.jar.Manifest
 import java.util.zip.ZipFile
 
 plugins {
     java
 }
-
-fun extractArthasRuntime(archive: java.io.File, output: java.io.File) {
-    val jarNames = listOf("arthas-core.jar", "arthas-boot.jar", "arthas-agent.jar", "arthas-spy.jar")
-    // async-profiler 原生库（仅 4.x 含）：Arthas 运行期按 `libasyncProfiler.so` 查找，
-    // 官方包内为平台后缀命名，提取时统一改名为 Arthas 期望的文件名。
-    val asyncProfilerLibraries = listOf(
-        "async-profiler/libasyncProfiler-linux-x64.so" to "libasyncProfiler-linux-x64.so",
-        "async-profiler/libasyncProfiler-linux-arm64.so" to "libasyncProfiler-linux-arm64.so",
-        "async-profiler/libasyncProfiler-mac.dylib" to "libasyncProfiler-mac.dylib",
-    )
-    // vmtool 的 JNI 库（仅 4.x 含）：Arthas 的 VmToolCommand 静态初始化时从
-    // **arthas-core.jar 所在目录下的 `lib/<平台库名>`** 定位（File(codeSourceLocation).resolve("lib").resolve(name)），
-    // 官方包里就在 lib/ 下。不按这个布局摆，vmtool 恒报
-    // `no ArthasJniLibrary in java.library.path`。
-    // 只带 x64（本平台目标）；其余平台缺库时 vmtool 结构化降级，不影响其他命令。
-    val vmToolLibraries = listOf(
-        "lib/libArthasJniLibrary-x64.so" to "lib/libArthasJniLibrary-x64.so",
-    )
-    ZipFile(archive).use { packaging ->
-        jarNames.forEach { name ->
-            val entry = packaging.getEntry(name) ?: error("官方 Arthas 发行包缺少：$name")
-            packaging.getInputStream(entry).use { input ->
-                Files.copy(input, output.toPath().resolve(name))
-            }
-        }
-        asyncProfilerLibraries.forEach { (source, target) ->
-            packaging.getEntry(source)?.let { entry ->
-                packaging.getInputStream(entry).use { input ->
-                    Files.copy(input, output.toPath().resolve(target))
-                }
-            }
-        }
-        // vmtool 的 JNI 库需落在 `lib/` 子目录（Arthas 按 core jar 旁的 lib/<name> 查找）
-        vmToolLibraries.forEach { (source, target) ->
-            packaging.getEntry(source)?.let { entry ->
-                val destination = output.toPath().resolve(target)
-                destination.parent?.let(Files::createDirectories)
-                packaging.getInputStream(entry).use { input ->
-                    Files.copy(input, destination)
-                }
-            }
-        }
-    }
-    ZipFile(output.toPath().resolve("arthas-core.jar").toFile()).use { core ->
-        mapOf("META-INF/LICENSE" to "LICENSE", "META-INF/NOTICE" to "NOTICE").forEach { (source, target) ->
-            val entry = core.getEntry(source) ?: error("Arthas Core 缺少许可证文件：$source")
-            core.getInputStream(entry).use { input ->
-                Files.copy(input, output.toPath().resolve(target))
-            }
-        }
-    }
-    // checksum manifest：4 个 jar + 实际提取到的原生库（存在才写；3.1.1 无原生库则跳过）
-    val nativeLibraries = asyncProfilerLibraries.map { it.second } + vmToolLibraries.map { it.second }
-    val checksummed = jarNames + nativeLibraries.filter { Files.isRegularFile(output.toPath().resolve(it)) }
-    val manifest = checksummed.joinToString("\n") { name -> "$name=${sha256(output.toPath().resolve(name))}" }
-    output.resolve("sha256.properties").writeText(manifest + "\n")
-}
-
-fun sha256(file: java.nio.file.Path): String = MessageDigest.getInstance("SHA-256")
-    .digest(Files.readAllBytes(file))
-    .joinToString("") { byte -> "%02x".format(byte) }
 
 val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse("3.1.1")
     val arthasModernVersion = providers.gradleProperty("arthasModernVersion").orElse("4.3.2")
@@ -94,27 +32,14 @@ val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse
     }
     val arthasDescriptorDirectory = layout.buildDirectory.dir("generated/arthas-runtime")
 
-    val prepareArthasRuntime = tasks.register("prepareArthasRuntime") {
+    val prepareArthasRuntime = tasks.register<PrepareArthasRuntime>("prepareArthasRuntime") {
         group = "build"
         description = "提取并校验 Java 8–16 与现代 JVM 的 Arthas 最小运行闭包"
-        inputs.files(arthasLegacyPackaging, arthasModernPackaging)
-        outputs.dir(arthasDescriptorDirectory)
-        doLast {
-            val runtimes = listOf(
-                arthasLegacyVersion.get() to arthasLegacyPackaging.singleFile,
-                arthasModernVersion.get() to arthasModernPackaging.singleFile,
-            ).distinctBy { it.first }
-            runtimes.forEach { (version, archive) ->
-                val output = arthasDescriptorDirectory.get().file(version).asFile
-                project.delete(output)
-                output.mkdirs()
-                extractArthasRuntime(archive, output)
-            }
-            arthasDescriptorDirectory.get().asFile.mkdirs()
-            arthasDescriptorDirectory.get().file("runtime.properties").asFile.writeText(
-                "legacy-version=${arthasLegacyVersion.get()}\nmodern-version=${arthasModernVersion.get()}\n",
-            )
-        }
+        legacyVersion.set(arthasLegacyVersion)
+        modernVersion.set(arthasModernVersion)
+        legacyArchive.set(layout.file(arthasLegacyPackaging.elements.map { it.single().asFile }))
+        modernArchive.set(layout.file(arthasModernPackaging.elements.map { it.single().asFile }))
+        outputDirectory.set(arthasDescriptorDirectory)
     }
 
     // ── 二合一 jar：agent 入口 + 子模块合流 + Arthas 闭包注入 ──

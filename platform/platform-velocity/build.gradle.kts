@@ -90,14 +90,14 @@ if (providers.gradleProperty("velocityApiCompilerJava").orNull == "25") {
 }
 
 /** 运行 API 4 兼容编译前的中文 Java 25 前置门。 */
-val verifyVelocityApi4Java25 by tasks.registering {
+val verifyVelocityApi4Java25 = tasks.register("verifyVelocityApi4Java25") {
     group = "verification"
     description = "验证 Velocity API 4.1.0 兼容编译所需的本机 Java 25"
     doLast { localJava25Home() }
 }
 
 /** 使用 API 3.1.1 对当前 Velocity 源码做独立兼容编译。 */
-val compileVelocityApi31Compatibility by tasks.registering(Exec::class) {
+val compileVelocityApi31Compatibility = tasks.register<Exec>("compileVelocityApi31Compatibility") {
     group = "verification"
     description = "使用 Velocity API 3.1.1 独立编译 platform-velocity"
     workingDir(rootProject.projectDir)
@@ -110,7 +110,7 @@ val compileVelocityApi31Compatibility by tasks.registering(Exec::class) {
 }
 
 /** 使用 Java 25 与 API 4.1.0 对当前 Velocity 源码做独立兼容编译。 */
-val compileVelocityApi4Compatibility by tasks.registering(Exec::class) {
+val compileVelocityApi4Compatibility = tasks.register<Exec>("compileVelocityApi4Compatibility") {
     group = "verification"
     description = "使用本机 Java 25 与 Velocity API 4.1.0 独立编译 platform-velocity"
     dependsOn(verifyVelocityApi4Java25)

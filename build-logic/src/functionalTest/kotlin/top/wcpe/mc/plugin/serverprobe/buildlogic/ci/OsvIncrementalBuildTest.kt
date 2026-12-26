@@ -18,8 +18,10 @@ class OsvIncrementalBuildTest {
         val output = dir.resolve("report/manifest.json")
         input.writeText("+--- org.slf4j:slf4j-api:2.0.9")
         val runner = GradleRunner.create().withProjectDir(dir).withPluginClasspath()
+            // functionalTest 有独立测试 JVM，最小项目可在进程内执行，避免另起守护进程。
+            .withDebug(true)
             .withArguments(
-                "generateOsvScanInput", "--offline", "--no-build-cache",
+                "generateOsvScanInput", "--offline", "--no-build-cache", "--warning-mode", "fail",
                 "-PdepsFile=${input.absolutePath}", "-PoutputFile=${output.absolutePath}",
             )
         fun outcome() = runner.build().task(":generateOsvScanInput")?.outcome
