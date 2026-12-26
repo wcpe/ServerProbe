@@ -1,7 +1,14 @@
 package top.wcpe.mc.plugin.serverprobe.core.net
 
 import com.sun.net.httpserver.HttpServer
+import java.io.IOException
 import java.net.InetSocketAddress
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * 一个已启动的本地 HTTP 监听句柄（对外只暴露停止能力）。
@@ -16,7 +23,7 @@ internal interface LocalHttpListener {
 }
 
 /**
- * 本地 HTTP 监听器工厂（`metrics` / `web` 两个监听面的唯一 bind 入口）。
+ * 本地 HTTP 监听器工厂（三个监听面的唯一 bind 入口）。
  *
  * ## 为什么要有这一层
  * 协议规格 §3.6 的核心承诺是"托管模式下探针不再监听任何端口"。这个承诺必须可被单测断言，
@@ -44,16 +51,50 @@ internal interface HttpListenerFactory {
 }
 
 /** JDK 自带 `com.sun.net.httpserver.HttpServer` 的生产实现（零第三方依赖）。 */
-internal object JdkHttpListenerFactory : HttpListenerFactory {
+internal class JdkHttpListenerFactory(private val createWorkers: () -> ExecutorService) : HttpListenerFactory {
 
     override fun bind(address: InetSocketAddress, backlog: Int, configure: (HttpServer) -> Unit): LocalHttpListener {
-        val server = HttpServer.create(address, backlog)
-        configure(server)
-        server.start()
-        return object : LocalHttpListener {
-            override fun stop() {
-                server.stop(0)
+        val workers = createWorkers()
+        var started = false
+        var listener: HttpServer? = null
+        try {
+            val server = HttpServer.create(address, backlog)
+            listener = server
+            configure(server)
+            // 此时 JDK 还没解析请求，无法回 503。Java 8 分派器只在接到 IO 异常时关闭连接；
+            // 不能直接抛拒绝异常、静默丢弃任务，或让分派线程自己跑可能阻塞的处理器。
+            server.executor = Executor { task ->
+                try {
+                    workers.execute(task)
+                } catch (rejected: RejectedExecutionException) {
+                    throw IOException("HTTP 处理队列已满或监听器已关闭", rejected)
+                }
             }
+            server.start()
+            started = true
+            return object : LocalHttpListener {
+                override fun stop() = release(server, workers)
+            }
+        } finally {
+            if (!started) release(listener, workers)
+        }
+    }
+
+    private fun release(server: HttpServer?, pool: ExecutorService) {
+        try {
+            server?.stop(0)
+        } finally {
+            pool.shutdownNow()
         }
     }
 }
+
+/** 三个监听器各自持有一个池，互不挤占线程和队列。 */
+internal fun httpWorkers(name: String): ThreadPoolExecutor = ThreadPoolExecutor(
+    HTTP_WORKERS, HTTP_WORKERS, IDLE_SECONDS, TimeUnit.SECONDS, ArrayBlockingQueue(HTTP_QUEUE_CAPACITY),
+    { task -> Thread(task, name).apply { isDaemon = true } }, ThreadPoolExecutor.AbortPolicy(),
+).apply { allowCoreThreadTimeOut(true) }
+
+private const val HTTP_WORKERS = 4
+private const val HTTP_QUEUE_CAPACITY = 8
+private const val IDLE_SECONDS = 60L

@@ -14,7 +14,10 @@ data class NettyPacketIdentity(
     val playerUuid: String?,
     val playerName: String?,
     val ip: String?,
-)
+) {
+    /** 连接级预计算，逐包计数不再解析地址；原文仅供明细入队使用。 */
+    internal val maskedIp = ip?.let(IpMasker::mask)
+}
 
 /** 原始字节的有界摘要，完整 ByteBuf 不会离开 Netty EventLoop。 */
 data class NettyRawPacketCapture(
@@ -44,6 +47,14 @@ class NettyPacketForensicsRecorder(
     private val detailCaptureActive: () -> Boolean = { true },
 ) {
 
+    /** 只允许明细开启时读取当前实例的频道。 */
+    internal fun canCaptureDetails(): Boolean = detailCaptureActive()
+
+    /** 只更新聚合；用于已在关闭状态解码、之后才拿到原始字节的出站包。 */
+    internal fun recordTraffic(identity: NettyPacketIdentity, direction: PacketDirection, packetType: String, raw: NettyRawPacketCapture) {
+        aggregator.recordMasked(direction, packetType, raw.originalLength, identity.maskedIp)
+    }
+
     /** 写入已完成类型关联的原始包，不执行磁盘 IO。 */
     fun record(
         identity: NettyPacketIdentity,
@@ -52,10 +63,9 @@ class NettyPacketForensicsRecorder(
         channel: String?,
         raw: NettyRawPacketCapture,
     ) {
-        aggregator.record(direction, packetType, raw.originalLength, identity.ip)
-        // 取证存储关闭时 enqueue 恒 false——逐包构造观测对象纯属丢弃的计算；
-        // 流量聚合不受影响，取证开启后行为逐字节恢复。
-        if (!detailCaptureActive()) return
+        recordTraffic(identity, direction, packetType, raw)
+        // 轻量读取可能在关闭期间发生，即便到配对、溢出或卸载时已重新开启，也不能补录空摘要。
+        if (raw.sha256.isEmpty() || !detailCaptureActive()) return
         enqueue(
             PacketForensicsObservation(
                 capturedAtMs = nowMs(),
@@ -78,10 +88,12 @@ class NettyPacketForensicsRecorder(
 }
 
 /** 解码包与原始字节按 EventLoop 顺序配对，溢出或卸载时降级为原始类型。 */
-class NettyPacketPairing(
+open class NettyPacketPairing @JvmOverloads constructor(
     private val identity: NettyPacketIdentity,
     private val platformId: String,
     private val recorder: NettyPacketForensicsRecorder,
+    private val payloadCaptureActive: () -> Boolean = { true },
+    private val resolveChannel: (Any) -> String? = ReflectivePluginMessageChannel::resolve,
 ) {
 
     private val inboundRaw = ArrayDeque<NettyRawPacketCapture>()
@@ -100,14 +112,16 @@ class NettyPacketPairing(
     /** 入站解码包与最早待配对原始数据关联。 */
     fun onInboundPacket(packet: Any) {
         val raw = inboundRaw.pollFirst() ?: return
-        record(PacketDirection.INGRESS, NettyPacketMetadata.from(platformId, packet), raw)
+        val details = raw.sha256.isNotEmpty() && recorder.canCaptureDetails()
+        record(PacketDirection.INGRESS, NettyPacketMetadata.from(platformId, packet, details, resolveChannel), raw)
     }
 
-    /** 出站解码包先于编码后的原始数据出现。 */
+    /** 出站解码包先于编码后的原始数据出现，必须保留此时是否读取了明细，不能事后补取频道。 */
     fun onOutboundPacket(packet: Any) {
         if (!decodedHandlerAvailable) return
         if (outboundPackets.size >= MAX_PENDING_PACKETS) outboundPackets.removeFirst()
-        outboundPackets.addLast(NettyPacketMetadata.from(platformId, packet))
+        val details = payloadCaptureActive() && recorder.canCaptureDetails()
+        outboundPackets.addLast(NettyPacketMetadata.from(platformId, packet, details, resolveChannel))
     }
 
     /** 出站原始数据与最早待配对解码包关联。 */
@@ -123,7 +137,11 @@ class NettyPacketPairing(
     }
 
     private fun record(direction: PacketDirection, metadata: NettyPacketMetadata, raw: NettyRawPacketCapture) {
-        recorder.record(identity, direction, metadata.packetType, metadata.channel, raw)
+        if (metadata.detailReady) {
+            recorder.record(identity, direction, metadata.packetType, metadata.channel, raw)
+        } else {
+            recorder.recordTraffic(identity, direction, metadata.packetType, raw)
+        }
     }
 
     private fun recordFallback(direction: PacketDirection, raw: NettyRawPacketCapture) {
@@ -223,7 +241,7 @@ class ReflectiveNettyForensicsRegistry(
         val pipeline = ReflectiveNettyPipeline.create(channel) ?: return null
         val connectionDebug = ConnectionDebugLogger(debug)
         connectionDebug.pipeline(pipeline)
-        val pairing = NettyPacketPairing(identity, platformId, recorder)
+        val pairing = NettyPacketPairing(identity, platformId, recorder, payloadCaptureActive)
         val names = HandlerNames(sequence.incrementAndGet())
         // 有直连工厂时优先用它：反射转发每包都要查方法比类型，是热路径上的固定开销。
         val make: (inbound: (Any) -> Unit, outbound: (Any) -> Unit, onRemoved: (() -> Unit)?) -> Any? =
@@ -552,24 +570,27 @@ private object ReflectiveNettyByteBufReader {
         val candidate = ByteArray(length.coerceAtMost(maxPayloadBytes.coerceAtLeast(0)))
         val digest = sha256Digest()
         val base = access.readerIndex()
-        if (length <= candidate.size) {
+        val packetId = if (length <= candidate.size) {
             // 快路径（绝大多数包）：一次读进候选缓冲、一趟哈希，零中间数组分配。
             access.getBytes(base, candidate)
             digest.update(candidate, 0, length)
+            readVarInt(candidate, length)
         } else {
+            val chunk = CHUNK_BUFFER.get()
             var offset = 0
-            var candidateOffset = 0
+            var firstId: Int? = null
             while (offset < length) {
-                val chunk = ByteArray((length - offset).coerceAtMost(CHUNK_BYTES))
-                access.getBytes(base + offset, chunk)
-                digest.update(chunk)
-                val copied = (candidate.size - candidateOffset).coerceAtLeast(0).coerceAtMost(chunk.size)
-                if (copied > 0) System.arraycopy(chunk, 0, candidate, candidateOffset, copied)
-                candidateOffset += copied
-                offset += chunk.size
+                val size = (length - offset).coerceAtMost(chunk.size)
+                access.getBytes(base + offset, chunk, 0, size)
+                // 候选截断不应影响包号，且不得读到上次分块遗留的字节。
+                if (offset == 0) firstId = readVarInt(chunk, size)
+                digest.update(chunk, 0, size)
+                val copied = (candidate.size - offset).coerceAtMost(size)
+                if (copied > 0) System.arraycopy(chunk, 0, candidate, offset, copied)
+                offset += size
             }
+            firstId
         }
-        val packetId = readVarInt(candidate, candidate.size)
         return NettyRawPacketCapture(
             length,
             hex(digest.digest()),
@@ -698,6 +719,7 @@ private object ReflectiveNettyByteBufReader {
 
     private const val SHA_256 = "SHA-256"
     private const val CHUNK_BYTES = 8 * 1_024
+    private val CHUNK_BUFFER = ThreadLocal.withInitial { ByteArray(CHUNK_BYTES) }
     private const val MAX_VAR_INT_BYTES = 5
     private const val BITS_PER_BYTE = 7
     private const val VALUE_MASK = 0x7F
@@ -706,28 +728,31 @@ private object ReflectiveNettyByteBufReader {
 }
 
 /** 已解码包的稳定展示名称及 Plugin Message 频道。 */
-private data class NettyPacketMetadata(val packetType: String, val channel: String?) {
+private data class NettyPacketMetadata(val packetType: String, val channel: String?, val detailReady: Boolean) {
+
+    /** 同一类的类型名与轻量元数据可复用；频道始终从当前实例读取，绝不按类记忆。 */
+    private class PacketClass(platformId: String, simpleName: String) {
+        val trafficOnly = NettyPacketMetadata("$platformId.$simpleName", null, false)
+        val plain = if (isPluginMessageName(simpleName)) null else trafficOnly.copy(detailReady = true)
+    }
 
     companion object {
-        /** simpleName 按类缓存：每包重复做字符串截取在包洪流下是实测热点。 */
-        private val SIMPLE_NAME_CACHE = java.util.concurrent.ConcurrentHashMap<Class<*>, String>()
+        private val metadataCache = ConcurrentHashMap<String, ConcurrentHashMap<Class<*>, PacketClass>>()
 
-        /** 非插件消息元数据按（平台, 类）缓存：逐包拼类型名与构造对象在包洪流下是实测热点。 */
-        private val PLAIN_METADATA_CACHE =
-            java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<Class<*>, NettyPacketMetadata>>()
+        private fun simpleNameOf(type: Class<*>): String = simpleNameOfType(type)
 
-        private fun simpleNameOf(type: Class<*>): String =
-            SIMPLE_NAME_CACHE.getOrPut(type) { type.simpleName.ifEmpty { type.name.substringAfterLast('.') } }
-
-        fun from(platformId: String, packet: Any): NettyPacketMetadata {
+        fun from(
+            platformId: String,
+            packet: Any,
+            captureDetails: Boolean,
+            resolveChannel: (Any) -> String?,
+        ): NettyPacketMetadata {
+            // 即使关闭明细，也要识别包装内的插件消息以保持类型计数一致。
             val decoded = unwrapBungeePluginMessage(platformId, packet)
-            val simpleName = simpleNameOf(decoded.javaClass)
-            // 非插件消息包的元数据完全由类决定（频道恒 null），可安全按类缓存。
-            if (!isPluginMessageName(simpleName)) {
-                val byType = PLAIN_METADATA_CACHE.getOrPut(platformId) { java.util.concurrent.ConcurrentHashMap() }
-                return byType.getOrPut(decoded.javaClass) { NettyPacketMetadata("$platformId.$simpleName", null) }
-            }
-            return NettyPacketMetadata("$platformId.$simpleName", ReflectivePluginMessageChannel.resolve(decoded))
+            val byType = metadataCache.getOrPut(platformId) { ConcurrentHashMap() }
+            val type = byType.getOrPut(decoded.javaClass) { PacketClass(platformId, simpleNameOf(decoded.javaClass)) }
+            if (!captureDetails) return type.trafficOnly
+            return type.plain ?: NettyPacketMetadata(type.trafficOnly.packetType, resolveChannel(decoded), true)
         }
 
         /** BungeeCord 仅解开 PacketWrapper 中明确的 PluginMessage，其他内部包保持包装类型。 */
@@ -773,7 +798,7 @@ private object ReflectivePluginMessageChannel {
     }
 
     private fun nestedPayloadChannel(packet: Any): String? = invokeNamed(packet, PAYLOAD_METHOD_NAMES)
-        ?.let { payload -> invokeNamed(payload, CHANNEL_METHOD_NAMES + IDENTIFIER_METHOD_NAMES) }
+        ?.let { payload -> invokeNamed(payload, IDENTIFIER_METHOD_NAMES) }
 
     // 反射查找按类缓存:代理 Plugin Message 是每包必经路径,全层级/全方法表重扫属热路径浪费;
     // 包类在进程内不可变,lookup 结果同样不变,逐包变化的只是字段/方法返回的值本身。
@@ -814,7 +839,7 @@ private object ReflectivePluginMessageChannel {
     private const val UNRESOLVED_CHANNEL = "<未解析插件频道>"
     private val CHANNEL_METHOD_NAMES = setOf("getChannel", "channel", "getTag", "tag", "getIdentifier", "identifier")
     private val PAYLOAD_METHOD_NAMES = setOf("getPayload", "payload")
-    private val IDENTIFIER_METHOD_NAMES = setOf("getId", "id")
+    private val IDENTIFIER_METHOD_NAMES = CHANNEL_METHOD_NAMES + setOf("getId", "id")
 }
 
 /** 从代理公开玩家对象的稳定 getter 提取连接身份，避免平台 API 进入服务签名。 */

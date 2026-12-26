@@ -12,7 +12,7 @@ import org.bukkit.World
  * （要兼容 1.8–1.21 全矩阵服务端），Java 8 编译器无法引用 record 类型——这是编译器硬限制。
  *
  * 因此把「读取」抽象成这个接口（只用 Java 8 能表达的类型：Long/Int/Double/String），
- * 真正的实现放在独立子模块 `platform:platform-bukkit-folia`（Java 21 编译，只在 Folia 上加载）。
+ * 真正的实现放在独立子模块 `platform:platform-bukkit-folia`（Java 17 编译，只在 Folia 上加载）。
  * 装配走 [FoliaRegionReaderLoader]：非 Folia 平台返回 null，绝不触碰 Folia 类型。
  *
  * 这符合架构规范「Java 8 核心绝不反向依赖高版本模块产物，只经接口 + 运行时装配」。
@@ -38,7 +38,7 @@ interface FoliaRegionReader {
      *
      * @property internalId regionizer 的 region id（与官方日志/故障隔离口径一致）。
      * @property worldName bukkit 世界名。
-     * @property centerChunkX/Z region 中心区块坐标（region 被 kill 后为 null）。
+     * @property centerChunkX/Z 区域中心区块坐标；无人区域跳过计算，销毁等瞬态也可为 null。
      * @property playerCount/entityCount/chunkCount 最近 tick 刷新的 region 统计。
      * @property handle 不透明句柄，供后续 [tickReport1m] 使用。
      */

@@ -16,6 +16,7 @@ import top.wcpe.taboolib.ioc.annotation.Service
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 
 /**
@@ -485,11 +486,9 @@ class ProviderHealthRegistry {
         @Volatile
         private var consecutiveFailures = 0
 
-        @Volatile
-        private var dispatchTotal = 0L
+        private val dispatchTotal = AtomicLong()
 
-        @Volatile
-        private var dispatchFailed = 0L
+        private val dispatchFailed = AtomicLong()
 
         @Volatile
         private var lastCostMs = 0L
@@ -515,8 +514,8 @@ class ProviderHealthRegistry {
             refreshedAtMs = 0L
             lastFailure = null
             consecutiveFailures = 0
-            dispatchTotal = 0L
-            dispatchFailed = 0L
+            dispatchTotal.set(0L)
+            dispatchFailed.set(0L)
             lastCostMs = 0L
             manifestDigest = digest
             lastDispatchAtMs = 0L
@@ -546,7 +545,7 @@ class ProviderHealthRegistry {
          * @param messageOf 原文 → 入库文本的加工器（脱敏 + 限长），**只在失败时求值**
          */
         fun record(success: Boolean, rawMessage: String, messageOf: (String) -> String, costMs: Long, nowMs: Long) {
-            dispatchTotal += 1
+            dispatchTotal.incrementAndGet()
             lastCostMs = costMs
             //：`lastDispatchAt` 是**完成**时刻，因此在收尾处写，不在进入时写。
             lastDispatchAtMs = nowMs
@@ -555,7 +554,7 @@ class ProviderHealthRegistry {
                 lastFailure = null
                 return
             }
-            dispatchFailed += 1
+            dispatchFailed.incrementAndGet()
             consecutiveFailures += 1
             val message = if (rawMessage.isEmpty()) DEFAULT_FAILURE_MESSAGE else rawMessage
             lastFailure = FailureInfo(messageOf(message), nowMs, consecutiveFailures)
@@ -603,8 +602,8 @@ class ProviderHealthRegistry {
                 override,
                 refreshedAtMs,
                 lastFailure,
-                dispatchTotal,
-                dispatchFailed,
+                dispatchTotal.get(),
+                dispatchFailed.get(),
                 lastCostMs,
                 isQuarantined(nowMs),
                 manifestDigest,

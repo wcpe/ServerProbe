@@ -8,6 +8,8 @@ import top.wcpe.mc.plugin.serverprobe.core.json.JsonCodec
 import top.wcpe.mc.plugin.serverprobe.core.json.JsonObject
 import java.net.HttpURLConnection
 import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
 import java.net.URL
 
 /** 验证真实 HTTP 层能写出包含嵌套状态的 JSON-RPC 工具响应。 */
@@ -34,6 +36,75 @@ class McpHttpServerTest {
             Json.codec = originalCodec
         }
     }
+
+    @Test
+    fun `定长和分块请求均保留两兆字节上限`() {
+        val port = availablePort()
+        val server = newServer(port)
+        val original = Json.codec
+        Json.codec = RequestJsonCodec
+        try {
+            server.start()
+            val limit = 2 * 1024 * 1024
+            val bytes = ("{}" + " ".repeat(limit - 1)).toByteArray()
+            for (chunked in listOf(false, true)) {
+                for (size in limit..limit + 1) {
+                    assertEquals(if (size == limit) 200 else 413, post(port, bytes, size, chunked))
+                }
+            }
+        } finally {
+            server.stop()
+            Json.codec = original
+        }
+    }
+
+    @Test
+    fun `客户端暂停发送时请求体按总时限结束且监听器仍可服务`() {
+        val port = availablePort()
+        val server = McpHttpServer(
+            McpSettings(true, "127.0.0.1", port, ""),
+            McpJsonRpcDispatcher(StatusToolProvider(), McpJsonWriter::encode),
+            readTimeoutMillis = 300,
+        )
+        val original = Json.codec
+        Json.codec = RequestJsonCodec
+        try {
+            server.start()
+            Socket("127.0.0.1", port).use { socket ->
+                socket.soTimeout = 7500
+                socket.getOutputStream().write("POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{".toByteArray())
+                val first = try {
+                    socket.getInputStream().read()
+                } catch (_: SocketException) {
+                    // 不同系统上关闭未读完的连接可能返回连接重置。
+                    -1
+                }
+                assertEquals(-1, first)
+            }
+            assertEquals(200, request(port).code)
+        } finally {
+            server.stop()
+            Json.codec = original
+        }
+    }
+
+    private fun post(port: Int, bytes: ByteArray, size: Int, chunked: Boolean): Int {
+        val connection = URL("http://127.0.0.1:$port/mcp").openConnection() as HttpURLConnection
+        try {
+            connection.doOutput = true
+            connection.readTimeout = 5000
+            if (chunked) connection.setChunkedStreamingMode(4096) else connection.setFixedLengthStreamingMode(size)
+            connection.outputStream.use { it.write(bytes, 0, size) }
+            return connection.responseCode
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun newServer(port: Int) = McpHttpServer(
+        McpSettings(true, "127.0.0.1", port, ""),
+        McpJsonRpcDispatcher(StatusToolProvider(), McpJsonWriter::encode),
+    )
 
     private fun availablePort(): Int = ServerSocket(0).use { it.localPort }
 

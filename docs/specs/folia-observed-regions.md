@@ -24,7 +24,8 @@ Folia 没有全局主线程；非区域化工作由 global region 承担，区�
 ## 3. 设计（怎么做）
 
 - 全局采样器调用 `RegionizedServer.getGlobalTickData()`，读取 1m/5m/15m 原生报告；TPS 取 `tpsData().segmentAll()`，MSPT avg/p95/p99 分别取 `timePerTickData()` 的全部/最差 5%/最差 1% 段均值，source 固定为 `FOLIA_GLOBAL_REGION`。该行只描述 global region，不包含普通 region 计算负载。
-- `ThreadedRegionizer.computeForAllRegions` 枚举 region，读取各 `RegionScheduleHandle` 的 1m `TickData` 报告和 `RegionStats` 计数。首次观测须有玩家且中心坐标可用；已有序列可在坐标短暂缺失时沿用旧坐标。普通 region 的 TPS/MSPT 与全局 MSPT 均按 `SegmentData.count()` 识别最差 5%/1% 段，样本数相等时保留访问器顺序，不改变全局 TPS 的三个时间窗口。
+- `ThreadedRegionizer.computeForAllRegions` 枚举所有 region 并采集 `RegionStats` 计数。无玩家区域仍参与世界计数与存活判断，但不计算中心区块或生成 1m `TickData` 报告；有玩家区域在枚举结束后读取报告。首次观测须有玩家且中心坐标可用；已有序列可在坐标短暂缺失时沿用旧坐标。普通 region 的 TPS/MSPT 与全局 MSPT 均按 `SegmentData.count()` 识别最差 5%/1% 段，样本数相等时保留访问器顺序，不改变全局 TPS 的三个时间窗口。
+- 有玩家的区域每轮读取原生中心。即使 id 和区块数量相同，区域覆盖的区块也可能变化；不得以数量相同为由复用旧中心，避免漏掉短暂变化并将不同区域序列的统计混在一起。
 - `FoliaRegionTickBuffer` 按运行期 region id 保存状态；首次观测或中心区块变化时分配递增的 `regionSequence`，同 id 的新序列替换旧状态。仍被枚举到但已无玩家的 region 停止刷新，距 `lastSeenMs` 超过 `folia.observed-region-expire-seconds` 后自然过期。合并、拆分或卸载后若 id 从本轮枚举消失，`retainAlive` 直接移除，不等保留期。枚举路径只做有界内存更新，不调度 IO、不遍历玩家。
 - 世界汇总只对当前已观测 region 的代表值计算，空样本不产生数值；不得把多个 region 的数据回填 `TickSample` 的 global 行。
 - `FoliaRegionBridge` 集中解析 Bukkit 世界句柄、`regioniser` 和中心区块坐标：优先已知成员名，未知映射按结构兜底并按类缓存；字节码不引用 `net/minecraft`。解析失败抛 `FoliaRegionAccessError`，采样循环一次熔断并输出中文 WARN。

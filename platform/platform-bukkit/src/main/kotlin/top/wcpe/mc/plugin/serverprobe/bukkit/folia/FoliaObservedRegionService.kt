@@ -4,7 +4,6 @@ import org.bukkit.Bukkit
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.platform.Folia
-import top.wcpe.mc.plugin.serverprobe.bukkit.thread.PlatformTaskSchedulerLoader
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
@@ -59,9 +58,6 @@ class FoliaObservedRegionService {
         if (Platform.CURRENT != Platform.BUKKIT) {
             return
         }
-        // 线程调度器装配：与本服务是否为 Folia 无关（普通 Bukkit 也装一个主线程实现）。
-        // 放在这里是因为本服务最早装配，早于世界采集器的首次采样调用。
-        PlatformTaskSchedulerLoader.load(Folia.isFolia)
         if (!Folia.isFolia) {
             return
         }
@@ -148,9 +144,16 @@ class FoliaObservedRegionService {
         val worldAggregate = HashMap<String, StatsAccumulator>()
 
         for (world in Bukkit.getWorlds()) {
+            val active = ArrayList<FoliaRegionReader.RegionSnapshot>()
             access.forEachRegion(world) { region ->
+                // 无人区域也计入存活和世界总数；完全没有区域时不创建虚假的零值汇总。
                 aliveIds.add(region.internalId)
-                // 中心区块缓存：region id 不变则 center 不变，避免每次排序 owned chunks（非 O(1)）
+                worldAggregate.getOrPut(region.worldName) { StatsAccumulator() }
+                    .add(region.entityCount, region.chunkCount, region.playerCount)
+                if (region.playerCount > 0) active.add(region)
+            }
+            // 原生报告有独立的同步机制，退出区域读锁后再生成，句柄仅在本轮使用。
+            for (region in active) {
                 val report = access.tickReport1m(region.handle, nowNanos)
                 buffer.offer(
                     FoliaRegionTickBuffer.RegionTickInput(
@@ -176,9 +179,6 @@ class FoliaObservedRegionService {
                     ),
                     nowMs,
                 )
-                // 按世界汇总实体/区块/玩家（无论是否有玩家，全量 region 都计入）
-                worldAggregate.getOrPut(region.worldName) { StatsAccumulator() }
-                    .add(region.entityCount, region.chunkCount, region.playerCount)
             }
         }
 

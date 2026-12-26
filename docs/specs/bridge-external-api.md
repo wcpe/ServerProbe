@@ -619,7 +619,7 @@ core 的 JSON 编码（`ConfigJsonCodec`）对顶层 Map 走 `fillSection` 逐�
   - 显式 `catch (InterruptedException) { Thread.currentThread().interrupt(); return fail("已中断") }`；
   - **重入保护**：`ThreadLocal<Boolean> inDispatch`，已在池线程内再次 `dispatch` → 直接内联执行，
     不占新并发位（避免有界池下的嵌套死锁）。语义写进 javadoc。
-- `dispatchAsync` 用 `CompletableFuture.supplyAsync(..., executor)`，超时以失败结果完成。
+- `dispatchAsync` 直接提交 Provider，由独立计时器管理期限，不再派一个业务线程等待同池的另一个线程。同步与异步共享并发预算，满载不排队；超时、拒绝和关闭以失败结果完成。中断是协作式的，超时不代表业务副作用已撤销。
 
 ### 3.7 `plugin` 侧装配
 

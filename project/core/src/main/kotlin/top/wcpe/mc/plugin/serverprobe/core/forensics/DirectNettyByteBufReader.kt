@@ -26,14 +26,14 @@ abstract class DirectNettyByteBufReader : NettyByteBufReader {
         val candidate = ByteArray(length.coerceAtMost(maxPayloadBytes.coerceAtLeast(0)))
         val digest = digestOfCurrentThread()
         val readerIndex = readerIndexOf(buffer)
-        if (length <= candidate.size) {
+        val packetId = if (length <= candidate.size) {
             // 快路径（绝大多数包）：一次读进候选缓冲、一趟哈希，零中间数组分配。
             getBytesOf(buffer, readerIndex, candidate, 0, length)
             digest.update(candidate, 0, length)
+            readVarInt(candidate, length)
         } else {
             copyChunked(buffer, readerIndex, length, candidate, digest)
         }
-        val packetId = readVarInt(candidate, candidate.size)
         return NettyRawPacketCapture(
             length,
             hex(digest.digest()),
@@ -71,19 +71,21 @@ abstract class DirectNettyByteBufReader : NettyByteBufReader {
     }
 
     /** 超过候选上限的长包走分块路径：复用线程缓冲中转，候选只保留前缀。 */
-    private fun copyChunked(buffer: Any, readerIndex: Int, length: Int, candidate: ByteArray, digest: MessageDigest) {
+    private fun copyChunked(buffer: Any, readerIndex: Int, length: Int, candidate: ByteArray, digest: MessageDigest): Int? {
         val chunk = reusableChunk()
         var offset = 0
-        var candidateOffset = 0
+        var packetId: Int? = null
         while (offset < length) {
             val size = (length - offset).coerceAtMost(CHUNK_BYTES)
             getBytesOf(buffer, readerIndex + offset, chunk, 0, size)
+            // 候选上限可能短于包号，必须在首块被覆盖前按实际读入长度解析。
+            if (offset == 0) packetId = readVarInt(chunk, size)
             digest.update(chunk, 0, size)
-            val copied = (candidate.size - candidateOffset).coerceAtLeast(0).coerceAtMost(size)
-            if (copied > 0) System.arraycopy(chunk, 0, candidate, candidateOffset, copied)
-            candidateOffset += copied
+            val copied = (candidate.size - offset).coerceAtMost(size)
+            if (copied > 0) System.arraycopy(chunk, 0, candidate, offset, copied)
             offset += size
         }
+        return packetId
     }
 
     /** 把管线消息识别为平台的 `ByteBuf`；不是 `ByteBuf` 时返回 null。 */
@@ -164,12 +166,13 @@ abstract class DirectNettyByteBufReader : NettyByteBufReader {
  * 代理端原始包回退类型缓存：回退类型字符串只由（平台, 方向, 包 ID）决定。
  *
  * 逐包拼接字符串是包洪流下的实测分配热点；按平台分表，小包 ID 走定长数组槽
- * 避免装箱与哈希，未知/大 ID 走 CHM。缓存值不可变且回退值幂等，
+ * 避免装箱与哈希，未知编号用独立槽，其他编号用定长替换表。缓存值不可变且回退值幂等，
  * 多 EventLoop 并发写入最坏重复构建一次，不影响正确性。
  */
 internal object NettyFallbackPacketTypes {
 
     private const val SMALL_ID_SLOTS = 4096
+    private const val OVERFLOW_SLOTS = 256
     private const val UNKNOWN_PACKET_ID = "unknown"
     private val TABLES = ConcurrentHashMap<String, PlatformTable>()
 
@@ -182,7 +185,10 @@ internal object NettyFallbackPacketTypes {
         private val directionNames = Array(directionCount) { PacketDirection.values()[it].name.lowercase() }
         private val slots = Array(directionCount) { arrayOfNulls<String>(SMALL_ID_SLOTS) }
         private val unknown = arrayOfNulls<String>(directionCount)
-        private val overflow = ConcurrentHashMap<Long, String>()
+        private val overflow = Array(directionCount) { arrayOfNulls<OverflowEntry>(OVERFLOW_SLOTS) }
+
+        /** 编号与字符串整体发布；即使多个网络线程覆盖同一槽，也不会读到其他编号的名称。 */
+        private data class OverflowEntry(val id: Int, val name: String)
 
         fun resolve(direction: PacketDirection, packetId: Int?): String {
             if (packetId == null) {
@@ -193,8 +199,11 @@ internal object NettyFallbackPacketTypes {
                 val row = slots[direction.ordinal]
                 return row[packetId] ?: build(direction, packetId).also { row[packetId] = it }
             }
-            val key = (direction.ordinal.toLong() shl 32) or (packetId.toLong() and 0xFFFFFFFFL)
-            return overflow.getOrPut(key) { build(direction, packetId) }
+            val row = overflow[direction.ordinal]
+            val index = packetId and (row.size - 1)
+            val entry = row[index]
+            if (entry?.id == packetId) return entry.name
+            return build(direction, packetId).also { row[index] = OverflowEntry(packetId, it) }
         }
 
         private fun build(direction: PacketDirection, packetId: Int?): String =

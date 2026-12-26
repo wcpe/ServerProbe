@@ -45,6 +45,18 @@ class PacketCapturePolicyTest {
         assertNotNull(policy.capture("PluginMessage", "serverprobe:debug", byteArrayOf(1)).payloadBase64)
     }
 
+    @Test
+    fun `未解析标记和缺失频道不能充当插件消息白名单`() {
+        val types = setOf("bungee.PluginMessage", "bukkit.ServerboundCustomPayloadPacket")
+        val policy = PacketCapturePolicy(types, setOf("<未解析插件频道>", "", "probe:test"), 64)
+        for (type in types) {
+            for (channel in listOf(null, "", "<未解析插件频道>")) {
+                assertNull(policy.capture(type, channel, byteArrayOf(1)).payloadBase64)
+            }
+            assertNotNull(policy.capture(type, "probe:test", byteArrayOf(1)).payloadBase64)
+        }
+    }
+
     /** 网络线程分块计算摘要后，策略入口只保留有界候选载荷。 */
     @Test
     fun `预计算摘要入口不要求复制完整原始包`() {

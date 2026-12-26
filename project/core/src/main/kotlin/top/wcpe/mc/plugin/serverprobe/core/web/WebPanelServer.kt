@@ -11,13 +11,13 @@ import top.wcpe.mc.plugin.serverprobe.core.control.LocalListenerLauncher
 import top.wcpe.mc.plugin.serverprobe.core.net.HttpListenerFactory
 import top.wcpe.mc.plugin.serverprobe.core.net.JdkHttpListenerFactory
 import top.wcpe.mc.plugin.serverprobe.core.net.LocalHttpListener
+import top.wcpe.mc.plugin.serverprobe.core.net.httpWorkers
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostEnable
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
 import java.net.InetSocketAddress
-import java.util.concurrent.Executors
 
 /**
  * Web 面板(M3,P2):启动画像详情 / 历史趋势 / 总览。
@@ -61,7 +61,7 @@ class WebPanelServer {
      * 本地监听器工厂:把 `HttpServer.create` 收口为单一可替换注入点。
      * 单测据此断言"托管模式下一次 bind 都没有发生"(FR-46 验收手段)。
      */
-    internal var listenerFactory: HttpListenerFactory = JdkHttpListenerFactory
+    internal var listenerFactory: HttpListenerFactory = JdkHttpListenerFactory { httpWorkers("ServerProbe-Web") }
 
     /** 运行中的监听句柄;未开启、托管模式或起服失败时为 null。 */
     @Volatile
@@ -150,14 +150,11 @@ class WebPanelServer {
     }
 
     /**
-     * 挂载线程池与各页面处理器(在 `HttpServer.create` 之后、`start` 之前执行)。
+     * 挂载各页面处理器(在 `HttpServer.create` 之后、`start` 之前执行)。
      *
      * @param httpServer JDK HTTP 服务实例。
      */
     private fun configure(httpServer: HttpServer) {
-        httpServer.executor = Executors.newCachedThreadPool { runnable ->
-            Thread(runnable, "ServerProbe-Web").apply { isDaemon = true }
-        }
         val handler = PanelHandler(readApi, ProbeConfig.webToken(), ProbeConfig.webAllowedIps())
         httpServer.createContext(ROOT_PATH, handler)
         httpServer.createContext(STARTUP_PATH, handler)

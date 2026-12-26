@@ -97,13 +97,18 @@ class McpJsonRpcDispatcher(
             ?: return error(id, INVALID_PARAMS, "tools/call 缺少工具名称")
         val provider = providers[name]
             ?: return error(id, INVALID_PARAMS, "未找到 MCP 工具：$name")
+        val arguments = params.getObject("arguments")
+        val auditInput = if (audit != null) arguments.toString() else ""
+        if (audit?.tryReserve() == false) {
+            return error(id, AUDIT_BUSY, "MCP 审计已满或正在关闭，工具未执行，请稍后重试")
+        }
         val started = System.nanoTime()
-        val value = runCatching { provider.call(name, params?.getObject("arguments")) }.getOrElse {
-            audit?.record(McpAuditRecord(sourceIp, name, null, elapsedMillis(started), "FAILED", params?.getObject("arguments").toString()))
+        val value = runCatching { provider.call(name, arguments) }.getOrElse {
+            audit?.recordReserved(McpAuditRecord(sourceIp, name, null, elapsedMillis(started), "FAILED", auditInput))
             return error(id, INVALID_PARAMS, it.message ?: "未找到或无法执行的 MCP 工具")
         }
-        val arguments = params?.getObject("arguments").toString()
-        audit?.record(McpAuditRecord(sourceIp, name, value["taskId"]?.toString(), elapsedMillis(started), "SUCCEEDED", arguments))
+        val taskId = runCatching { value["taskId"]?.toString() }.getOrNull()
+        audit?.recordReserved(McpAuditRecord(sourceIp, name, taskId, elapsedMillis(started), "SUCCEEDED", auditInput))
         return result(id, mapOf("content" to listOf(mapOf("type" to "text", "text" to encodeResult(value)))))
     }
 
@@ -141,6 +146,7 @@ class McpJsonRpcDispatcher(
         private const val PING = "ping"
         private const val TOOLS_LIST = "tools/list"
         private const val TOOLS_CALL = "tools/call"
+        private const val AUDIT_BUSY = -32000
         private const val INVALID_REQUEST = -32600
         private const val METHOD_NOT_FOUND = -32601
         private const val INVALID_PARAMS = -32602

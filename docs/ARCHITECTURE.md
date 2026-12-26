@@ -45,7 +45,7 @@ ServerProbe 是一个 **Minecraft 服务器运维探针**,核心能力为"开服
 | **api** | 契约层(**纯 Java + Lombok 不可变模型**,ADR-13):指标模型、采集器接口 `*Collector`、只读 API/存储 SPI、公共枚举。零平台 API、**零 Kotlin metadata**,任意 Kotlin(含 1.x)/Java 版本可编译依赖。 | Java 8 | 通用 | `Basic` | `lombok`(仅编译期) |
 | **core**(现 `project:core`) | 通用核心:采集编排/调度、JMX 采集(`java.lang.management.*`)、聚合/滑窗/分位、阈值告警、呈现格式化、**本地文件存储 + 开放接口**；FR-11 的 SQLite 取证由专用接口承载。 | Java 8 | 通用 | `Basic`+`I18n` | `project(":api")` |
 | **platform-bukkit** | Bukkit/Paper/**Folia** 采集:在线人数、世界/区块/实体计数、TPS/MSPT、插件列表；可选 Incision `@Surgeon` `enablePlugin` 采集入口。Folia 分流(`Folia.isFolia` + `callRegion{}`)写在此。 | Java 8 | Bukkit(含 Folia) | `Basic`+`Bukkit`+`BukkitUtil`+`I18n`+`Incision` | `project(":api")` + `ink.ptms.core:*:universal` |
-| **platform-bukkit-folia** | Folia 专属实现:per-region 枚举与 TickData 读取、global region 全局 tick 采样、region 线程调度。编译期只绑定 `threadedregions` 补丁类型（跨映射同名），`net/minecraft` 接触点经运行时映射无关桥接（`FoliaRegionBridge`）解析,零桩、零映射绑定;只在 `Folia.isFolia` 时经 `Class.forName` 装配。 | **Java 17**(直调 record 类型) | 仅 Folia | — | `project(":api")` + `cn.allinmc:folia-server` + `cn.allinmc:folia-api` |
+| **platform-bukkit-folia** | Folia 专属实现：区域枚举、TickData 读取与 global region 全局 tick 采样。编译期只绑定 `threadedregions` 补丁类型（跨映射同名），`net/minecraft` 接触点经运行时映射无关桥接（`FoliaRegionBridge`）解析,零桩、零映射绑定;只在 `Folia.isFolia` 时经 `Class.forName` 装配。 | **Java 17**(直调 record 类型) | 仅 Folia | — | `project(":api")` + `cn.allinmc:folia-server` + `cn.allinmc:folia-api` |
 | **platform-bungee** | 代理端采集:子服在线/总人数、子服 ping/路由、`ProxyServer` 指标。标 `@PlatformSide(Platform.BUNGEE)`。 | Java 8 | BungeeCord | `Basic`+`BungeeCord` | `project(":api")` + `net.md-5:bungeecord-chat` |
 | **platform-velocity** | Velocity 3.x/4.x 代理采集:总人数、子服 ping/路由、JVM 与 FR-11 管线；共同 API 源码分别经 3.1.1 / 4.1.0 编译门验证。 | Java 8 入口；4.x 兼容编译用 Java 25 | Velocity | `Basic`+`Velocity` | `project(":api")` + Velocity API(compileOnly) |
 | **integration-multicurrencyeconomy** | MultiCurrencyEconomy 可选 Provider 与事件适配；独立发现、注册、卸载与事故边界。 | Java 8 | Bukkit | `Basic`+`Bukkit` | `project(":core")` + MCE API(compileOnly) |
@@ -132,7 +132,7 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 
 ### 7.4 已观测 region 指标(FR-12)
 
-`FoliaObservedRegionService` 经 `ThreadedRegionizer.computeForAllRegions`（读锁保护、任意线程安全）枚举全部 region，直接读取每个 `RegionScheduleHandle` 原生 `TickData` 的 1m 窗口报告与 `RegionStats` 计数（实体/玩家/区块），不再监听 tick 事件手工计时。实现位于独立子模块 `platform-bukkit-folia`（Java 17 编译，compileOnly `cn.allinmc:folia-server`/`folia-api`）：枚举、TickData、RegionStats 访问走编译期直编的 `threadedregions` 补丁类型（跨映射同名），唯一必须穿过 `net.minecraft` 的「世界句柄与中心区块坐标」由 `FoliaRegionBridge` 在运行时按实际成员解析——同一份字节码兼容 Mojang/Spigot 等任意映射，不再按映射系拆变体。运行时按 `Folia.isFolia` 经 `Class.forName` 装配——按名加载只是平台隔离手段，加载后接口内调用走普通虚方法分派。
+`FoliaObservedRegionService` 经 `ThreadedRegionizer.computeForAllRegions`（读锁保护、任意线程安全）枚举全部 region，采集 `RegionStats` 计数（实体/玩家/区块）及存活标识。仅有玩家的 region 需要中心坐标及 `RegionScheduleHandle` 原生 `TickData` 的 1m 窗口报告；报告计算移到枚举读锁之外。实现位于独立子模块 `platform-bukkit-folia`（Java 17 编译，compileOnly `cn.allinmc:folia-server`/`folia-api`）：枚举、TickData、RegionStats 访问走编译期直编的 `threadedregions` 补丁类型（跨映射同名），唯一必须穿过 `net.minecraft` 的「世界句柄与中心区块坐标」由 `FoliaRegionBridge` 在运行时按实际成员解析——同一份字节码兼容 Mojang/Spigot 等任意映射，不再按映射系拆变体。运行时按 `Folia.isFolia` 经 `Class.forName` 装配——按名加载只是平台隔离手段，加载后接口内调用走普通虚方法分派。
 
 `FoliaRegionTickBuffer` 只用有玩家的 region 刷新明细。首次观测或中心区块变化时分配递增的 `regionSequence`；仍在枚举中但不再有玩家的 region 距最后观测超过 `folia.observed-region-expire-seconds`（默认 60 秒）后自然过期。合并、拆分或卸载后不再枚举到的 id 则由 `retainAlive` 直接移除，与旧窗口一律自然过期的原设计有别。`ObservedRegionMetrics` 提供世界、原始 id、序号、坐标、玩家、实体、区块和样本计数及 TPS/MSPT avg/p95/p99；p95/p99 为按 `SegmentData.count()` 归位的最差 5%/1% 段均值，非精确分位。`ObservedRegionWorldMetrics` 仅汇总当前已观测 region，不回填全局值。
 
@@ -140,7 +140,7 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 
 ### 7.5 实体/区块采集
 - 非 Folia:`submit{}`(同步)遍历 `world.getEntities()`/`getLoadedChunks()`。
-- Folia:数据归属各 region 线程,跨线程读会抛异常 → 用 TabooLib 现成的 `Location.callRegion{}` / `Entity.callRegion{}` 逐区域采集后汇总。
+- Folia：全局调度线程只读取区域采样器已汇总的 `RegionStats`，不等待出生点所在的区域线程。缺失时区块数、实体数以 `-1` 表示不可用，统计恢复后随下一次世界采样更新；确实为零的计数不作降级。
 
 ---
 
@@ -162,7 +162,8 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 - **采集编排(core)**:用 `submit(period)` 定时驱动各采集器;主线程只取轻量值,聚合/遍历异步或限频。
 - **存储**:高频指标进定容环形缓冲;启动画像与聚合后指标**异步落本地文件**(JSON/JSONL,原子写入,可配滚动与保留)。FR-11 是唯一例外：数据包取证经单写线程落本地 SQLite，驱动加载失败只降级取证；其余数据仍经 `MetricStore` SPI。`SwitchingMetricStore` 是唯一注入实现，默认委派本地文件，运行期最多安装一个第三方 `MetricStore`，关闭注册后原子回退本地文件。
 - **聚合**:TPS 滑窗、MSPT 分位直方图(p50/p95/p99)、GC 累计值差分。
-- **呈现**:命令/Prometheus/Web 三出口共享同一聚合结果;告警引擎按阈值判定。
+- **呈现**:命令/Prometheus/Web 三出口共享同一聚合结果;告警引擎按阈值判定。各 HTTP 监听器独立限制工作线程和队列，停止监听时回收执行器。MCP 工具执行前预留审计容量；诊断任务设置排队、结果保留和输出预算，详见 [MCP 资源限制](MCP.md#资源限制与调用结果)。
+- **业务派发**：同步与异步请求共用有界执行池，异步调用直接执行 Provider，不在该池内另起等待任务。详情见 [业务接口](API.md#71-方法清单)。
 - **开放接口**:① 读取 API(`api` 暴露只读数据访问,第三方经 `ServerProbeApi` 获取)② 存储 SPI(默认本地文件；`ServerProbeStorageApi` 返回可关闭的替换注册句柄)③ 导出端点(Prometheus/Web)。详见 PRD FR-08。
 
 ---

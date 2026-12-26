@@ -1,7 +1,26 @@
 package top.wcpe.mc.plugin.serverprobe.core.mcp
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.io.TempDir
+import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommandRegistry
+import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneRuntime
+import top.wcpe.mc.plugin.serverprobe.core.control.LocalListenerGate
+import top.wcpe.mc.plugin.serverprobe.core.json.JsonObject
+import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
+import top.wcpe.mc.plugin.serverprobe.core.testsupport.testJsonObject
+import java.net.ServerSocket
+import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import top.wcpe.mc.plugin.serverprobe.api.ProbeReadApi
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.AggregatedMetrics
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.MetricSnapshot
@@ -10,8 +29,7 @@ import top.wcpe.mc.plugin.serverprobe.api.model.startup.StartupProfile
 /**
  * 校验端点级开关的状态语义。
  *
- * 成功启动路径需要插件数据目录与真实端口绑定，不在单测内执行（由真机验收覆盖）；
- * 此处只断言"未运行"这一确定状态下的开关契约，防止幂等/幂等失败语义回归。
+ * 未启动时验证幂等；用临时目录与回环端口验证桥和本地监听并存时的生命周期及审计。
  */
 class McpControlPlaneToggleTest {
 
@@ -32,6 +50,143 @@ class McpControlPlaneToggleTest {
         assertFalse(plane.disable())
 
         assertFalse(plane.running)
+    }
+
+    @Test
+    fun `桥先启动时切换监听不会关闭桥的工件与审计`(@TempDir dir: Path) {
+        val port = ServerSocket(0).use { it.localPort }
+        withRuntime(dir, port) { plane, trail ->
+            val bridge = plane.bridgeDispatcher()
+            val workspace = plane.mcpArtifactWorkspaceRegistry.current()!!
+            val outcome = plane.enable()
+            assertTrue(outcome.success, outcome.message)
+            assertTrue(plane.disable())
+            assertBridgeAvailable(bridge, trail)
+            assertSame(workspace, plane.mcpArtifactWorkspaceRegistry.current())
+        }
+    }
+
+    @Test
+    fun `监听在登记时被回撤不得报告成功且不影响桥`(@TempDir dir: Path) {
+        withRuntime(dir, ServerSocket(0).use { it.localPort }) { plane, trail ->
+            val bridge = plane.bridgeDispatcher()
+            // 模拟允许绑定后、监听句柄正式登记前已经发生过回撤。
+            LocalListenerGate.reconcileManaged()
+            assertFalse(plane.enable().success)
+            assertFalse(plane.running)
+            assertBridgeAvailable(bridge, trail)
+        }
+    }
+
+    @Test
+    fun `监听端口占用时桥仍能执行并继续审计`(@TempDir dir: Path) {
+        ServerSocket(0).use { occupied ->
+            withRuntime(dir, occupied.localPort) { plane, trail ->
+                val bridge = plane.bridgeDispatcher()
+                val workspace = plane.mcpArtifactWorkspaceRegistry.current()!!
+                assertFalse(plane.enable().success)
+                assertBridgeAvailable(bridge, trail)
+                assertSame(workspace, plane.mcpArtifactWorkspaceRegistry.current())
+            }
+        }
+    }
+
+    @Test
+    fun `停桥不关闭仍在监听的本地端点`(@TempDir dir: Path) {
+        val port = ServerSocket(0).use { it.localPort }
+        withRuntime(dir, port) { plane, _ ->
+            plane.bridgeDispatcher()
+            val service = McpBridgeService().apply {
+                controlPlane = plane
+                commandRegistry = BridgeCommandRegistry()
+            }
+            assertTrue(service.mount { top.wcpe.mc.plugin.serverprobe.api.bridge.BridgeCommandResult.ok("") })
+            try {
+                assertTrue(plane.enable().success)
+            } finally {
+                service.stop()
+            }
+            assertTrue(plane.running)
+        }
+    }
+
+    @Test
+    fun `运行期先关闭后停服仍在锁外等待在途审计`(@TempDir dir: Path) {
+        withRuntime(dir, ServerSocket(0).use { it.localPort }) { plane, trail ->
+            assertTrue(plane.enable().success)
+            assertTrue(trail.tryReserve())
+            assertTrue(plane.disable())
+            assertShutdownDrains(plane, trail)
+        }
+    }
+
+    @Test
+    fun `桥持有运行期时直接停服也排空在途审计`(@TempDir dir: Path) {
+        withRuntime(dir, 0) { plane, trail ->
+            plane.bridgeDispatcher()
+            assertTrue(trail.tryReserve())
+            assertShutdownDrains(plane, trail)
+        }
+    }
+
+    private fun assertShutdownDrains(plane: McpControlPlane, trail: McpAuditTrail) {
+        val workers = Executors.newFixedThreadPool(2)
+        val stopping = CountDownLatch(1)
+        try {
+            val stop = workers.submit {
+                stopping.countDown()
+                plane.stop()
+            }
+            try {
+                assertTrue(stopping.await(3, TimeUnit.SECONDS))
+                assertThrows<TimeoutException> { stop.get(200, TimeUnit.MILLISECONDS) }
+                assertFalse(workers.submit<Boolean> { synchronized(plane) { plane.running } }.get(1, TimeUnit.SECONDS))
+            } finally {
+                trail.recordReserved(McpAuditRecord("bridge", "example", null, 1, "FAILED", "{}"))
+            }
+            stop.get(3, TimeUnit.SECONDS)
+            assertTrue(trail.drained)
+            assertTrue(trail.fileContent().contains("example"))
+            assertFalse(plane.enable().success)
+        } finally {
+            workers.shutdownNow()
+        }
+    }
+
+    private fun assertBridgeAvailable(bridge: McpJsonRpcDispatcher, trail: McpAuditTrail) {
+        val request = testJsonObject(mapOf("jsonrpc" to "2.0", "method" to "tools/call", "id" to 7, "params" to mapOf("name" to "example")))
+        val response = bridge.dispatch(request, "bridge:test")!!
+        assertTrue(response.containsKey("result"), response.toString())
+        trail.flush()
+        assertEquals(1, trail.fileContent().lineSequence().count { it.contains("bridge:test") })
+    }
+
+    private fun withRuntime(dir: Path, port: Int, run: (McpControlPlane, McpAuditTrail) -> Unit) {
+        ControlPlaneRuntime.reset()
+        LocalListenerGate.clearBoundForTest()
+        ProbeConfig.conf = testConfiguration(mapOf("mcp.host" to "127.0.0.1", "mcp.port" to port))
+        val plane = controlPlane().apply {
+            platformControl = PlatformControlRegistry()
+            arthasControl = ArthasControlRegistry()
+            mcpToolProviderRegistry = McpToolProviderRegistry().apply {
+                register(object : McpToolProvider {
+                    override fun tools() = listOf(McpTool("example", "示例"))
+                    override fun call(name: String, arguments: JsonObject?): Map<String, Any?> = emptyMap()
+                })
+            }
+        }
+        plane.ensureRuntime(dir)
+        val trail = McpControlPlane::class.java.getDeclaredField("auditTrail").apply { isAccessible = true }.get(plane) as McpAuditTrail
+        try {
+            run(plane, trail)
+        } finally {
+            plane.stop()
+            trail.close()
+            ControlPlaneRuntime.reset()
+            LocalListenerGate.clearBoundForTest()
+            ProbeConfig.conf = testConfiguration()
+        }
+        assertNull(plane.mcpArtifactWorkspaceRegistry.current())
     }
 
     /**

@@ -1,10 +1,17 @@
 package top.wcpe.mc.plugin.serverprobe.core.mcp
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import top.wcpe.mc.plugin.serverprobe.core.json.JsonObject
+import top.wcpe.mc.plugin.serverprobe.core.testsupport.testJsonObject
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class McpAuditTrailTest {
 
@@ -25,6 +32,61 @@ class McpAuditTrailTest {
         } finally {
             trail.close()
         }
+    }
+
+    @Test
+    fun `审计写入暂停时先拒绝超额调用而不是执行后丢记录`() {
+        val trail = McpAuditTrail(directory)
+        val writer = McpAuditTrail::class.java.getDeclaredField("executor").apply { isAccessible = true }.get(trail) as ExecutorService
+        val release = CountDownLatch(1)
+        val started = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val provider = object : McpToolProvider {
+            override fun tools() = listOf(McpTool("change", "模拟操作"))
+            override fun call(name: String, arguments: JsonObject?): Map<String, Any?> {
+                calls.incrementAndGet()
+                return emptyMap()
+            }
+        }
+        val dispatcher = McpJsonRpcDispatcher(listOf(provider), trail, McpJsonWriter::encode)
+        val request = testJsonObject(mapOf("jsonrpc" to "2.0", "method" to "tools/call", "id" to 7, "params" to mapOf("name" to "change")))
+        writer.execute {
+            started.countDown()
+            release.await(10, TimeUnit.SECONDS)
+        }
+        try {
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            repeat(256) { assertTrue(dispatcher.dispatch(request)!!.containsKey("result")) }
+            val rejected = dispatcher.dispatch(request)!!
+            assertEquals(256, calls.get())
+            assertEquals(-32000, (rejected["error"] as Map<*, *>)["code"])
+            assertEquals(7, rejected["id"])
+            release.countDown()
+            trail.flush()
+            assertTrue(dispatcher.dispatch(request)!!.containsKey("result"))
+        } finally {
+            release.countDown()
+            trail.close()
+        }
+        assertEquals(257, trail.fileContent().lineSequence().count { it.isNotBlank() })
+    }
+
+    @Test
+    fun `关闭期间允许在途调用完成审计并拒绝新调用`() {
+        val trail = McpAuditTrail(directory)
+        try {
+            assertTrue(trail.tryReserve())
+            trail.stopAccepting()
+            assertFalse(trail.drained)
+            assertFalse(trail.tryReserve())
+            trail.recordReserved(McpAuditRecord("bridge", "change", null, 8L, "FAILED", "abc"))
+        } finally {
+            trail.close()
+        }
+        assertTrue(trail.drained)
+        val content = trail.fileContent()
+        assertTrue(content.contains("FAILED"))
+        assertTrue(content.contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
     }
 
     @Test

@@ -96,7 +96,7 @@ class McpBridgeService {
         }
         commandRegistry.unregisterCoreAction(ACTION_MCP)
         BridgeCapabilities.removeCapability(BridgeCapabilities.CAP_MCP_BRIDGE)
-        runCatching { controlPlane.disable() }
+        if (::controlPlane.isInitialized) controlPlane.releaseBridge()
     }
 
     /** 等配置就绪 → 等模式判定 → 托管模式且 MCP 已启用才挂载。 */
@@ -117,11 +117,16 @@ class McpBridgeService {
             ProbeLogger.info("托管模式下 MCP 未启用(mcp.enabled=false)：桥不暴露工具面（本地亦不监听）")
             return
         }
-        val dispatcher = controlPlane.bridgeDispatcher()
-        val endpoint = McpBridgeEndpoint(dispatcher)
-        // 注册动作、声明能力位、置挂载标志必须在同一临界区：stop 先到时一样都不做，
-        // 否则停服后还会留下指向已释放执行体的动作与一条谎报的能力位。
-        if (!mount { command -> endpoint.handle(command) }) {
+        if (stopping) return
+        // 装配期间停服或注册失败时也归还桥对共享运行期的占用，不影响并存的本地端点。
+        val attached = runCatching {
+            val endpoint = McpBridgeEndpoint(controlPlane.bridgeDispatcher())
+            mount { command -> endpoint.handle(command) }
+        }.onFailure { error ->
+            if (!stopping) ProbeLogger.warn("MCP 桥挂载失败：${error.javaClass.simpleName}")
+        }.getOrDefault(false)
+        if (!attached) {
+            controlPlane.releaseBridge()
             return
         }
         ProbeLogger.info("托管模式下 MCP 工具面已挂到插件桥（动作 $ACTION_MCP），本地不监听任何端口")

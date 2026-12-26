@@ -2,47 +2,97 @@ package top.wcpe.mc.plugin.serverprobe.core.mcp
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpHandler
-import com.sun.net.httpserver.HttpServer
 import top.wcpe.mc.plugin.serverprobe.core.json.Json
+import top.wcpe.mc.plugin.serverprobe.core.net.JdkHttpListenerFactory
+import top.wcpe.mc.plugin.serverprobe.core.net.LocalHttpListener
+import top.wcpe.mc.plugin.serverprobe.core.net.httpWorkers
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import java.net.InetSocketAddress
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** JDK HttpServer 上的最小 Streamable HTTP MCP 服务，不引入上游 MCP 实现。 */
-class McpHttpServer(
+class McpHttpServer internal constructor(
     private val settings: McpSettings,
     private val dispatcher: McpJsonRpcDispatcher,
+    private val readTimeoutMillis: Long,
 ) {
+    constructor(settings: McpSettings, dispatcher: McpJsonRpcDispatcher) : this(settings, dispatcher, READ_TIMEOUT_MILLIS)
 
-    @Volatile
-    private var server: HttpServer? = null
-    private var executor: ExecutorService? = null
+    private var server: LocalHttpListener? = null
 
+    @Synchronized
     fun start() {
         check(server == null) { "MCP HTTP 服务已经启动" }
-        val httpServer = HttpServer.create(InetSocketAddress(settings.host, settings.port), BACKLOG)
-        val pool = Executors.newCachedThreadPool { runnable -> Thread(runnable, THREAD_NAME).apply { isDaemon = true } }
-        httpServer.executor = pool
-        httpServer.createContext(MCP_PATH, McpHttpHandler(settings.bearerSecret, dispatcher))
-        httpServer.start()
-        executor = pool
-        server = httpServer
+        val pool = McpReadPool(readTimeoutMillis)
+        server = JdkHttpListenerFactory { pool }.bind(InetSocketAddress(settings.host, settings.port), BACKLOG) { http ->
+            http.createContext(MCP_PATH, McpHttpHandler(settings.bearerSecret, dispatcher, pool))
+        }
     }
 
+    @Synchronized
     fun stop() {
-        server?.stop(STOP_DELAY_SECONDS)
+        server?.stop()
         server = null
-        executor?.shutdownNow()
-        executor = null
     }
 
     private companion object {
         private const val MCP_PATH = "/mcp"
         // Linux 上 backlog=0 会导致 accept 队列为空、连接挂起（Windows 有默认值）；用 64 兼容两平台。
         private const val BACKLOG = 64
-        private const val STOP_DELAY_SECONDS = 0
-        private const val THREAD_NAME = "ServerProbe-MCP"
+        private const val READ_TIMEOUT_MILLIS = 5_000L
+    }
+}
+
+/** 从工作线程接手请求头开始计时；读完即解除截止，不能中断耗时的工具调用。 */
+private class McpReadPool(
+    private val timeoutMillis: Long,
+    private val workers: ExecutorService = httpWorkers("ServerProbe-MCP"),
+) : ExecutorService by workers {
+    private val timer = ScheduledThreadPoolExecutor(1) { task ->
+        Thread(task, "ServerProbe-MCP-ReadDeadline").apply { isDaemon = true }
+    }.apply { removeOnCancelPolicy = true }
+    private val current = ThreadLocal<Deadline>()
+
+    override fun execute(command: Runnable) = workers.execute {
+        val deadline = Deadline()
+        current.set(deadline)
+        try {
+            command.run()
+        } finally {
+            // 包括提前返回 401/405/413 后，由 JDK 关闭请求流时隐式读取剩余数据的阶段。
+            deadline.finish()
+            current.remove()
+        }
+    }
+
+    fun finishRead(): Boolean = current.get().finish()
+
+    override fun shutdownNow(): List<Runnable> {
+        val abandoned = workers.shutdownNow()
+        timer.shutdownNow()
+        return abandoned
+    }
+
+    private inner class Deadline {
+        private val owner = Thread.currentThread()
+        private val started = System.nanoTime()
+        private var finished = false
+        private val alarm = timer.schedule({
+            synchronized(this) {
+                // JDK 的请求流底层为可中断通道；不能在唯一的计时线程上调用可能阻塞的 exchange.close()。
+                if (!finished) owner.interrupt()
+            }
+        }, timeoutMillis, TimeUnit.MILLISECONDS)
+
+        @Synchronized
+        fun finish(): Boolean {
+            // 与中断互斥，确保迟到的计时回调不会伤及同一线程上的下一次请求。
+            finished = true
+            alarm.cancel(false)
+            return !owner.isInterrupted && System.nanoTime() - started < TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        }
     }
 }
 
@@ -50,6 +100,7 @@ class McpHttpServer(
 private class McpHttpHandler(
     private val secret: String,
     private val dispatcher: McpJsonRpcDispatcher,
+    private val pool: McpReadPool,
 ) : HttpHandler {
 
     override fun handle(exchange: HttpExchange) {
@@ -63,6 +114,8 @@ private class McpHttpHandler(
                 respond(exchange, response.code, response.body)
             }
         } catch (error: Exception) {
+            // 截止中断和停服均会关闭底层通道，此时无法再写响应。
+            if (Thread.currentThread().isInterrupted) return
             ProbeLogger.error("处理 MCP 请求失败(method=${exchange.requestMethod}, path=${exchange.requestURI.path})", error)
             runCatching { respond(exchange, INTERNAL_ERROR, errorResponse(SERVER_ERROR, "服务器处理 MCP 请求失败")) }
         } finally {
@@ -77,9 +130,10 @@ private class McpHttpHandler(
         if (!McpBearerAuth.matches(exchange.requestHeaders.getFirst(AUTHORIZATION), secret)) {
             return error(UNAUTHORIZED, INVALID_REQUEST, "MCP 鉴权失败")
         }
-        val body = exchange.requestBody.use(::readBody) ?: run {
-            return error(PAYLOAD_TOO_LARGE, INVALID_REQUEST, "MCP 请求体超过上限")
-        }
+        // 超限时先写 413，再由外层统一关闭；提前关闭输入流可能卡在 JDK 自动排空剩余数据上。
+        val body = readBody(exchange.requestBody) ?: return error(PAYLOAD_TOO_LARGE, INVALID_REQUEST, "MCP 请求体超过上限")
+        if (!pool.finishRead()) return error(REQUEST_TIMEOUT, INVALID_REQUEST, "MCP 请求体读取超时")
+
         val request = runCatching { Json.parse(body) }.getOrElse {
             return error(BAD_REQUEST, PARSE_ERROR, "MCP JSON 请求格式无效")
         }
@@ -128,6 +182,7 @@ private class McpHttpHandler(
         private const val BAD_REQUEST = 400
         private const val UNAUTHORIZED = 401
         private const val METHOD_NOT_ALLOWED = 405
+        private const val REQUEST_TIMEOUT = 408
         private const val PAYLOAD_TOO_LARGE = 413
         private const val INTERNAL_ERROR = 500
         private const val PARSE_ERROR = -32700

@@ -11,6 +11,7 @@ import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketTrafficService
 import top.wcpe.mc.plugin.serverprobe.core.net.HttpListenerFactory
 import top.wcpe.mc.plugin.serverprobe.core.net.JdkHttpListenerFactory
 import top.wcpe.mc.plugin.serverprobe.core.net.LocalHttpListener
+import top.wcpe.mc.plugin.serverprobe.core.net.httpWorkers
 import top.wcpe.mc.plugin.serverprobe.core.startup.StartupProfileHolder
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
@@ -18,7 +19,6 @@ import top.wcpe.taboolib.ioc.annotation.PostEnable
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
 import java.net.InetSocketAddress
-import java.util.concurrent.Executors
 
 /**
  * Prometheus `/metrics`导出端点(导出通道之一)。
@@ -80,7 +80,7 @@ class PrometheusExporter {
      * 本地监听器工厂:把 `HttpServer.create` 收口为单一可替换注入点。
      * 单测据此断言"托管模式下一次 bind 都没有发生"(FR-46 验收手段)。
      */
-    internal var listenerFactory: HttpListenerFactory = JdkHttpListenerFactory
+    internal var listenerFactory: HttpListenerFactory = JdkHttpListenerFactory { httpWorkers("ServerProbe-Metrics") }
 
     /** 运行中的监听句柄;未开启、托管模式或起服失败时为 null。 */
     @Volatile
@@ -171,15 +171,11 @@ class PrometheusExporter {
     }
 
     /**
-     * 挂载线程池与 `/metrics` 处理器(在 `HttpServer.create` 之后、`start` 之前执行)。
+     * 挂载 `/metrics` 处理器(在 `HttpServer.create` 之后、`start` 之前执行)。
      *
      * @param httpServer JDK HTTP 服务实例。
      */
     private fun configure(httpServer: HttpServer) {
-        // 请求处理跑在守护线程池:不阻塞主线程,且不阻碍 JVM 退出
-        httpServer.executor = Executors.newCachedThreadPool { runnable ->
-            Thread(runnable, "ServerProbe-Metrics").apply { isDaemon = true }
-        }
         httpServer.createContext(
             METRICS_PATH,
             MetricsHttpHandler(

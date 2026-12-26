@@ -79,7 +79,7 @@ val snapshot = api.latestSnapshot() ?: return // 尚无任何采样
 
 **`TickSample`**:`tps1m`/`tps5m`/`tps15m`、`msptAvg`/`msptP95`/`msptP99`(均 `Double?`,**null 表示 N/A**,如读取熔断或采样器不可用)、`source: TickSampleSource`。Folia 全局样本的 `source` 固定为 `FOLIA_GLOBAL_REGION`，取 global region 原生 `TickData` 健康度，仅反映非区域化工作的 tick、**不含各普通 region 的计算负载**；其 `msptP95`/`msptP99`（以及 Folia region 明细同名字段）分别是最差 5%/1% 段均值的**近似分位语义**，不是逐样本精确 p95/p99。运行时若 `segment5PercentWorst()` 与 `segment1PercentWorst()` 的返回顺序发生映射差异，先按 `SegmentData.count()` 归位：样本数较大的分段作为最差 5%（p95），较小的分段作为最差 1%（p99）；计数相等时保持服务端返回顺序。
 
-**`WorldMetrics`**:`name`、`loadedChunks`、`entityCount`、`tileEntityCount`(后两者在 **Folia 受限时为 -1**,表示 N/A)、`entitiesByType: Map<String, Int>?`(未开启分类统计或 Folia 受限时为 null)。
+**`WorldMetrics`**：`name`、`loadedChunks`、`entityCount`、`tileEntityCount`、`entitiesByType: Map<String, Int>?`。Folia 的区块数和实体数来自全世界区域统计，统计不可用时为 `-1`（N/A），有效的零值仍返回 `0`；方块实体数为 `-1`。未开启分类统计或 Folia 受限时 `entitiesByType` 为 null。
 
 **`ObservedRegionMetrics`**(Folia 已观测 region 明细,FR-12/FR-49,字段命名冻结):`worldName`、`foliaRegionId`(仅当前进程内有效)、`regionSequence`(进程内单调递增,合并/拆分产生新序列)、`observed`(恒 true)、`centerChunkX`/`centerChunkZ`、`playerCount`、`entityCount`(最近采样周期实体总数,Folia RegionStats 口径,瞬时值非聚合)、`chunkCount`(最近采样周期已加载区块总数,同口径)、`sampleCount`、`tpsAvg`/`tpsP95`/`tpsP99`（`TickData` 的全部/最差 5%/最差 1% 段均值；字段名沿用 p95/p99，但属于近似分位语义,`Double?`）、`msptAvg`/`msptP95`/`msptP99`(毫秒,同一段均值口径)、`lastSeenMs`(epoch 毫秒)。最差分段按 `SegmentData.count()` 归位，较大计数对应 p95，较小计数对应 p99，计数相等时保留服务端返回顺序。过期语义：仍在枚举中但无玩家的区域停止刷新，超过 `folia.observed-region-expire-seconds`（默认 60 秒）后淘汰；枚举中消失的区域则立即移除，同 id 的中心变更时由新序列替换。审计驳回项:region 线程归属标识——region id 即稳定钻取键,线程映射随合并/拆分瞬时失效,无语义价值,不导出。
 
@@ -236,6 +236,8 @@ Registration handle = host.register(new MyProvider()); // close() 幂等,按实�
 | `dispatch(domain, action, payloadJson)` | `BridgeCommandResult` | **兼容入口**:等价于无 `requestId`/无 `Principal` 的请求,**错误码与诊断信息在这一步丢失**。 |
 | `dispatchAsync(domain, action, payloadJson)` | `CompletableFuture<BridgeCommandResult>` | 兼容入口的异步版本。 |
 | `healthOf(domain)` | `DomainStatus` | 该域健康状态(**只读探针缓存**)。不调用 Provider、不做 IO、不派发、不新建线程。未注册域返回 `registered=false` 的快照,不报错。 |
+
+同步和异步派发共享同一宿主的业务执行池，最多同时执行 8 个外层请求。满载时不排队，返回 `BUSINESS_BUSY` 失败结果，不调用 Provider。异步请求无需另一个工作线程等待执行结果；超时只会尝试中断，不代表已执行的业务操作被回滚。同步重入仍在当前业务线程内执行。
 
 ### 7.2 `BusinessProvider` 强类型契约(FR-38 / FR-39)
 

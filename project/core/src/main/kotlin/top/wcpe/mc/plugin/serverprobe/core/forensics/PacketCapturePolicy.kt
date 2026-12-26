@@ -31,7 +31,7 @@ class PacketCapturePolicy(
         sha256: String,
         candidatePayload: ByteArray,
     ): CapturedPacketPayload {
-        val permitted = packetType in packetTypeWhitelist && (channel == null || channel in pluginChannelWhitelist)
+        val permitted = packetType in packetTypeWhitelist && permitsChannel(packetType, channel)
         val captured = if (permitted) candidatePayload.copyOf(candidatePayload.size.coerceAtMost(maxPayloadBytes)) else null
         return CapturedPacketPayload(
             originalLength = originalLength.coerceAtLeast(0),
@@ -39,6 +39,15 @@ class PacketCapturePolicy(
             payloadBase64 = captured?.let(Base64.getEncoder()::encodeToString),
             truncated = captured != null && captured.size < originalLength,
         )
+    }
+
+    /** 未解析标记只供展示，不能通过配置把它或缺失的插件频道当作授权。 */
+    private fun permitsChannel(packetType: String, channel: String?): Boolean {
+        if (channel == null) {
+            return !packetType.contains("PluginMessage", ignoreCase = true) &&
+                !packetType.contains("CustomPayload", ignoreCase = true)
+        }
+        return channel.isNotBlank() && channel != "<未解析插件频道>" && channel in pluginChannelWhitelist
     }
 
     /** SHA-256 以小写十六进制表达，便于查询和跨平台比对。 */

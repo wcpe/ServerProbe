@@ -215,11 +215,6 @@ class ArthasMemoryShellRunner(
                     // 取消/超时中断：job.interrupt 是异步终止，先等 arthas job 落终态，再收集 distributor 中
                     // 已产生但未取走的结果（monitor/tt 等长观测任务的超时输出不丢），最后保持取消语义。
                     runCatching {
-                        val deadline = System.currentTimeMillis() + JOB_TERMINATE_WAIT_MILLIS
-                        while (System.currentTimeMillis() < deadline) {
-                            if (job.javaClass.getMethod("status").invoke(job).toString() != "RUNNING") break
-                            Thread.sleep(50)
-                        }
                         val pending = distributor.javaClass.getMethod("getResults").invoke(distributor) as? List<*> ?: emptyList<Any?>()
                         renderModels(currentBootstrap, loader, output, pending)
                     }
@@ -250,7 +245,6 @@ class ArthasMemoryShellRunner(
     @Suppress("TooGenericExceptionCaught")
     private fun renderModels(bootstrap: Any, loader: ClassLoader, output: ArthasTaskOutputBuffer, models: List<*>) {
         if (models.isEmpty()) return
-        val buffer = StringBuilder()
         val processType = loader.loadClass("com.taobao.arthas.core.shell.command.CommandProcess")
         val process = Proxy.newProxyInstance(loader, arrayOf(processType)) { proxy, method, args ->
             when (method.name) {
@@ -258,7 +252,10 @@ class ArthasMemoryShellRunner(
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.firstOrNull()
                 "write", "echo", "echoTips" -> {
-                    (args?.firstOrNull() as? CharSequence)?.let(buffer::append)
+                    // 每次写入即走有界缓冲，不先把全部模型拼成一个无上限的大字符串。
+                    (args?.firstOrNull() as? CharSequence)?.let { value ->
+                        if (!output.exhausted()) output.append(value.toString().replace(ANSI_ESCAPE, "").replace("\r", ""))
+                    }
                     proxy
                 }
                 "type" -> "mcp-memory"
@@ -269,18 +266,14 @@ class ArthasMemoryShellRunner(
         }
         val resolver = bootstrap.javaClass.getMethod("getResultViewResolver").invoke(bootstrap)
         val resultModelType = loader.loadClass("com.taobao.arthas.core.command.model.ResultModel")
-        for (model in models) {
-            if (model == null) continue
+        for (model in models.asSequence().filterNotNull()) {
+            if (output.exhausted()) break
             runCatching {
                 val view = resolver.javaClass.getMethod("getResultView", resultModelType).invoke(resolver, model)
                     ?: return@runCatching
                 view.javaClass.getMethod("draw", processType, model.javaClass).invoke(view, process, model)
             }
         }
-        val text = buffer.toString()
-            .replace(ANSI_ESCAPE, "")
-            .replace("\r", "")
-        if (text.isNotBlank()) output.append(text)
     }
 
     private fun initializeModernBootstrap(loader: ClassLoader, inst: Instrumentation) {
@@ -413,8 +406,11 @@ class ArthasMemoryShellRunner(
             phase = "运行命令任务"
             job.javaClass.getMethod("run").invoke(job)
             phase = "等待命令任务"
-            waitForCompletion(job)
-            server.javaClass.getMethod("setClosed", Boolean::class.javaPrimitiveType).invoke(server, true)
+            try {
+                waitForCompletion(job)
+            } finally {
+                runCatching { server.javaClass.getMethod("setClosed", Boolean::class.javaPrimitiveType).invoke(server, true) }
+            }
         } catch (error: InterruptedException) {
             // 与 executeModern 一致：取消/超时中断直通，保持任务 CANCELLED 语义。
             throw error
@@ -439,12 +435,25 @@ class ArthasMemoryShellRunner(
     }
 
     private fun waitForCompletion(job: Any) {
-        while (job.javaClass.getMethod("status").invoke(job).toString() == "RUNNING") {
-            if (Thread.currentThread().isInterrupted) {
-                job.javaClass.getMethod("interrupt").invoke(job)
-                throw InterruptedException("Arthas 任务已取消")
+        // 只在当前任务内复用，避免跨运行时持有隔离类加载器。
+        val status = job.javaClass.getMethod("status")
+        try {
+            while (status.invoke(job).toString() == "RUNNING") Thread.sleep(JOB_POLL_MILLIS)
+        } catch (interrupted: InterruptedException) {
+            // 取消通常发生在休眠期间；中断通知失败也不能覆盖原始取消语义。
+            runCatching {
+                val handled = job.javaClass.getMethod("interrupt").invoke(job) == true
+                val started = System.nanoTime()
+                while (handled && System.nanoTime() - started < TimeUnit.MILLISECONDS.toNanos(JOB_TERMINATE_WAIT_MILLIS)) {
+                    if (status.invoke(job).toString() != "RUNNING") break
+                    Thread.sleep(JOB_DRAIN_POLL_MILLIS)
+                }
             }
-            Thread.sleep(20)
+            // 两版运行时都允许命令不注册中断处理器；未处理或等待后仍运行时只终止当前任务。
+            runCatching {
+                if (status.invoke(job).toString() == "RUNNING") job.javaClass.getMethod("terminate").invoke(job)
+            }
+            throw interrupted
         }
     }
 
@@ -453,6 +462,8 @@ class ArthasMemoryShellRunner(
     private companion object {
         const val WORKER_SHUTDOWN_WAIT_MILLIS = 1_000L
         const val JOB_TERMINATE_WAIT_MILLIS = 3_000L
+        const val JOB_POLL_MILLIS = 20L
+        const val JOB_DRAIN_POLL_MILLIS = 50L
         /** 卸载前复位命令：还原全部被 retransform 的类，避免卸载后回调已释放的 Arthas 类而崩溃。 */
         const val RESET_COMMAND = "reset"
         /** 复位输出仅用于诊断，无需保留完整内容。 */
