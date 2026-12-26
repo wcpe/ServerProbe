@@ -88,7 +88,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
         actions(),
         mapOf(
             "source" to "bukkit-api",
-            "configScope" to ServerOpsConfigStore.FILES.joinToString(",") { it.id },
+            "configScope" to configStore.files.joinToString(",") { it.id },
             "writeApplies" to "server.properties/spigot.yml/bukkit.yml/paper-*.yml 重启生效；gamerule/world/whitelist/player 立即生效",
             "writeGate" to "写动作默认关闭；须在本机 config.yml 显式开启 serverops.write-enabled，控制台执行另需 serverops.command-execute-enabled",
             "foliaSupport" to "Folia 上仅开放全局状态与文件类动作；访问 region 私有状态的动作返回 UNSUPPORTED（region 调度未适配）",
@@ -143,9 +143,9 @@ class ServerOpsBusinessProvider : BusinessProvider {
             ACTION_PLAYERS to { ServerOpsMainThread.call("读取在线玩家") { ServerOpsStatusReader.players() } },
             ACTION_GAMERULES to { ServerOpsMainThread.call("读取游戏规则") { ServerOpsStatusReader.gamerules() } },
             ACTION_WHITELIST to { ServerOpsMainThread.call("读取白名单") { ServerOpsStatusReader.whitelist() } },
-            ACTION_CONFIG_CATALOG to { ServerOpsConfigStore.catalog() },
+            ACTION_CONFIG_CATALOG to { configStore.catalog() },
             ACTION_CONFIG_READ to { payload ->
-                ServerOpsConfigStore.read(ServerOpsPayload.requireString(payload, "file"))
+                configStore.read(ServerOpsPayload.requireString(payload, "file"))
             },
             ACTION_CHUNK_HEAT to { payload ->
                 ServerOpsMainThread.call("统计区块实体密度") {
@@ -203,7 +203,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
         when (action) {
             ACTION_SETTING_SET -> settingSet(payload)
             ACTION_CONFIG_SET -> configSet(payload)
-            ACTION_CONFIG_UNSET -> ServerOpsConfigStore.unset(
+            ACTION_CONFIG_UNSET -> configStore.unset(
                 ServerOpsPayload.requireString(payload, "file"),
                 ServerOpsPayload.requireString(payload, "key"),
             )
@@ -225,7 +225,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
         val key = ServerOpsPayload.requireString(payload, "key")
         if (!payload.contains("value")) throw ServerOpsFailure.invalid("缺少参数 value")
         val raw = payload.getBoolean("raw", false)
-        return ServerOpsConfigStore.set(file, key, payload.getRaw("value"), raw)
+        return configStore.set(file, key, payload.getRaw("value"), raw)
     }
 
     /** 修改一条运行中设置（立即生效）。 */
@@ -357,6 +357,12 @@ class ServerOpsBusinessProvider : BusinessProvider {
     )
 
     companion object {
+        /** 同一服务端的读写使用同一个存储实例，保证配置读改写仍按原来的锁串行执行。 */
+        private val configStore by lazy {
+            val directory = System.getProperty("user.dir").orEmpty().ifBlank { "." }
+            ServerOpsConfigStore(java.io.File(directory))
+        }
+
         /** 业务域名；`^[a-z0-9-]{1,32}$`。 */
         const val DOMAIN = "serverops"
 

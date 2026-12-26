@@ -1,15 +1,12 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config
 
 import org.bukkit.configuration.file.YamlConfiguration
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import org.junit.jupiter.api.parallel.ResourceLock
-import org.junit.jupiter.api.parallel.Resources
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -17,22 +14,31 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** [ServerOpsConfigStore] 的文件写回语义。 */
-@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class ServerOpsConfigStoreTest {
 
     @TempDir
     lateinit var directory: File
 
-    private val originalUserDir = System.getProperty("user.dir")
+    private lateinit var store: ServerOpsConfigStore
 
     @BeforeEach
     fun useServerDirectory() {
-        System.setProperty("user.dir", directory.absolutePath)
+        store = ServerOpsConfigStore(directory)
     }
 
-    @AfterEach
-    fun tearDown() {
-        System.setProperty("user.dir", originalUserDir)
+    @Test
+    fun `两个服务端目录的同名文件与备份相互隔离`(@TempDir other: File) {
+        val name = "server.properties"
+        File(directory, name).writeText("max-players=8\n")
+        File(other, name).writeText("max-players=16\n")
+        val second = ServerOpsConfigStore(other)
+
+        val receipt = store.set(name, "max-players", "32", true)
+
+        assertEquals("32", store.read(name).entries.single().value)
+        assertEquals("16", second.read(name).entries.single().value)
+        assertTrue(File(directory, receipt.backup).isFile)
+        assertEquals(listOf(name), other.listFiles()?.map { it.name })
     }
 
     @Test
@@ -44,11 +50,11 @@ class ServerOpsConfigStoreTest {
         try {
             val one = pool.submit<Any> {
                 ready.await()
-                ServerOpsConfigStore.set("bukkit.yml", "first", "true", true)
+                store.set("bukkit.yml", "first", "true", true)
             }
             val two = pool.submit<Any> {
                 ready.await()
-                ServerOpsConfigStore.set("bukkit.yml", "second", "true", true)
+                store.set("bukkit.yml", "second", "true", true)
             }
             ready.countDown()
             one.get(5, TimeUnit.SECONDS)
@@ -56,7 +62,7 @@ class ServerOpsConfigStoreTest {
         } finally {
             pool.shutdownNow()
         }
-        val entries = ServerOpsConfigStore.read("bukkit.yml").entries
+        val entries = store.read("bukkit.yml").entries
         val values = entries.associate { it.path to it.value }
         assertEquals("true", values["first"])
         assertEquals("true", values["second"])
@@ -65,14 +71,13 @@ class ServerOpsConfigStoreTest {
         assertTrue(backups.size >= 2, "同一秒内的两次写入也必须各自留下备份")
     }
 
-
     @Test
     @DisplayName("同一毫秒内的备份文件名仍按创建顺序排序")
     fun backupNamesRemainOrderedWithinSameMillisecond() {
         File(directory, "bukkit.yml").writeText("value: false\n", Charsets.UTF_8)
 
         val names = (1..6).map {
-            ServerOpsConfigStore.set("bukkit.yml", "value", "true", true).backup
+            store.set("bukkit.yml", "value", "true", true).backup
         }
 
         assertEquals(names.sorted(), names, "备份名必须按创建顺序单调递增，清理才不会误删较新备份")
@@ -84,7 +89,7 @@ class ServerOpsConfigStoreTest {
         val file = File(directory, "bukkit.yml")
         file.writeText("first: false\n", Charsets.UTF_8)
         val permissions = runCatching { Files.getPosixFilePermissions(file.toPath()) }.getOrNull() ?: return
-        ServerOpsConfigStore.set("bukkit.yml", "first", "true", true)
+        store.set("bukkit.yml", "first", "true", true)
         assertEquals(permissions, Files.getPosixFilePermissions(file.toPath()))
         val saved = YamlConfiguration().apply { load(file) }
         assertEquals(true, saved.get("first"))
@@ -97,7 +102,7 @@ class ServerOpsConfigStoreTest {
         // 新版服务端以 UTF-8 原样保存中文。
         file.writeText("motd=世界\nmax-players=20\n", Charsets.UTF_8)
 
-        ServerOpsConfigStore.set("server.properties", "max-players", "32", true)
+        store.set("server.properties", "max-players", "32", true)
 
         // 写回应为标准转义 ASCII；按新版服务端严格 UTF-8 读取方式解析必须还原中文。
         val written = file.readBytes()
@@ -114,7 +119,7 @@ class ServerOpsConfigStoreTest {
         // 旧版服务端的标准转义格式（纯 ASCII）。
         file.writeText("motd=\\u4e16\\u754c\nmax-players=20\n", Charsets.US_ASCII)
 
-        ServerOpsConfigStore.set("server.properties", "max-players", "32", true)
+        store.set("server.properties", "max-players", "32", true)
 
         val props = java.util.Properties()
         props.load(java.io.ByteArrayInputStream(file.readBytes()))

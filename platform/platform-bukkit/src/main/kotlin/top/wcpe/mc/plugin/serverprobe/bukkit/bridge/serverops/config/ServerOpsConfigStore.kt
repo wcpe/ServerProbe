@@ -32,18 +32,22 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.write.ServerOpsCon
  * 这些文件由服务端启动时读取，写盘后**不会**立即生效（只有 [ServerOpsControl] 里那些走
  * Bukkit API 的动作是即时的）。因此每条回执都带 `applies: restart`，不假装热生效。
  */
-internal object ServerOpsConfigStore {
+internal class ServerOpsConfigStore(directory: File) {
 
-    /** 单文件读取上限；避免把巨型文件误当配置拉进回执。 */
-    private const val MAX_BYTES = 2L * 1024 * 1024
+    private companion object {
+        /** 单文件读取上限；避免把巨型文件误当配置拉进回执。 */
+        private const val MAX_BYTES = 2L * 1024 * 1024
 
-    /** 单次展开的配置项上限（面板也渲染不下更多）。 */
-    private const val MAX_ENTRIES = 5000
+        /** 单次展开的配置项上限（面板也渲染不下更多）。 */
+        private const val MAX_ENTRIES = 5000
 
-    /** 保留的历史备份份数。 */
-    private const val BACKUP_KEEP = 5
+        /** 保留的历史备份份数。 */
+        private const val BACKUP_KEEP = 5
 
-    private val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
+        private val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
+    }
+
+    private val root = runCatching { directory.canonicalFile }.getOrElse { directory.absoluteFile }
 
     /** 同一时间戳内的持久比较次序；写入路径串行化，序号只在同毫秒撞名时起决定作用。 */
     private val backupSequence = AtomicLong()
@@ -62,7 +66,7 @@ internal object ServerOpsConfigStore {
     )
 
     /** 托管清单（顺序即面板展示顺序）。 */
-    val FILES: List<ManagedFile> = listOf(
+    val files: List<ManagedFile> = listOf(
         ManagedFile("server.properties", "server.properties", "server.properties", Format.PROPERTIES, "restart", "端口、MOTD、难度、正版验证等启动参数"),
         ManagedFile("bukkit.yml", "bukkit.yml", "bukkit.yml", Format.YAML, "restart", "刷怪上限、自动保存、权限默认值"),
         ManagedFile("spigot.yml", "spigot.yml", "spigot.yml", Format.YAML, "restart", "Spigot 异步/合并/消息与实体范围参数"),
@@ -72,16 +76,9 @@ internal object ServerOpsConfigStore {
             Format.YAML, "restart", "Paper 世界默认参数（主要对新区生效）"),
     )
 
-    /** 服务端根目录：Worker 启动实例时 cwd 就是实例目录。 */
-    fun root(): File {
-        val property = System.getProperty("user.dir").orEmpty()
-        val base = if (property.isNotBlank()) File(property) else File(".")
-        return runCatching { base.canonicalFile }.getOrElse { base.absoluteFile }
-    }
-
     /** 清单总览：每个文件的存在性、大小与修改时间。 */
     fun catalog(): ConfigCatalogResult = ConfigCatalogResult(
-        files = FILES.map { describe(it) },
+        files = files.map { describe(it) },
     )
 
     /** 读一个托管文件的全部配置项。 */
@@ -109,7 +106,7 @@ internal object ServerOpsConfigStore {
         )
     }
 
-    /** 写入（新建或覆盖）一个配置项。全局串行化读改写，避免并发请求互相覆盖已确认的修改。 */
+    /** 写入（新建或覆盖）一个配置项。同一实例串行化读改写，避免并发请求互相覆盖已确认的修改。 */
     @Synchronized
     fun set(fileId: String, key: String, rawValue: Any?, raw: Boolean): ConfigSetResult {
         val managed = require(fileId)
@@ -194,10 +191,9 @@ internal object ServerOpsConfigStore {
     }
 
     private fun require(fileId: String): ManagedFile =
-        FILES.firstOrNull { it.id == fileId } ?: throw ServerOpsFailure.unmanaged("不托管配置文件：" + fileId)
+        files.firstOrNull { it.id == fileId } ?: throw ServerOpsFailure.unmanaged("不托管配置文件：" + fileId)
 
     private fun resolve(managed: ManagedFile): File {
-        val root = root()
         val target = File(root, managed.relative)
         val canonical = runCatching { target.canonicalFile }.getOrElse { error ->
             throw ServerOpsFailure.invalid("无法解析路径：" + managed.relative + "（" + error.message + "）")
