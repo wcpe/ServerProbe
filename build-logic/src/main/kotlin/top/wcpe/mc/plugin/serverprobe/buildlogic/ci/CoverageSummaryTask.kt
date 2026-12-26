@@ -25,7 +25,7 @@ abstract class CoverageSummaryTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val reports: ConfigurableFileCollection
 
-    /** 应用了 jacoco 插件的模块数：用于比对“应到/实到”并告警。 */
+    /** 应用了 jacoco 插件且含测试字节码的模块数：用于比对“应到/实到”并告警。 */
     @get:Input
     abstract val expectedReportCount: Property<Int>
 
