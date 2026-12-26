@@ -39,21 +39,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # 与 ci.yml 一致：Gradle 运行于 JDK 21，编译 toolchain 用 JDK 8 与 17
       #（platform-bukkit-folia 与 e2e:harness-folia 强制 toolchain 17）。
       - name: 安装 JDK 8、17 与 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: zulu
+          problem-matcher: true
           java-version: |
             8
             17
             21
 
       - name: 配置 Gradle(含缓存)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       # 判定逻辑在 build-logic 的 serverprobe.ci-verification（原独立脚本的等价实现）。
       # 受检产物（各模块 main 源集 + 发行 jar）已声明为任务输入，Gradle 会自行先构建它们，

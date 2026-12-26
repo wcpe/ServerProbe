@@ -18,19 +18,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Gradle 运行于 JDK 21，编译 toolchain 用 JDK 8(核心 Java 8 字节码)
       - name: 安装 JDK 8 与 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: zulu
+          problem-matcher: true
           java-version: |
             8
             21
 
       - name: 配置 Gradle(含缓存)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       # OSV-Scanner 的 Java 生态只认 gradle.lockfile / pom.xml 等清单，本工程未启用依赖锁定；
       # 直接 scan source 会漏掉绝大多数依赖。故先用 Gradle 解析出真实依赖树
@@ -72,7 +73,7 @@ jobs:
 
       - name: 上传扫描结果
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: osv-scan-results
           path: |

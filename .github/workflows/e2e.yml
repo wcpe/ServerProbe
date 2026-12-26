@@ -76,7 +76,7 @@ jobs:
     steps:
       - name: 检出代码
         id: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -104,7 +104,7 @@ jobs:
       - name: 取回已通过构建与字节码门禁的候选制品
         id: download
         if: github.event_name == 'push'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact }}
           path: build/release
@@ -122,11 +122,12 @@ jobs:
       # - 8：核心模块编译 toolchain（发行面向旧服务器，Java 8 字节码）
       # - 17：e2e/harness-mcp-* 明确声明 java.toolchain.languageVersion=17，
       #      settings.gradle.kts 未配 foojay toolchain resolver，缺 17 会直接解析失败
-      # - 21：Gradle 9.7.1 运行期与服务端启动（Paper/Spigot 1.20.1、Velocity 3.1.1）
+      # - 21：Gradle 运行期与服务端启动（Paper/Spigot 1.20.1、Velocity 3.1.1）
       - name: 安装 JDK 8、17 与 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: zulu
+          problem-matcher: true
           java-version: |
             8
             17
@@ -136,21 +137,21 @@ jobs:
       # mc-testkit 会在 launch*Bot 任务中自动执行 npm install，这里只固定 Node，不重复安装依赖。
       - name: 安装 Node.js 22（E2E bot 场景）
         if: inputs.scope != 'batch1'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: e2e-bot/package-lock.json
 
       - name: 配置 Gradle(含缓存)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       # 服务端 jar 由 mc-testkit 自动下载到 ~/.gradle/caches/mc-testkit-jars/，跨次运行复用。
       # key 用服务端版本清单所在脚本的 hash：拓扑里的平台/版本一变即失效重建；
       # 正式验收与首批试跑的缓存和回退前缀分开，避免首批先写入不完整的不可变缓存。
       - name: 缓存服务端 jar
         id: servers
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.gradle/caches/mc-testkit-jars
           key: mc-testkit-jars-${{ inputs.scope }}-bungee-b2119-3c5465b7800e6be44837450d57684c2f48c9fcb8f30be168d57b9f128704bfbb-${{ hashFiles('build-logic/src/main/kotlin/serverprobe.e2e-verification.gradle.kts') }}
@@ -325,7 +326,7 @@ jobs:
       # 结果文件是唯一的验收证据，失败时也要留档
       - name: 上传 E2E 结果文件
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-results
           path: build/mc-testkit/results/
@@ -336,7 +337,7 @@ jobs:
       # 运行目录较大（含世界与运行库），只取日志文件。
       - name: 上传运行日志（失败时排障）
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-runtime-logs
           path: |
