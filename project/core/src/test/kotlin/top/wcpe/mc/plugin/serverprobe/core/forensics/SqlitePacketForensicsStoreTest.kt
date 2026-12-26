@@ -378,29 +378,30 @@ class SqlitePacketForensicsStoreTest {
     @DisplayName("增量回收会完整消费空闲页清单")
     fun incrementalVacuumReclaimsFreelistBeyondFirstPage(@TempDir directory: Path) {
         val db = directory.resolve("packets.db")
-        val store = SqlitePacketForensicsStore(db, maxDatabaseBytes = 16L * 1_024L * 1_024L * 1_024L)
+        val clock = AtomicLong(System.currentTimeMillis())
+        val store = SqlitePacketForensicsStore(
+            db,
+            retentionDays = 1,
+            maxDatabaseBytes = 16L * 1_024L * 1_024L * 1_024L,
+            hooks = SqlitePacketForensicsStore.Hooks(nowMs = clock::get),
+        )
         try {
             assertTrue(store.awaitReady(), store.status().unavailableReason)
-            val now = System.currentTimeMillis()
+            val now = clock.get()
             repeat(80) { index ->
                 assertTrue(store.enqueue(observation(now + index, payloadSize = 2_048)))
             }
             assertTrue(store.awaitIdle(), "批量写入应落库")
-            java.sql.DriverManager.getConnection("jdbc:sqlite:${db.toAbsolutePath()}").use { connection ->
-                connection.createStatement().use { statement ->
-                    statement.execute("PRAGMA busy_timeout=5000")
-                    statement.executeUpdate("UPDATE network_packet_records SET captured_at_ms=0")
-                }
-            }
-            assertTrue(store.enqueue(observation(now + 1_000)))
-            assertTrue(store.awaitIdle(), "触发过期清理的写入应落库")
+            val before = store.query(NetworkPacketQuery.builder().sinceMs(now).untilMs(now + 100).limit(100).build())
+            assertEquals(80, before.records.size)
 
-            val deadline = System.nanoTime() + 5_000_000_000L
-            var freelist = queryPragma(db, "freelist_count")
-            while (freelist > 2 && System.nanoTime() < deadline) {
-                Thread.sleep(50)
-                freelist = queryPragma(db, "freelist_count")
-            }
+            // 同时越过保留窗口和清理间隔，确保确实删除了旧页。
+            val fresh = clock.addAndGet(TimeUnit.DAYS.toMillis(2))
+            assertTrue(store.enqueue(observation(fresh)))
+            assertTrue(store.awaitIdle(), "触发过期清理的写入应落库")
+            val after = store.query(NetworkPacketQuery.builder().sinceMs(now).untilMs(fresh + 1).limit(100).build())
+            assertEquals(listOf(fresh), after.records.map { it.capturedAtMs })
+            val freelist = queryPragma(db, "freelist_count")
             assertTrue(freelist <= 2, "增量回收不应只释放第一页，剩余空闲页=$freelist")
         } finally {
             store.close()

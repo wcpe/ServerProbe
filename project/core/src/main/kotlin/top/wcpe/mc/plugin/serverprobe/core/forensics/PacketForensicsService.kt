@@ -99,6 +99,14 @@ class PacketForensicsService(
     /** 取证库是否仍在启动整理；命令层用它避免把整理中误报为开启成功或失败。 */
     fun isPreparing(): Boolean = store.isPreparing()
 
+    /** 等待当前存储的一次初始化，期间不重新执行启用命令，也不改变读写模式。 */
+    internal fun awaitStorageReady(timeoutMillis: Long): Boolean = when (val current = store) {
+        is SqlitePacketForensicsStore -> current.awaitReady(timeoutMillis)
+        is ReadOnlyPacketForensicsStore ->
+            (current.delegate as? SqlitePacketForensicsStore)?.awaitReadOnlyMaintenance(timeoutMillis) == true
+        else -> false
+    }
+
     /** 建库并启动写线程；驱动或原生库失败时降级为不可用状态（不影响插件本体）。 */
     private fun openStore() {
         store = createStore(readOnlyStartup = false)

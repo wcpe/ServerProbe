@@ -13,10 +13,12 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.util.Base64
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 仅由单独写线程接触 SQLite 的本地数据包取证库。
@@ -55,6 +57,8 @@ class SqlitePacketForensicsStore(
     private val writerReady = AtomicBoolean(false)
     private val startupCompactionPending = AtomicBoolean(!hooks.runStartupCompaction)
     private val pending = AtomicInteger(0)
+    private val progress = WriterProgress()
+    private val firstReadOnlyMaintenance = AtomicBoolean(false)
     private val dropped = AtomicLong(0)
 
     @Volatile
@@ -80,7 +84,7 @@ class SqlitePacketForensicsStore(
         if (queue.offer(observation)) {
             return true
         }
-        pending.decrementAndGet()
+        if (pending.decrementAndGet() == 0) progress.signal()
         dropped.incrementAndGet()
         return false
     }
@@ -111,22 +115,18 @@ class SqlitePacketForensicsStore(
         preparing.get() || (!writesClosed.get() && startupCompactionPending.get())
 
     /** 等待启动整理完成；长时间迁移期间调用方可据 false 继续暴露准备中状态。 */
-    fun awaitReady(timeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS): Boolean {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
-        while (preparingForWrites() && System.nanoTime() < deadline) {
-            Thread.sleep(IDLE_WAIT_MILLIS)
-        }
-        return !preparingForWrites() && available.get()
-    }
+    fun awaitReady(timeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS): Boolean =
+        progress.await(timeoutMillis) { !preparingForWrites() || shutdown.get() || unavailableReason != null } && isActive()
 
-    /** 供单元测试与有序关闭等待既有队列完全被写线程处理。 */
-    fun awaitIdle(timeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS): Boolean {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
-        while (pending.get() > 0 && System.nanoTime() < deadline) {
-            Thread.sleep(IDLE_WAIT_MILLIS)
-        }
-        return pending.get() == 0
-    }
+    /** 等待写线程提交批次并完成对应的过期清理和增量回收。 */
+    fun awaitIdle(timeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS): Boolean =
+        progress.await(timeoutMillis) { pending.get() == 0 }
+
+    /** 只读启动仍需完成一次保留清理，不能用空查询结果推断维护成功。 */
+    internal fun awaitReadOnlyMaintenance(timeoutMillis: Long): Boolean =
+        progress.await(timeoutMillis) {
+            firstReadOnlyMaintenance.get() || shutdown.get() || unavailableReason != null
+        } && firstReadOnlyMaintenance.get()
 
     /** 当前取证文件及 WAL/共享内存辅助文件的物理占用。 */
     fun databaseBytes(): Long = databaseFiles().sumOf { path -> Files.size(path) }
@@ -138,6 +138,7 @@ class SqlitePacketForensicsStore(
     fun closeWrites() {
         writesClosed.set(true)
         available.set(false)
+        progress.signal()
         awaitIdle(CLOSE_TIMEOUT_MILLIS)
     }
 
@@ -161,6 +162,7 @@ class SqlitePacketForensicsStore(
     override fun close() {
         writesClosed.set(true)
         shutdown.set(true)
+        progress.signal()
         writerThread?.join(CLOSE_TIMEOUT_MILLIS)
         available.set(false)
     }
@@ -203,21 +205,19 @@ class SqlitePacketForensicsStore(
                         }
                     }
                     preparing.set(false)
+                    progress.signal()
                 }
                 while (!shutdown.get() || queue.isNotEmpty()) {
                     runPendingStartupCompaction(connection)
                     val batch = takeBatch()
                     if (batch == null) {
-                        if (writesClosed.get()) {
-                            pruneExpiredWhenIdle(connection)
-                        }
-                        checkpointWhenIdle(connection)
+                        maintainIdleStore(connection)
                         continue
                     }
                     try {
                         writeBatch(connection, batch)
                     } finally {
-                        pending.addAndGet(-batch.size)
+                        if (pending.addAndGet(-batch.size) == 0) progress.signal()
                     }
                 }
             }
@@ -225,7 +225,16 @@ class SqlitePacketForensicsStore(
             preparing.set(false)
             markUnavailable(writeFailureReason(error))
             drainPending()
+            progress.signal()
         }
+    }
+
+    private fun maintainIdleStore(connection: Connection) {
+        if (writesClosed.get()) {
+            pruneExpiredWhenIdle(connection)
+            if (firstReadOnlyMaintenance.compareAndSet(false, true)) progress.signal()
+        }
+        checkpointWhenIdle(connection)
     }
 
     /** 写线程内完成全部冷启动磁盘初始化，服务器启用线程只负责启动该线程。 */
@@ -258,6 +267,7 @@ class SqlitePacketForensicsStore(
                 available.set(true)
             }
             preparing.set(false)
+            progress.signal()
         }
     }
 
@@ -796,7 +806,6 @@ class SqlitePacketForensicsStore(
         private const val DEFAULT_RETENTION_DAYS = 7
         private const val DEFAULT_MAX_DATABASE_BYTES = 1L * 1_024L * 1_024L * 1_024L
         private const val DEFAULT_IDLE_TIMEOUT_MILLIS = 5_000L
-        private const val IDLE_WAIT_MILLIS = 5L
         private const val CLOSE_TIMEOUT_MILLIS = 5_000L
         private const val WRITER_POLL_MILLIS = 100L
         private const val PRUNE_INTERVAL_MILLIS = 60_000L
@@ -895,5 +904,26 @@ class SqlitePacketForensicsStore(
             parameters += capturedAtMs
             parameters += id
         }
+    }
+}
+
+/**
+ * 等待方按需共享下一次状态变更的信号，先订阅再复查条件，避免丢失并发完成的通知。
+ * 没有等待方时只读取一次引用，入队失败的网络线程也无需获取等待方持有的锁。
+ */
+private class WriterProgress {
+    private val next = AtomicReference<CountDownLatch?>()
+
+    fun signal() {
+        if (next.get() != null) next.getAndSet(null)?.countDown()
+    }
+
+    fun await(timeoutMillis: Long, done: () -> Boolean): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        while (!done()) {
+            val event = checkNotNull(next.updateAndGet { it ?: CountDownLatch(1) })
+            if (!done() && !event.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) return done()
+        }
+        return true
     }
 }
