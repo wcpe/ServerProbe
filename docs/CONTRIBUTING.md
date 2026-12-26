@@ -57,6 +57,12 @@
 
 > 一次只做一件事；破坏性变更必须在 CHANGELOG + 相关文档写清迁移（落盘对象用 `schemaVersion` 容错）。
 
+### 4.1 测试约定
+
+使用 JUnit Jupiter 直接断言对象、事件、异常类型或状态转换。禁止使用字符串包含或正则扫描源码、文档、配置、构建脚本和运行日志来推断行为。禁止安装全局日志处理器或替换标准输出、错误流。真实读写限于被测行为本身，优先用 `@TempDir` 隔离文件。完整约定见[测试与质量规则](../.claude/rules/testing-and-quality.md)。
+
+`./gradlew :build-logic:test` 用 `ProjectBuilder` 验证插件模型，`./gradlew verifyBuildTopology` 验证根工程实际注册的场景与 CI 任务。`./gradlew :build-logic:functionalTest` 在最小临时工程里验证 Gradle 的增量执行结果。三项都随 `check` 和 `build` 执行。
+
 ## 5. 防漂移检查清单（每次变更自检）
 
 - [ ] 代码改了，PRD / ARCHITECTURE / API 是否还一致？
