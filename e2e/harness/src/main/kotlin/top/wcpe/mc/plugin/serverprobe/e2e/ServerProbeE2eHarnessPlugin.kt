@@ -1,5 +1,7 @@
 package top.wcpe.mc.plugin.serverprobe.e2e
 
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import top.wcpe.mc.plugin.serverprobe.api.Registration
 import top.wcpe.mc.plugin.serverprobe.api.ServerProbeAPI
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ActionRequest
@@ -16,6 +18,7 @@ import top.wcpe.mc.plugin.serverprobe.api.reload.ConfigReloadEvent
 import top.wcpe.mc.plugin.serverprobe.api.reload.ConfigReloadListener
 import top.wcpe.mc.plugin.serverprobe.api.reload.ConfigReloadResult
 import org.bukkit.Bukkit
+import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.event.EventHandler
 import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerJoinEvent
@@ -882,7 +885,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         Thread.sleep(3_000)
         // 用 HttpURLConnection 而非 java.net.http.HttpClient:后者在 Java 8 不存在,
         // 会被事件注册的成员解析触发 NoClassDefFoundError,使 harness 在旧版本服务器上注册失败。
-        fun call(name: String, arguments: String = "{}"): String {
+        fun call(name: String, arguments: String = "{}"): JsonObject {
             val body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$arguments}}"
             val connection = java.net.URL("http://127.0.0.1:19876/mcp").openConnection() as java.net.HttpURLConnection
             connection.requestMethod = "POST"
@@ -891,11 +894,19 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             connection.readTimeout = 5_000
             connection.setRequestProperty("Authorization", "Bearer e2e-secret")
             connection.setRequestProperty("Content-Type", "application/json")
-            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val stream = if (connection.responseCode >= 400) connection.errorStream else connection.inputStream
-            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            connection.disconnect()
-            return response
+            try {
+                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                check(connection.responseCode == java.net.HttpURLConnection.HTTP_OK) { "MCP $name HTTP 失败" }
+                val rpc = connection.inputStream.bufferedReader(Charsets.UTF_8).use {
+                    JsonParser.parseReader(it).asJsonObject
+                }
+                check(!rpc.has("error") && rpc["id"].asInt == 1) { "MCP $name 调用失败" }
+                val content = rpc.getAsJsonObject("result").getAsJsonArray("content").single().asJsonObject
+                check(content["type"].asString == "text") { "MCP $name 返回类型错误" }
+                return JsonParser.parseString(content["text"].asString).asJsonObject
+            } finally {
+                connection.disconnect()
+            }
         }
         // 对外门面必须对外置插件可用：本 harness 即第三方消费者身份。agent 挂载（premain 或动态）
         // 把 fat jar 泄漏进 system classpath 时，外置插件按委派链解析到 api 系统副本（静态状态从未安装），
@@ -907,24 +918,17 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             val registered = resultWriter?.assertTrue("mcp.$name", condition, if (condition) "" else detail()) ?: condition
             if (!registered) error("MCP 契约 $name 未成立：${detail()}")
         }
-        assertContract("server-status-result", call("server_status").contains("\"result\"")) { call("server_status") }
-        assertContract("thread-top-result", call("thread_top").contains("\"result\"")) { call("thread_top") }
-        assertContract("server-command-success", call("server_command", "{\"command\":\"say mcp-e2e\"}").contains("success")) {
-            call("server_command", "{\"command\":\"say mcp-e2e\"}")
-        }
-        // FR-50 深钻消费路径：线程检索过滤、日志级别过滤、取证分页与状态
-        assertContract("thread-top-filter", call("thread_top", "{\"nameContains\":\"nonexistent-thread-xyz\"}").contains("\"result\"")) {
-            call("thread_top", "{\"nameContains\":\"nonexistent-thread-xyz\"}")
-        }
-        assertContract("log-tail-level", call("log_tail", "{\"lines\":5,\"level\":\"INFO\"}").contains("\"result\"")) {
-            call("log_tail", "{\"lines\":5,\"level\":\"INFO\"}")
-        }
-        assertContract("forensics-query", call("network_forensics_query", "{\"sinceMs\":0,\"untilMs\":9999999999999,\"limit\":5}").contains("\"result\"")) {
-            call("network_forensics_query", "{\"sinceMs\":0,\"untilMs\":9999999999999,\"limit\":5}")
-        }
-        assertContract("forensics-status", call("network_forensics_status", "{}").contains("\"result\"")) {
-            call("network_forensics_status", "{}")
-        }
+        assertContract("server-status-result", call("server_status").has("latestMetricSnapshot"))
+        assertContract("thread-top-result", call("thread_top").has("threads"))
+        val command = call("server_command", "{\"command\":\"say mcp-e2e\"}")
+        assertContract("server-command-success", command["success"]?.asBoolean == true)
+        val threads = call("thread_top", "{\"nameContains\":\"nonexistent-thread-xyz\"}")
+        assertContract("thread-top-filter", threads.getAsJsonArray("threads").size() == 0)
+        val tail = call("log_tail", "{\"lines\":5,\"level\":\"INFO\"}")
+        assertContract("log-tail-level", tail.getAsJsonArray("lines").size() <= 5 && tail.has("truncated"))
+        val query = call("network_forensics_query", "{\"sinceMs\":0,\"untilMs\":9999999999999,\"limit\":5}")
+        assertContract("forensics-query", query.has("records") || query["available"]?.asBoolean == false)
+        assertContract("forensics-status", call("network_forensics_status").has("available"))
         val scTaskId = submitArthasTask(::call, "sc top.wcpe.mc.plugin.serverprobe.e2e.*")
         awaitArthasSuccess(::call, scTaskId, "sc")
         val watchTaskId = submitArthasTask(::call, "watch top.wcpe.mc.plugin.serverprobe.e2e.ServerProbeE2eHarnessPlugin arthasWatchTarget '{params,returnObj}' -n 1")
@@ -939,33 +943,33 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
     /** 仅作为 Arthas 一次性 watch 的确定性目标；不访问 Bukkit 状态，也不改变服务器数据。 */
     fun arthasWatchTarget(value: String): String = value
 
-    private fun submitArthasTask(call: (String, String) -> String, command: String): String {
+    private fun submitArthasTask(call: (String, String) -> JsonObject, command: String): String {
         val task = call(
             "arthas_execute",
             "{\"command\":${jsonString(command)},\"timeoutMillis\":$ARTHAS_TASK_TIMEOUT_MILLIS}",
         )
-        return Regex("\\\"taskId\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"").find(task.replace("\\\"", "\""))?.groupValues?.get(1)
-            ?: error("arthas_execute 未返回任务:${task.take(MAX_MCP_ERROR_RESPONSE_CHARS)}")
+        return task["taskId"]?.asString?.takeIf(String::isNotBlank)
+            ?: error("arthas_execute 未返回任务")
     }
 
     /** -n 1 的 watch 仅等待一次目标调用；未完成则取消，防止测试残留增强任务。 */
-    private fun triggerWatchTarget(call: (String, String) -> String, taskId: String) {
+    private fun triggerWatchTarget(call: (String, String) -> JsonObject, taskId: String) {
         repeat(WATCH_TRIGGER_ATTEMPTS) {
             Thread.sleep(WATCH_TRIGGER_INTERVAL_MILLIS)
             arthasWatchTarget(WATCH_TARGET_VALUE)
-            val status = call("arthas_task_status", "{\"taskId\":\"$taskId\"}")
-            if (status.contains("SUCCEEDED")) return
-            if (status.contains("FAILED") || status.contains("TIMED_OUT")) error("Arthas watch 启动失败:${status.take(MAX_MCP_ERROR_RESPONSE_CHARS)}")
+            val status = call("arthas_task_status", "{\"taskId\":\"$taskId\"}")["state"].asString
+            if (status == "SUCCEEDED") return
+            if (status == "FAILED" || status == "TIMED_OUT") error("Arthas watch 启动失败:${status.take(MAX_MCP_ERROR_RESPONSE_CHARS)}")
         }
     }
 
-    private fun awaitArthasSuccess(call: (String, String) -> String, taskId: String, operation: String): String {
+    private fun awaitArthasSuccess(call: (String, String) -> JsonObject, taskId: String, operation: String): String {
         var status = ""
         repeat(ARTHAS_STATUS_ATTEMPTS) {
             Thread.sleep(ARTHAS_STATUS_INTERVAL_MILLIS)
-            status = call("arthas_task_status", "{\"taskId\":\"$taskId\"}")
-            if (status.contains("SUCCEEDED")) return call("arthas_task_output", "{\"taskId\":\"$taskId\"}")
-            if (status.contains("FAILED") || status.contains("CANCELLED") || status.contains("TIMED_OUT")) {
+            status = call("arthas_task_status", "{\"taskId\":\"$taskId\"}")["state"].asString
+            if (status == "SUCCEEDED") return call("arthas_task_output", "{\"taskId\":\"$taskId\"}")["content"].asString
+            if (status == "FAILED" || status == "CANCELLED" || status == "TIMED_OUT") {
                 error("Arthas $operation 执行失败:${status.take(MAX_MCP_ERROR_RESPONSE_CHARS)}")
             }
         }
@@ -1032,13 +1036,15 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         )
         serverOpsAssert("serverops-config-write", set.getSuccess() && set.getOutputJson().contains("\"backup\""), set)
         val bukkit = File(System.getProperty("user.dir"), "bukkit.yml")
-        val written = bukkit.readText().contains("serverops-e2e:") && bukkit.readText().contains("value: real-server")
+        // 两次操作各读一次。严格加载以免格式错误被当作成功删除。
+        fun loadBukkitConfig() = YamlConfiguration().apply { load(bukkit) }
+        val written = loadBukkitConfig().getString(key) == "real-server"
         resultWriter?.assertTrue("serverops-config-write-on-disk", written, bukkit.path)
         check(written) { "bukkit.yml 未写入 serverops-e2e.value" }
 
         val unset = serverOpsDispatch("config.unset", mapOf("file" to "bukkit.yml", "key" to key))
         serverOpsAssert("serverops-config-unset", unset.getSuccess(), unset)
-        val removed = !bukkit.readText().contains("serverops-e2e:")
+        val removed = loadBukkitConfig().get("serverops-e2e") == null
         resultWriter?.assertTrue("serverops-config-unset-on-disk", removed, bukkit.path)
         check(removed) { "bukkit.yml 未删除 serverops-e2e 块" }
     }

@@ -35,7 +35,7 @@ public final class McpJson {
     @SuppressWarnings("unchecked")
     public static Map<String, Object> object(Object value, String description) {
         if (!(value instanceof Map)) {
-            throw new IllegalStateException(description + " 不是 JSON 对象：" + value);
+            throw new IllegalStateException(description + " 不是 JSON 对象");
         }
         return (Map<String, Object>) value;
     }
@@ -44,7 +44,7 @@ public final class McpJson {
     @SuppressWarnings("unchecked")
     public static List<Object> array(Object value, String description) {
         if (!(value instanceof List)) {
-            throw new IllegalStateException(description + " 不是 JSON 数组：" + value);
+            throw new IllegalStateException(description + " 不是 JSON 数组");
         }
         return (List<Object>) value;
     }
@@ -52,7 +52,7 @@ public final class McpJson {
     /** 取对象中的字段；字段必须存在（值可以为 null）。 */
     public static Object field(Map<String, Object> object, String key, String description) {
         if (!object.containsKey(key)) {
-            throw new IllegalStateException(description + " 缺少字段 " + key + "：" + object);
+            throw new IllegalStateException(description + " 缺少字段 " + key);
         }
         return object.get(key);
     }
@@ -61,7 +61,7 @@ public final class McpJson {
     public static String stringField(Map<String, Object> object, String key, String description) {
         Object value = field(object, key, description);
         if (!(value instanceof String)) {
-            throw new IllegalStateException(description + " 字段 " + key + " 不是字符串：" + value);
+            throw new IllegalStateException(description + " 字段 " + key + " 不是字符串");
         }
         return (String) value;
     }
@@ -70,7 +70,7 @@ public final class McpJson {
     public static Number numberField(Map<String, Object> object, String key, String description) {
         Object value = field(object, key, description);
         if (!(value instanceof Number)) {
-            throw new IllegalStateException(description + " 字段 " + key + " 不是数字：" + value);
+            throw new IllegalStateException(description + " 字段 " + key + " 不是数字");
         }
         return (Number) value;
     }
@@ -79,7 +79,7 @@ public final class McpJson {
     public static boolean booleanField(Map<String, Object> object, String key, String description) {
         Object value = field(object, key, description);
         if (!(value instanceof Boolean)) {
-            throw new IllegalStateException(description + " 字段 " + key + " 不是布尔值：" + value);
+            throw new IllegalStateException(description + " 字段 " + key + " 不是布尔值");
         }
         return (Boolean) value;
     }
@@ -133,7 +133,7 @@ public final class McpJson {
                     if (ch == '-' || (ch >= '0' && ch <= '9')) {
                         return readNumber();
                     }
-                    throw new IllegalArgumentException("非法 JSON 字符 '" + ch + "'，位置 " + pos);
+                    throw new IllegalArgumentException("非法 JSON 字符，位置 " + pos);
             }
         }
 
@@ -228,11 +228,15 @@ public final class McpJson {
                         if (pos + 4 > text.length()) {
                             throw new IllegalArgumentException("JSON Unicode 转义不完整");
                         }
-                        value.append((char) Integer.parseInt(text.substring(pos, pos + 4), 16));
+                        try {
+                            value.append((char) Integer.parseInt(text.substring(pos, pos + 4), 16));
+                        } catch (NumberFormatException exception) {
+                            throw new IllegalArgumentException("JSON Unicode 转义无效，位置 " + pos);
+                        }
                         pos += 4;
                         break;
                     default:
-                        throw new IllegalArgumentException("非法 JSON 转义 \\" + escaped);
+                        throw new IllegalArgumentException("非法 JSON 转义，位置 " + pos);
                 }
             }
             throw new IllegalArgumentException("JSON 字符串未闭合");
@@ -274,7 +278,7 @@ public final class McpJson {
                 }
                 return Long.valueOf(raw);
             } catch (NumberFormatException exception) {
-                throw new IllegalArgumentException("非法 JSON 数字：" + raw, exception);
+                throw new IllegalArgumentException("非法 JSON 数字，位置 " + start);
             }
         }
 
