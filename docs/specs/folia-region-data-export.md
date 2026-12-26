@@ -19,7 +19,7 @@ FR-12 已交付 Folia 已观测 region 的 TPS/MSPT/玩家数导出（命令、P
 
 ## 3. 设计（怎么做）
 
-- 复用 `FoliaObservedRegionService` 的周期枚举与 `FoliaRegionTickBuffer`。每个 region 直接读 `RegionStats` 的玩家、实体和区块计数及原生 1 分钟 tick 报告；新增字段只做常量时间更新，不新增调度任务，不逐 tick 扫描实体列表。全世界统计可包含无玩家区域，但不为无玩家区域新建已观测明细。
+- 复用 `FoliaObservedRegionService` 的周期枚举与 `FoliaRegionTickBuffer`。每个 region 直接读 `RegionStats` 的玩家、实体和区块计数，仅为有玩家的区域生成原生 1 分钟 tick 报告；新增字段只做常量时间更新，不新增调度任务，不逐 tick 扫描实体列表。全世界统计可包含无玩家区域，但不为无玩家区域新建已观测明细。
 - 区分两种移除：仍在枚举中但已无玩家的 region 停止刷新，距最后观测超过保留期后淘汰；合并、拆分或卸载后不再枚举到的 id 由 `retainAlive` 直接移除。后者与原规格「消失后自然过期」的差异须单独核验，不能用玩家离场测试替代。
 - 映射接触点沿用 ADR-0033 的裁决：只有 Bukkit 世界句柄、`regioniser` 和中心区块坐标等 `net.minecraft` 接触点进入 `FoliaRegionBridge` 运行时解析，查找结果按运行时类缓存；`threadedregions`、`TickData`、`RegionStats` 等可在编译期静态拿到的类型禁止反射。
 - Prometheus 指标命名沿用 `serverprobe_folia_observed_region_*` 前缀；区域用世界、id、序号和坐标等标签区分，TPS/MSPT 通过 `quantile` 标签区分 `avg`、`p95`、`p99`，命名进文档后冻结。

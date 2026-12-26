@@ -54,11 +54,6 @@ dependencies {
     compileOnly("cn.allinmc:folia-api:${property("folia.api.version")}")
     // Bukkit API（World / Location / Bukkit）：与主模块同一来源。
     compileOnly("ink.ptms.core:v12004:12004:universal")
-    // taboolib 的 Folia 调度器封装（FoliaExecutor / BukkitPlugin）：与主模块同一版本来源。
-    // 版本取自根 gradle.properties 的 taboolib.version——本模块不套 serverprobe.base，
-    // 无法继承约定里的 version{taboolib=...}，只能引用同一变量。
-    compileOnly("io.izzel.taboolib:common-platform-api:${property("taboolib.version")}")
-    compileOnly("io.izzel.taboolib:platform-bukkit:${property("taboolib.version")}")
     // 坐标解析与映射无关字节码守护的单测（不依赖真实服务端）
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

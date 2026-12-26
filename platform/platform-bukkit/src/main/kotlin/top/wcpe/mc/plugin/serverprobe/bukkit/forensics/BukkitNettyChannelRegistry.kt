@@ -57,7 +57,7 @@ internal class BukkitNettyChannelRegistry(
             ProbeLogger.warn("无法访问玩家 ${player.name} 的 Netty Pipeline")
             return null
         }
-        val pairing = BukkitPacketPairing(identityOf(player), recorder)
+        val pairing = BukkitPacketPairing(identityOf(player), recorder, payloadCaptureActive)
         val id = sequence.incrementAndGet()
         val names = HandlerNames(id)
         val decoded = pipeline.createHandler(

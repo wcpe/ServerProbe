@@ -6,8 +6,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /** MCP 调用审计输入；参数原文仅用于计算哈希，绝不落盘。 */
@@ -32,25 +34,81 @@ class McpAuditTrail(
     private val retentionDays: Int = DEFAULT_RETENTION_DAYS,
 ) : AutoCloseable {
     private val file = directory.resolve("mcp-audit.jsonl")
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "ServerProbe-MCP-Audit").apply { isDaemon = true }
-    }
+    private val executor = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.SECONDS, ArrayBlockingQueue(MAX_PENDING),
+        { task -> Thread(task, "ServerProbe-MCP-Audit").apply { isDaemon = true } }, ThreadPoolExecutor.AbortPolicy(),
+    )
+    private var closing = false
+    private var pending = 0
+    private var rejected = 0L
+    private var lastWrite: Future<*>? = null
 
     init {
         Files.createDirectories(directory)
     }
 
-    fun record(record: McpAuditRecord) {
-        executor.execute {
-            runCatching { append(record) }.onFailure { error ->
-                ProbeLogger.warn("MCP 审计写入失败：${error.javaClass.simpleName}")
+    /** 工具执行前先占位：未完成的调用、已排队记录和正在写入的记录共享同一预算。 */
+    internal fun tryReserve(): Boolean {
+        val count = synchronized(this) {
+            if (!closing && pending < MAX_PENDING) {
+                pending++
+                return true
             }
+            ++rejected
+        }
+        // 持续过载仅按累计拒绝数的二次幂告警，不输出来源或参数。
+        if (count and (count - 1) == 0L) {
+            ProbeLogger.warn("MCP 审计已满或正在关闭，累计拒绝 $count 次，待写上限 $MAX_PENDING")
+        }
+        return false
+    }
+
+    fun record(record: McpAuditRecord) {
+        if (!tryReserve()) throw RejectedExecutionException("MCP 审计已满或正在关闭")
+        recordReserved(record)
+    }
+
+    /** 占位后即使遇到停服也必须允许提交。队列只保留摘要，不保留大段参数原文。 */
+    internal fun recordReserved(record: McpAuditRecord) {
+        var submitted = false
+        try {
+            val hashed = record.copy(parameters = sha256(record.parameters))
+            synchronized(this) {
+                lastWrite = executor.submit {
+                    try {
+                        runCatching { append(hashed) }.onFailure { error ->
+                            ProbeLogger.warn("MCP 审计写入失败：${error.javaClass.simpleName}")
+                        }
+                    } finally {
+                        releaseSlot()
+                    }
+                }
+                submitted = true
+            }
+        } finally {
+            if (!submitted) releaseSlot()
         }
     }
 
-    fun flush() {
-        executor.submit {}.get(FLUSH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    @Synchronized
+    private fun releaseSlot() {
+        pending--
+        if (closing && pending == 0) executor.shutdown()
     }
+
+    /** 单写线程严格按提交顺序执行，等待当前最后一笔即可，不额外挤占满队列。 */
+    fun flush() {
+        synchronized(this) { lastWrite }?.get(FLUSH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    }
+
+    /** 生命周期线程只关入口；由最后一笔审计在写完后关闭执行器。 */
+    @Synchronized
+    internal fun stopAccepting() {
+        closing = true
+        if (pending == 0) executor.shutdown()
+    }
+
+    internal val drained: Boolean get() = executor.isShutdown
 
     internal fun fileContent(): String = if (Files.isRegularFile(file)) String(Files.readAllBytes(file), StandardCharsets.UTF_8) else ""
 
@@ -127,9 +185,15 @@ class McpAuditTrail(
     }
 
     override fun close() {
-        executor.shutdown()
-        runCatching { executor.awaitTermination(FLUSH_TIMEOUT_SECONDS, TimeUnit.SECONDS) }
-        executor.shutdownNow()
+        stopAccepting()
+        try {
+            if (!executor.awaitTermination(FLUSH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                ProbeLogger.warn("MCP 审计排空超时，剩余 ${synchronized(this) { pending }} 笔将继续在后台写入")
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            ProbeLogger.warn("等待 MCP 审计排空被中断，将继续在后台写入")
+        }
     }
 
     private fun append(record: McpAuditRecord) {
@@ -142,7 +206,7 @@ class McpAuditTrail(
             "taskId" to record.taskId,
             "durationMillis" to record.durationMillis,
             "result" to record.result,
-            "parametersSha256" to sha256(record.parameters),
+            "parametersSha256" to record.parameters,
         )) + "\n"
         Files.write(file, line.toByteArray(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND)
     }
@@ -151,6 +215,7 @@ class McpAuditTrail(
         .digest(value.toByteArray(StandardCharsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     private companion object {
+        const val MAX_PENDING = 256
         const val FLUSH_TIMEOUT_SECONDS = 5L
 
         /** 活跃审计文件默认轮转阈值(字节):20MB。 */

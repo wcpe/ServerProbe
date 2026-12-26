@@ -130,6 +130,7 @@ class ReflectiveNettyForensicsTest {
     @Test
     fun `取证关闭时代理端读取降级为轻量捕获`() {
         val observations = ArrayList<PacketForensicsObservation>()
+        val traffic = PacketTrafficAggregator()
         val channel = decodingChannel()
         val registry = ReflectiveNettyForensicsRegistry(
             platformId = "bungee",
@@ -138,7 +139,7 @@ class ReflectiveNettyForensicsTest {
             encoderHandlerName = "packet-encoder",
             recorder = NettyPacketForensicsRecorder(
                 enqueue = { observations += it; true },
-                aggregator = PacketTrafficAggregator(),
+                aggregator = traffic,
                 capturePolicy = PacketCapturePolicy(emptySet(), emptySet(), 64),
             ),
             maxPayloadBytes = 64,
@@ -150,11 +151,11 @@ class ReflectiveNettyForensicsTest {
         registry.detach(channel)
         channel.finishAndReleaseAll()
 
-        val observation = observations.single()
-        assertEquals("bungee.raw.ingress.5", observation.packetType)
-        assertEquals(4, observation.payload.originalLength)
-        assertEquals("", observation.payload.sha256)
-        assertNull(observation.payload.payloadBase64)
+        // 读取后、卸载回退前即使写入器已经开启，也不能把轻量结果当作证据。
+        assertTrue(observations.isEmpty())
+        val report = traffic.snapshotAndReset(1_000)
+        assertEquals(4, report.ingressBytesPerSecond)
+        assertEquals(mapOf("bungee.raw.ingress.5" to 1L), report.packetTypeCounts)
     }
 
     /** 取证开启时代理端读取保留完整摘要。 */
@@ -183,6 +184,47 @@ class ReflectiveNettyForensicsTest {
         val observation = observations.single()
         assertEquals("bungee.raw.ingress.5", observation.packetType)
         assertEquals(64, observation.payload.sha256.length)
+    }
+
+    @Test
+    fun `反射回退读取分块也复用缓冲并按短尾计算完整摘要`() {
+        val buffer = TrackingBuffer()
+        val bytes = ByteArray(20_003) { it.toByte() }
+        bytes[0] = 0x88.toByte()
+        bytes[1] = 0x27
+        buffer.writeByte(1).writeBytes(bytes).readerIndex(1)
+        val records = mutableListOf<PacketForensicsObservation>()
+        val channel = decodingChannel()
+        val registry = ReflectiveNettyForensicsRegistry(
+            platformId = "velocity",
+            channelGetterPath = emptyList(),
+            decoderHandlerName = "packet-decoder",
+            encoderHandlerName = "packet-encoder",
+            recorder = NettyPacketForensicsRecorder(
+                enqueue = records::add,
+                aggregator = PacketTrafficAggregator(),
+                capturePolicy = PacketCapturePolicy(setOf("velocity.raw.ingress.5000"), emptySet(), 64),
+            ),
+            maxPayloadBytes = 1,
+        )
+        assertTrue(registry.attach(channel, NettyPacketIdentity(null, null, null)))
+        channel.writeInbound(buffer)
+        registry.detach(channel)
+        channel.finishAndReleaseAll()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        assertEquals(digest, records.single().payload.sha256)
+        assertEquals(1, buffer.targets.size)
+        assertEquals("velocity.raw.ingress.5000", records.single().packetType)
+        assertEquals(java.util.Base64.getEncoder().encodeToString(bytes.copyOf(1)), records.single().payload.payloadBase64)
+    }
+
+    class TrackingBuffer : io.netty.buffer.UnpooledHeapByteBuf(io.netty.buffer.UnpooledByteBufAllocator.DEFAULT, 32_768, 32_768) {
+        val targets = mutableSetOf<ByteArray>()
+
+        override fun getBytes(index: Int, dst: ByteArray, dstIndex: Int, length: Int): ByteBuf {
+            targets += dst
+            return super.getBytes(index, dst, dstIndex, length)
+        }
     }
 
     /** 注入的直连读取器按取证开关分流到轻量读取与完整读取。 */
@@ -352,6 +394,47 @@ class ReflectiveNettyForensicsTest {
         channel.finishAndReleaseAll()
     }
 
+    @Test
+    fun `代理关闭时只识别包装内类型且跨开关配对不补录明细`() {
+        val traffic = PacketTrafficAggregator()
+        val records = mutableListOf<PacketForensicsObservation>()
+        var active = false
+        val recorder = NettyPacketForensicsRecorder(
+            enqueue = records::add,
+            aggregator = traffic,
+            capturePolicy = PacketCapturePolicy(setOf("bungee.PluginMessage"), setOf("probe:yes"), 64),
+            detailCaptureActive = { active },
+        )
+        val pairing = NettyPacketPairing(NettyPacketIdentity(null, null, null), "bungee", recorder)
+        pairing.decodedHandlerAvailable = true
+        val full = NettyRawPacketCapture(2, "hash", byteArrayOf(1, 2), "fallback")
+        val light = full.copy(sha256 = "", candidatePayload = byteArrayOf())
+        val allowed = PluginMessage("probe:yes")
+        pairing.onInboundRaw(full)
+        pairing.onInboundPacket(PacketWrapper(allowed))
+        pairing.onInboundRaw(light)
+        pairing.onOutboundPacket(PacketWrapper(allowed))
+        active = true
+        pairing.onInboundPacket(PacketWrapper(allowed))
+        pairing.onOutboundRaw(full)
+        pairing.onInboundRaw(light)
+        pairing.flush()
+        assertEquals(0, allowed.reads)
+        assertTrue(records.isEmpty())
+
+        pairing.onInboundRaw(full)
+        pairing.onInboundPacket(PacketWrapper(allowed))
+        pairing.onOutboundPacket(PacketWrapper(PluginMessage("probe:no")))
+        pairing.onOutboundRaw(full)
+        assertEquals(listOf("probe:yes", "probe:no"), records.map { it.channel })
+        assertNotNull(records.first().payload.payloadBase64)
+        assertNull(records.last().payload.payloadBase64)
+        val report = traffic.snapshotAndReset(1_000)
+        assertEquals(mapOf("bungee.PluginMessage" to 5L, "fallback" to 1L), report.packetTypeCounts)
+        assertEquals(8, report.ingressBytesPerSecond)
+        assertEquals(4, report.egressBytesPerSecond)
+    }
+
     /** 模拟 Velocity 已解码插件消息；val 属性在 JVM 上即 getChannel() 读取器，供反射按名调用。 */
     private class PluginMessagePacket {
         val channel: String = "serverprobe:debug"
@@ -363,7 +446,12 @@ class ReflectiveNettyForensicsTest {
     class PacketWrapper(@JvmField val packet: PluginMessage)
 
     class PluginMessage(private val tag: String) {
-        fun getTag(): String = tag
+        var reads = 0
+
+        fun getTag(): String {
+            reads++
+            return tag
+        }
     }
 
     /** 模拟代理公开玩家对象；val 属性在 JVM 上即 getXxx() 读取器，供反射按名调用。 */

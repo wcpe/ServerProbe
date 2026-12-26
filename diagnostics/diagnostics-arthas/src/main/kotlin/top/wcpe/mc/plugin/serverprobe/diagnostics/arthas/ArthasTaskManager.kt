@@ -5,15 +5,19 @@ import top.wcpe.mc.plugin.serverprobe.core.mcp.ArthasControl
 import top.wcpe.mc.plugin.serverprobe.core.mcp.ArthasTaskOutput
 import top.wcpe.mc.plugin.serverprobe.core.mcp.ArthasTaskSnapshot
 import top.wcpe.mc.plugin.serverprobe.core.mcp.ArthasTaskState
-import java.security.MessageDigest
+import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import java.lang.reflect.InvocationTargetException
+import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.atomic.AtomicLong
 
 /** 执行单条已校验 Arthas 命令的进程内实现。 */
 fun interface ArthasCommandRunner {
@@ -42,20 +46,42 @@ data class ArthasTaskSettings(
     }
 }
 
-/** 有界任务输出缓冲。 */
+/** 单任务和管理器共用预算均按实际写入字符数扣减，未产生输出的任务不预占额度。 */
 class ArthasTaskOutputBuffer(private val limit: Int) {
-    private val text = StringBuilder()
+    private var text = StringBuilder()
     private var truncated = false
+    private var released = false
+    private var shared: AtomicLong? = null
+
+    internal constructor(limit: Int, remaining: AtomicLong) : this(limit) {
+        shared = remaining
+    }
 
     @Synchronized fun append(value: String) {
-        val remaining = limit - text.length
-        if (remaining <= 0) { truncated = true; return }
-        text.append(value.take(remaining))
-        truncated = truncated || value.length > remaining
+        if (released || truncated) return
+        val wanted = minOf(value.length, limit - text.length)
+        val available = shared?.getAndUpdate { (it - wanted).coerceAtLeast(0) } ?: wanted.toLong()
+        val count = minOf(available, wanted.toLong()).toInt()
+        text.append(value, 0, count)
+        truncated = count < value.length
     }
 
     @Synchronized fun slice(offset: Int): Pair<String, Boolean> = text.substring(offset.coerceIn(0, text.length)) to truncated
     @Synchronized fun size(): Int = text.length
+    @Synchronized internal fun exhausted(): Boolean = released || truncated
+    @Synchronized internal fun completeText(): String? = if (released || truncated) null else text.toString()
+
+    /** 在同一个读点取正文与游标，避免并发追加时跳过未返回的字符。 */
+    @Synchronized internal fun read(taskId: String, offset: Int): ArthasTaskOutput =
+        ArthasTaskOutput(taskId, text.substring(offset.coerceIn(0, text.length)), text.length, truncated)
+
+    /** 取消后运行器可能仍在收集尾部输出；记录移除后禁止再次扣减预算。 */
+    @Synchronized internal fun release() {
+        if (released) return
+        released = true
+        shared?.addAndGet(text.length.toLong())
+        text = StringBuilder()
+    }
 }
 
 /** 专用有界执行器管理长 Arthas 任务、超时、取消和脱敏审计。 */
@@ -65,125 +91,174 @@ class ArthasTaskManager(
     private val maxOutputChars: Int = settings.maxOutputChars,
     private val audit: (ArthasAuditRecord) -> Unit = {},
     private val bytecodeReader: (String) -> ByteArray? = { null },
-    private val executor: ExecutorService = Executors.newFixedThreadPool(settings.maxConcurrent),
+    private val executor: ExecutorService = ThreadPoolExecutor(
+        settings.maxConcurrent, settings.maxConcurrent, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(MAX_QUEUED),
+    ),
 ) : ArthasControl, AutoCloseable {
-    private val tasks = ConcurrentHashMap<String, Task>()
-    private val timeouts: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    // 表锁只保护准入和状态转换，命令、审计和输出读写均在锁外进行。
+    private val tasks = LinkedHashMap<String, Task>()
+    private var closed = false
+    private val remaining = AtomicLong(
+        minOf(maxOutputChars.toLong() * settings.maxConcurrent, Runtime.getRuntime().maxMemory() / HEAP_DIVISOR),
+    )
+    private val timeouts = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private val cleanup = settings.completionRetentionMillis.takeIf { it > 0 }?.let { retention ->
         timeouts.scheduleWithFixedDelay(::cleanupCompleted, retention, retention, TimeUnit.MILLISECONDS)
     }
 
     override fun submit(request: ArthasCommandRequest): ArthasTaskSnapshot {
-        val id = UUID.randomUUID().toString()
-        val task = Task(id, request, ArthasTaskOutputBuffer(maxOutputChars))
-        tasks[id] = task
-        task.future = executor.submit { execute(task) }
-        if (request.timeoutMillis > 0) task.timeout = timeouts.schedule({ timeout(task) }, request.timeoutMillis, TimeUnit.MILLISECONDS)
-        return task.snapshot("已提交")
+        val task = Task(request.command)
+        reclaimIfFull()
+        synchronized(tasks) {
+            if (closed) return rejected("管理器已关闭")
+            if (tasks.size >= MAX_RECORDS) return rejected("任务记录已满")
+            if (remaining.get() <= 0) return rejected("任务输出总量已满")
+            tasks[task.id] = task
+        }
+        try {
+            executor.execute(task.future)
+        } catch (_: RejectedExecutionException) {
+            synchronized(tasks) { tasks.remove(task.id) }
+            return rejected("执行队列已满或执行器已关闭")
+        }
+        synchronized(tasks) {
+            // 内联执行器或极短任务可能已经结束，此时不能再创建持有任务的定时器。
+            if (!closed && task.completedAtMillis == 0L && request.timeoutMillis > 0) {
+                val delay = request.timeoutMillis - elapsedMillis(task.submitted)
+                task.timeout = timeouts.schedule({ finish(task, ArthasTaskState.TIMED_OUT) }, delay, TimeUnit.MILLISECONDS)
+            }
+            val snapshot = task.snapshot
+            return if (snapshot.message.isBlank()) snapshot.copy(message = "已提交") else snapshot
+        }
     }
 
-    override fun status(taskId: String): ArthasTaskSnapshot = tasks[taskId]?.snapshot() ?: missing(taskId)
+    override fun status(taskId: String): ArthasTaskSnapshot = synchronized(tasks) { tasks[taskId]?.snapshot } ?: missing(taskId)
 
     override fun output(taskId: String, offset: Int): ArthasTaskOutput {
-        val task = tasks[taskId] ?: return ArthasTaskOutput(taskId, "任务不存在", offset, false)
-        val (content, truncated) = task.output.slice(offset)
-        return ArthasTaskOutput(taskId, content, task.output.size(), truncated)
+        val task = synchronized(tasks) { tasks[taskId] } ?: return ArthasTaskOutput(taskId, "任务不存在", offset, false)
+        return task.output.read(taskId, offset)
     }
 
     override fun cancel(taskId: String): ArthasTaskSnapshot {
-        val task = tasks[taskId] ?: return missing(taskId)
-        task.state = ArthasTaskState.CANCELLED
-        task.future?.cancel(true)
-        task.timeout?.cancel(false)
-        return task.snapshot("已请求取消")
+        val task = synchronized(tasks) { tasks[taskId] } ?: return missing(taskId)
+        return finish(task, ArthasTaskState.CANCELLED, "已请求取消")
     }
 
     /** 读取已加载类字节码（补丁前自动备份）；未提供读取器或类未加载时返回 null。 */
     override fun dumpClassBytes(className: String): ByteArray? = bytecodeReader(className)
 
-    /**
-     * 同步执行一条命令并返回输出文本。
-     *
-     * 复用同一 [runner]（它本身就是同步的，异步只是被包在外层线程池里），
-     * 但**不进任务表**：这种调用不产生 taskId，也不被 cancel 语义覆盖——
-     * 调用方给的 timeout 已经是保守的短值，超时就返回 null 由调用方降级。
-     *
-     * 不在心跳/包循环线程上调用（会阻塞），调用方需自己保证上下文。
-     */
+    /** 短命令不进任务表，但必须共用执行并发、排队和输出预算，超时或过载返回空值。 */
     override fun executeSync(command: String, timeoutMillis: Long): String? {
-        val buffer = ArthasTaskOutputBuffer(maxOutputChars)
-        val worker = java.util.concurrent.FutureTask {
+        if (synchronized(tasks) { closed } || remaining.get() <= 0) return null
+        val buffer = ArthasTaskOutputBuffer(maxOutputChars, remaining)
+        val worker = FutureTask<String?> {
+            // 排队期间可能已经开始关闭；与异步任务一样在出队时重新检查。
+            if (synchronized(tasks) { closed }) return@FutureTask null
             runner.run(command, buffer)
+            // 同步接口没有截断标志，不能让调用方误将残缺文本当作完整状态。
+            buffer.completeText()
         }
-        val thread = Thread(worker, "serverprobe-arthas-sync").apply { isDaemon = true }
         return try {
-            thread.start()
+            executor.execute(worker)
             worker.get(timeoutMillis, TimeUnit.MILLISECONDS)
-            buffer.toString()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } catch (_: java.util.concurrent.ExecutionException) {
+            null
         } catch (_: java.util.concurrent.TimeoutException) {
-            worker.cancel(true)
             null
-        } catch (_: Exception) {
+        } catch (_: java.util.concurrent.CancellationException) {
             null
+        } catch (_: RejectedExecutionException) {
+            null
+        } finally {
+            interrupt(worker)
+            buffer.release()
         }
     }
 
-    private fun execute(task: Task) {
-        if (task.state == ArthasTaskState.CANCELLED) return
-        task.state = ArthasTaskState.RUNNING
-        val started = System.nanoTime()
-        // 反射执行的 LinkageError 等也必须归档为任务失败并回传,任务线程绝不能带异常退出,故 catch(Throwable) 有意为之。
+    private fun execute(task: Task, command: String) {
+        synchronized(tasks) {
+            if (closed || task.snapshot.state != ArthasTaskState.QUEUED) return
+            task.snapshot = ArthasTaskSnapshot(task.id, ArthasTaskState.RUNNING, "")
+            task.started = System.nanoTime()
+        }
+        // 反射执行的链接错误也必须归档为任务失败并回传，不能让任务线程直接退出。
         @Suppress("TooGenericExceptionCaught")
         try {
-            runner.run(task.request.command, task.output)
-            if (task.state != ArthasTaskState.CANCELLED) task.state = ArthasTaskState.SUCCEEDED
+            runner.run(command, task.output)
+            finish(task, ArthasTaskState.SUCCEEDED)
         } catch (_: InterruptedException) {
-            if (task.state != ArthasTaskState.TIMED_OUT) task.state = ArthasTaskState.CANCELLED
+            finish(task, ArthasTaskState.CANCELLED)
             Thread.currentThread().interrupt()
         } catch (error: Throwable) {
-            if (task.state != ArthasTaskState.TIMED_OUT) {
-                // message 必须先于 state 写入：两者虽均为 @Volatile，但 state 一变即为"终态已发布"的信号，
-                // 轮询方（状态查询/测试等待）看到 FAILED 后会立即读 message；先写 state 会留下
-                // "状态已终态、原因尚未就绪"的窗口（CI 实测间歇假红）。
-                task.message = "Arthas 命令执行失败：${failureType(error)}"
-                task.state = ArthasTaskState.FAILED
-            }
-        } finally {
-            task.timeout?.cancel(false)
+            finish(task, ArthasTaskState.FAILED, "Arthas 命令执行失败：${failureType(error)}")
+        }
+    }
+
+    /** 终态只有一个写入者。排队取消或超时不会进入执行体，也必须登记时间并审计一次。 */
+    private fun finish(task: Task, state: ArthasTaskState, message: String = ""): ArthasTaskSnapshot {
+        val snapshot = ArthasTaskSnapshot(task.id, state, message)
+        synchronized(tasks) {
+            if (task.completedAtMillis != 0L) return task.snapshot
+            task.snapshot = snapshot
             task.completedAtMillis = System.currentTimeMillis()
-            audit(ArthasAuditRecord(task.id, sha256(task.request.command), elapsedMillis(started), task.state))
         }
+        task.timeout?.cancel(false)
+        if (state == ArthasTaskState.TIMED_OUT || state == ArthasTaskState.CANCELLED) interrupt(task.future)
+        val record = ArthasAuditRecord(task.id, task.commandHash, elapsedMillis(task.started), state)
+        runCatching { audit(record) }.onFailure { ProbeLogger.warn("Arthas 终态审计失败：${it.javaClass.simpleName}") }
+        return snapshot
     }
 
-    private fun timeout(task: Task) {
-        if (task.state == ArthasTaskState.RUNNING || task.state == ArthasTaskState.QUEUED) {
-            task.state = ArthasTaskState.TIMED_OUT
-            task.future?.cancel(true)
-        }
+    private fun interrupt(worker: FutureTask<*>) {
+        if (worker.cancel(true)) (executor as? ThreadPoolExecutor)?.remove(worker)
     }
 
-    /**
-     * 关闭任务管理器并卸载运行时。
-     *
-     * runner 的 `close()` 会先执行 Arthas `reset` 还原被增强的字节码再拆除加载器（顺序不可换，
-     * 否则被插桩方法会回调已释放的类导致崩溃）；复位失败时 runner 自行记录警告并继续释放，
-     * 因为不释放会阻止 JVM 退出。
-     */
+    /** 先拒绝新任务并队列清场，再由运行器还原增强类、关闭加载器。 */
     override fun close() {
+        val removed = synchronized(tasks) {
+            if (closed) return
+            closed = true
+            tasks.values.toList().also { tasks.clear() }
+        }
         cleanup?.cancel(false)
         timeouts.shutdownNow()
-        executor.shutdownNow()
-        tasks.clear()
+        removed.forEach { task ->
+            finish(task, ArthasTaskState.CANCELLED)
+            task.output.release()
+        }
+        executor.shutdownNow().forEach { (it as? Future<*>)?.cancel(false) }
         (runner as? AutoCloseable)?.let { closeable -> runCatching { closeable.close() } }
+    }
+
+    /** 保留期为零时不按时间删除；达到硬上限后才按完成顺序为新任务腾出空间。 */
+    private fun reclaimIfFull() {
+        if (synchronized(tasks) { tasks.size < MAX_RECORDS && remaining.get() > 0 }) return
+        if (settings.completionRetentionMillis > 0) return cleanupCompleted()
+        while (true) {
+            val removed = synchronized(tasks) {
+                if (tasks.size < MAX_RECORDS && remaining.get() > 0) return
+                val oldest = tasks.values.asSequence().filter { it.completedAtMillis > 0 }.minByOrNull { it.completedAtMillis } ?: return
+                tasks.remove(oldest.id)
+                oldest
+            }
+            removed.output.release()
+        }
     }
 
     /** 清理已完成且超过保留期的任务，运行中任务绝不移除。 */
     internal fun cleanupCompleted() {
         if (settings.completionRetentionMillis == 0L) return
         val deadline = System.currentTimeMillis() - settings.completionRetentionMillis
-        tasks.entries.removeIf { (_, task) -> task.completedAtMillis in 1..deadline }
+        val removed = synchronized(tasks) {
+            tasks.values.filter { it.completedAtMillis in 1..deadline }.onEach { tasks.remove(it.id) }
+        }
+        removed.forEach { it.output.release() }
     }
 
+    private fun rejected(reason: String) = ArthasTaskSnapshot("", ArthasTaskState.FAILED, "Arthas 拒绝提交：$reason")
     private fun missing(taskId: String) = ArthasTaskSnapshot(taskId, ArthasTaskState.FAILED, "Arthas 任务不存在")
     private fun elapsedMillis(started: Long) = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
 
@@ -197,12 +272,23 @@ class ArthasTaskManager(
         return phase + target.javaClass.simpleName
     }
 
-    private class Task(val id: String, val request: ArthasCommandRequest, val output: ArthasTaskOutputBuffer) {
-        @Volatile var state = ArthasTaskState.QUEUED
-        @Volatile var message = ""
-        @Volatile var future: Future<*>? = null
-        @Volatile var timeout: Future<*>? = null
-        @Volatile var completedAtMillis: Long = 0
-        fun snapshot(defaultMessage: String = message) = ArthasTaskSnapshot(id, state, if (message.isBlank()) defaultMessage else message)
+    // 任务表只保留命令哈希。命令原文随执行体完成或取消，由 FutureTask 释放。
+    private inner class Task(command: String) {
+        val id = UUID.randomUUID().toString()
+        val commandHash = sha256(command)
+        val output = ArthasTaskOutputBuffer(maxOutputChars, remaining)
+        val submitted = System.nanoTime()
+        var started = submitted
+        var snapshot = ArthasTaskSnapshot(id, ArthasTaskState.QUEUED, "")
+        val future = FutureTask { execute(this, command) }
+        var timeout: Future<*>? = null
+        var completedAtMillis: Long = 0
+    }
+
+    private companion object {
+        const val MAX_QUEUED = 16
+        const val MAX_RECORDS = 256
+        // 字符可能占两个字节，还须为构建器扩容、读取副本和服务器本身留出空间。
+        const val HEAP_DIVISOR = 8L
     }
 }

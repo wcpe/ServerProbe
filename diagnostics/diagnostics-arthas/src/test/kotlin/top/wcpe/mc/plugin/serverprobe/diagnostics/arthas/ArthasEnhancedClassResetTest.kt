@@ -3,6 +3,11 @@ package top.wcpe.mc.plugin.serverprobe.diagnostics.arthas
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.lang.reflect.InvocationTargetException
+import java.nio.file.Paths
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 回归：卸载运行时必须先还原被增强的字节码（真机发现的崩溃缺陷）。
@@ -34,6 +39,72 @@ class ArthasEnhancedClassResetTest {
 
         // runCatching 兜底：复位失败也必须完成释放，否则非 daemon 线程会阻止 JVM 退出。
         assertTrue(runner.closed, "即使关闭抛异常也必须已尝试关闭")
+    }
+
+    @Test
+    fun `轮询睡眠期间收到中断必须通知实际命令且不吞掉中断`() {
+        val runner = ArthasMemoryShellRunner(Paths.get(".")) { null }
+        val wait = runner.javaClass.getDeclaredMethod("waitForCompletion", Any::class.java).apply { isAccessible = true }
+        val job = PollingJob()
+        val failure = AtomicReference<Throwable>()
+        val worker = Thread {
+            try {
+                wait.invoke(runner, job)
+            } catch (error: InvocationTargetException) {
+                failure.set(error.cause)
+            }
+        }
+        worker.start()
+        try {
+            assertTrue(job.polled.await(5, TimeUnit.SECONDS))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (worker.state != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) Thread.yield()
+            worker.interrupt()
+            worker.join(5_000)
+            assertTrue(failure.get() is InterruptedException)
+            assertEquals(1, job.interrupts)
+        } finally {
+            job.running = false
+            worker.interrupt()
+            worker.join(5_000)
+        }
+        wait.invoke(runner, job)
+        assertEquals(1, job.interrupts)
+    }
+
+    @Test
+    fun `命令未注册中断处理器时仍须终止运行中的任务`() {
+        val runner = ArthasMemoryShellRunner(Paths.get(".")) { null }
+        val wait = runner.javaClass.getDeclaredMethod("waitForCompletion", Any::class.java).apply { isAccessible = true }
+        val job = PollingJob(canInterrupt = false)
+        val failure = AtomicReference<Throwable>()
+        val worker = Thread {
+            Thread.currentThread().interrupt()
+            failure.set(runCatching { wait.invoke(runner, job) }.exceptionOrNull()?.cause)
+        }
+        worker.start()
+        worker.join(5_000)
+        assertTrue(failure.get() is InterruptedException)
+        assertEquals(1, job.interrupts)
+        assertTrue(!job.running)
+    }
+
+    class PollingJob(private val canInterrupt: Boolean = true) {
+        val polled = CountDownLatch(1)
+        @Volatile var running = true
+        var interrupts = 0
+        fun status(): String {
+            polled.countDown()
+            return if (running) "RUNNING" else "TERMINATED"
+        }
+        fun interrupt(): Boolean {
+            interrupts++
+            if (canInterrupt) running = false
+            return canInterrupt
+        }
+        fun terminate() {
+            running = false
+        }
     }
 
     /** 最小运行器替身：记录关闭调用，可模拟关闭失败。 */

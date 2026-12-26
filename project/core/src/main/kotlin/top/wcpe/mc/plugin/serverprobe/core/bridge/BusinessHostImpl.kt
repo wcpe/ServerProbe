@@ -12,6 +12,7 @@ import top.wcpe.mc.plugin.serverprobe.api.bridge.LegacyBusinessProvider
 import top.wcpe.mc.plugin.serverprobe.api.bridge.LegacyBusinessProviderAdapter
 import top.wcpe.mc.plugin.serverprobe.api.bridge.Principal
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ProviderHealth
+import top.wcpe.mc.plugin.serverprobe.core.bridge.dispatch.AsyncBusinessDispatch
 import top.wcpe.mc.plugin.serverprobe.core.bridge.manifest.BusinessManifestRules
 import top.wcpe.mc.plugin.serverprobe.core.bridge.manifest.ManifestDigest
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
@@ -22,9 +23,10 @@ import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 业务域宿主实现（JBIS，见 ADR-0015）。
@@ -58,10 +60,17 @@ class BusinessHostImpl : BusinessHost {
     /** 已注册业务 Provider：domain → 条目。 */
     private val providers = ConcurrentHashMap<String, Entry>()
 
-    /** 业务执行线程池（daemon，事故域隔离）。 */
-    private val executor = Executors.newCachedThreadPool { runnable ->
-        Thread(runnable, THREAD_BUSINESS).apply { isDaemon = true }
-    }
+    /** 同步和异步共享并发上限。只直接交接，不排队、不在提交线程回退执行。 */
+    private val executor = ThreadPoolExecutor(
+        0,
+        MAX_WORKERS,
+        IDLE_SECONDS,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        { runnable -> Thread(runnable, THREAD_BUSINESS).apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy(),
+    )
+    private val asyncDispatch = AsyncBusinessDispatch(executor)
 
     /** 当前线程是否正在执行 Provider（重入判定）。 */
     private val inDispatch = ThreadLocal.withInitial { false }
@@ -209,17 +218,27 @@ class BusinessHostImpl : BusinessHost {
         if (request == null) return ActionResult.fail("请求为 null")
         val startNanos = System.nanoTime()
         // requestId 恒非空（spec §4.4）：下行帧缺失时在这里补齐，Provider 无需再判空。
-        val normalized = if (request.requestId.isEmpty()) withGeneratedRequestId(request) else request
-        val result = doDispatch(normalized)
-        recordOutcome(normalized.domain, result, (System.nanoTime() - startNanos) / NANOS_PER_MS)
+        val result = doDispatch(normalize(request))
+        recordOutcome(request.domain, result, (System.nanoTime() - startNanos) / NANOS_PER_MS)
         return result
     }
 
-    /**
-     * 异步派发：Future 以**结果**完成（超时也返回失败结果，而非异常完成）。
-     */
-    override fun dispatchAsync(request: ActionRequest?): CompletableFuture<ActionResult> =
-        CompletableFuture.supplyAsync({ dispatch(request) }, executor)
+    /** 只提交实际业务；超时、关闭、拒绝也以失败结果完成，不占第二个线程等回执。 */
+    override fun dispatchAsync(request: ActionRequest?): CompletableFuture<ActionResult> {
+        if (request == null) return CompletableFuture.completedFuture(ActionResult.fail("请求为 null"))
+        val startNanos = System.nanoTime()
+        val provider = providers[request.domain]?.provider
+        if (provider == null) {
+            val result = ActionResult.fail("业务域不可用:${request.domain}")
+            recordOutcome(request.domain, result, (System.nanoTime() - startNanos) / NANOS_PER_MS)
+            return CompletableFuture.completedFuture(result)
+        }
+        return asyncDispatch.submit(
+            timeoutMs = dispatchTimeoutMs,
+            execute = { runSafely(provider, normalize(request)) },
+            record = { recordOutcome(request.domain, it, (System.nanoTime() - startNanos) / NANOS_PER_MS) },
+        )
+    }
 
     /**
      * 查询一个业务域的健康状态：**只读缓存快照**，不调用 Provider、不做 IO、不派发、不新建线程。
@@ -246,9 +265,11 @@ class BusinessHostImpl : BusinessHost {
         if (inDispatch.get()) {
             return runSafely(entry.provider, request)
         }
-        val future = runCatching {
+        val future = try {
             executor.submit<ActionResult> { runSafely(entry.provider, request) }
-        }.getOrElse { return ActionResult.fail("业务派发失败:${it.javaClass.simpleName}") }
+        } catch (_: RejectedExecutionException) {
+            return asyncDispatch.rejection()
+        }
         return try {
             future.get(dispatchTimeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: InterruptedException) {
@@ -336,7 +357,7 @@ class BusinessHostImpl : BusinessHost {
     }
 
     /** 补一个回执标识（UUID 保证跨重启不撞号）。 */
-    private fun withGeneratedRequestId(request: ActionRequest): ActionRequest = ActionRequest(
+    private fun normalize(request: ActionRequest): ActionRequest = if (request.requestId.isNotEmpty()) request else ActionRequest(
         request.domain,
         request.action,
         request.payloadJson,
@@ -395,6 +416,8 @@ class BusinessHostImpl : BusinessHost {
     /** 停止业务线程池（IOC 销毁时）；未起亦安全。 */
     @PreDestroy
     fun shutdown() {
+        runCatching { executor.shutdown() }
+        asyncDispatch.shutdown()
         runCatching { executor.shutdownNow() }
         providers.values.forEach { it.deactivate(Registration.InactiveReason.PROBE_UNAVAILABLE, "探针已停止") }
         // 健康条目一并标记已注销：停用后不该再有域显示为"在册可用"。
@@ -470,6 +493,10 @@ class BusinessHostImpl : BusinessHost {
     private companion object {
         /** 业务线程名前缀。 */
         const val THREAD_BUSINESS = "serverprobe-business"
+
+        /** 默认命令池四路，另留同量级本地调用余量；两种入口不做硬分区。 */
+        const val MAX_WORKERS = 8
+        const val IDLE_SECONDS = 60L
 
         /** 派发超时（毫秒）：与治理同步往返同量级。 */
         const val DISPATCH_TIMEOUT_MS = 5000L

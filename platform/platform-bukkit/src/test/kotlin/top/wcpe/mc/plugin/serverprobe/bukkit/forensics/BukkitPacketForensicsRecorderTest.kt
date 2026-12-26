@@ -61,5 +61,55 @@ class BukkitPacketForensicsRecorderTest {
         assertNull(records.single().payload.payloadBase64)
     }
 
+    @Test
+    fun `关闭跳过双向频道且开启后不能补录旧包或空摘要`() {
+        var active = false
+        val traffic = PacketTrafficAggregator()
+        val records = mutableListOf<PacketForensicsObservation>()
+        val recorder = BukkitPacketForensicsRecorder(
+            enqueue = records::add,
+            aggregator = traffic,
+            capturePolicy = PacketCapturePolicy(setOf("bukkit.PluginMessage"), setOf("probe:yes"), 64),
+            detailCaptureActive = { active },
+        )
+        val pairing = BukkitPacketPairing(BukkitPacketIdentity(null, null, "203.0.113.1"), recorder)
+        pairing.decodedHandlerAvailable = true
+        val full = RawPacketCapture(2, "hash", byteArrayOf(1, 2), "fallback")
+        val light = full.copy(sha256 = "", candidatePayload = byteArrayOf())
+        val packet = PluginMessage("probe:yes")
+        pairing.onInboundRaw(full)
+        pairing.onInboundPacket(packet)
+        pairing.onOutboundPacket(packet)
+        pairing.onInboundRaw(light)
+        active = true
+        pairing.onOutboundRaw(full)
+        pairing.onInboundPacket(packet)
+        repeat(33) { pairing.onInboundRaw(light) }
+        pairing.flush()
+        assertEquals(0, packet.reads)
+        assertTrue(records.isEmpty())
+        pairing.onOutboundPacket(packet)
+        pairing.onOutboundRaw(full)
+        pairing.onInboundRaw(full)
+        pairing.onInboundPacket(PluginMessage("probe:no"))
+        assertEquals(listOf("probe:yes", "probe:no"), records.map { it.channel })
+        assertTrue(records.first().payload.payloadBase64 != null)
+        assertNull(records.last().payload.payloadBase64)
+        val report = traffic.snapshotAndReset(1_000)
+        assertEquals(mapOf("bukkit.PluginMessage" to 5L, "fallback" to 33L), report.packetTypeCounts)
+        assertEquals(72, report.ingressBytesPerSecond)
+        assertEquals(4, report.egressBytesPerSecond)
+        assertEquals(mapOf("203.0.113.0/24" to 38L), report.maskedIpPacketCounts)
+    }
+
+    class PluginMessage(private val value: String) {
+        var reads = 0
+
+        fun getChannel(): String {
+            reads++
+            return value
+        }
+    }
+
     private class ServerboundCustomPayloadPacket
 }

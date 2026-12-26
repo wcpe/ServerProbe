@@ -1,10 +1,15 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.folia.impl
 
 import io.papermc.paper.threadedregions.TickData
+import io.papermc.paper.threadedregions.TickRegionScheduler
 import io.papermc.paper.threadedregions.TickRegions
 import io.papermc.paper.threadedregions.ThreadedRegionizer
 import org.bukkit.World
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaRegionReader
+
+/** 无玩家时跳过原生排序；活跃区域即使编号和区块数都没变，中心仍可能移动。 */
+internal inline fun readActiveCenter(players: Int, read: () -> Pair<Int, Int>?): Pair<Int, Int>? =
+    if (players > 0) read() else null
 
 /**
  * [FoliaRegionReader] 的唯一实现——**映射无关**，同一份字节码兼容 Mojang/Spigot 等任意映射。
@@ -24,7 +29,7 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaRegionReader
  *   （官方 `CommandServerHealth` 即在命令线程枚举）；
  * - `RegionScheduleHandle.getTickReport*` 内部 `synchronized(this)`，线程安全；
  * - `RegionStats` 的三个计数器为 `AtomicInteger`（async-safe 只读，每 tick 由 region 线程刷新）；
- * - `region.getCenterChunk()` 每次对 owned chunks 排序，**非 O(1)**——调用方须按 region 缓存。
+ * - 中心区块计算需要排序，只对有玩家的区域在读锁内逐轮读取，避免合并或拆分后沿用旧坐标。
  *
  * ## 失败语义
  *
@@ -35,36 +40,38 @@ class FoliaRegionReaderImpl : FoliaRegionReader {
 
     override fun forEachRegion(world: World, consumer: (FoliaRegionReader.RegionSnapshot) -> Unit) {
         val regioniser = FoliaRegionBridge.regioniserOf(world)
+        val name = world.name
         regioniser.computeForAllRegions { region ->
-            consumer(snapshotOf(region, world.name))
+            consumer(snapshotOf(region, name))
         }
     }
 
     override fun tickReport1m(handle: Any, nowNanos: Long): FoliaRegionReader.TickReport? {
-        val data = handle as? TickRegions.TickRegionData ?: return null
-        // 窗口内无数据时 getTickReport1m 返回 null（Folia TickData.generateTickReport 的正常瞬态）→ 本 region 无值。
-        // 不用 runCatching 吞异常：若成员链接失败（LinkageError）须上抛给采样循环触发熔断，不能静默降级。
-        val report: TickData.TickReportData? = data.regionSchedulingHandle.getTickReport1m(nowNanos)
-        return report?.let(::extractReport)
+        val schedule = handle as TickRegionScheduler.RegionScheduleHandle
+        // 窗口内无数据时报告为 null；链接错误仍须上抛给采样循环熔断。
+        return schedule.getTickReport1m(nowNanos)?.let(::extractReport)
     }
 
-    /** 组装单个 region 的只读快照。 */
+    /** 组装单个区域的只读快照。 */
     private fun snapshotOf(
         region: ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData>,
         worldName: String,
     ): FoliaRegionReader.RegionSnapshot {
         val data = region.data
         val stats = data.regionStats
-        val center = FoliaRegionBridge.centerChunkOf(region)
+        val players = stats.playerCount
+        val chunks = stats.chunkCount
+        val center = readActiveCenter(players) { FoliaRegionBridge.centerChunkOf(region) }
         return FoliaRegionReader.RegionSnapshot(
             internalId = region.id,
             worldName = worldName,
             centerChunkX = center?.first,
             centerChunkZ = center?.second,
-            playerCount = stats.playerCount,
+            playerCount = players,
             entityCount = stats.entityCount,
-            chunkCount = stats.chunkCount,
-            handle = data,
+            chunkCount = chunks,
+            // 区域重组可替换数据中的调度句柄，必须在读锁内取出，锁外只调用句柄自身的同步方法。
+            handle = data.regionSchedulingHandle,
         )
     }
 

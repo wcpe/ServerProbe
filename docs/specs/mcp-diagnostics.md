@@ -25,14 +25,15 @@
 ## 3. 设计（怎么做）
 
 - 新建 `diagnostics:diagnostics-arthas`，依赖 `project:core` 的状态、Json 门面与平台命令接口；平台模块只实现 `PlatformControl`。
-- MCP 复用 JDK `HttpServer` 与现有 Json 门面，实现 `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`。请求体默认上限 2 MiB，可配置；大文件通过 `artifact_write_chunk` 上传。
+- MCP 复用 JDK `HttpServer` 与现有 Json 门面，实现 `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`。请求体上限 2 MiB；大文件通过 `artifact_write_chunk` 上传。
 - 工具分组：`server_*`、`thread_*`、`diagnostic_bundle`、`arthas_*`、`task_*`、`artifact_*`。短工具同步返回；长工具返回 task id，输出只追加到任务文件。
 - `diagnostic_bundle` 汇总指标快照、线程热点/死锁、GC、类加载、平台状态和近期告警，返回结构化证据；自然语言结论由外部 agent 生成。
 - 构建期从每个官方 bin zip 只提取 Core/Spy/Agent/Boot、配置与所需 native 库，排除 client、math-game、文档、脚本；原始 jar 按版本放在 `META-INF/serverprobe/arthas/<version>/`，保留 LICENSE/NOTICE 并生成 SHA-256 manifest，禁止 flatten/shadow/源码复制。
 - Core 中已有的 upstream MCP 类保留在官方 jar，但 `arthas.mcpEndpoint` 置空且启动参数禁用其端点。Arthas 通过隔离 ClassLoader 和无监听端口的进程内命令会话运行。
 - Instrumentation 获取为三级链，按序自动尝试并自动选择首个成功来源：1) 复用 ServerProbe `premain` 保存的实例；2) self-attach（需 `-Djdk.attach.allowAttachSelf=true`，JDK 9+ 默认拒绝 self-attach）；3) helper 子进程外置注入（spawn 同 `java.home` 的一次性进程对目标 PID `attach + loadAgent`，跨进程 attach 不受 self-attach 限制）。全失败记录能力状态并保留原生诊断；`arthas_retry_attach` 由用户手动重试。
 - HTTP 处理线程只做鉴权、限流、协议校验和任务提交。服务器命令通过各平台合法调度器切换；文件、Arthas 与重型诊断在专用有界执行器运行。
-- 任务状态机为 QUEUED/RUNNING/SUCCEEDED/FAILED/CANCELLED/TIMED_OUT；取消采用协作中断并关闭 Arthas process/session，不能让任务槽永久泄漏。
+- 任务状态机为 QUEUED/RUNNING/SUCCEEDED/FAILED/CANCELLED/TIMED_OUT。只有排队中、运行中任务可取消，终态不可改写；排队阶段取消、超时也必须进入保留期清理。协作中断不能保证底层操作立即退出。执行并发、队列、任务表和留存输出分别设限；满载时明确拒绝，禁止静默丢掉已受理任务。
+- 外部附加助手的等待期限覆盖进程运行和输出读取，超时清理子进程与管道。HTTP 监听器各自限制并发和排队，MCP 读体有整体时限；启用审计时必须先预留待写容量再执行工具，预留失败直接返回错误。具体限制见 [MCP 文档](../MCP.md)。
 - Bearer 使用常量时间比较；审计参数先规范化再哈希。配置为空密钥时不读取或生成隐藏默认密钥。
 - 架构决策见 [ADR-0024](../adr/0024-arthas-311-runtime-closure.md)，其取代保留历史的 ADR-0022。
 

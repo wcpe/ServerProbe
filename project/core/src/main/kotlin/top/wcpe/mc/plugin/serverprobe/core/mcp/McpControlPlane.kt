@@ -59,8 +59,12 @@ class McpControlPlane {
     @Inject(required = false)
     var worldDetailProvider: WorldDetailProvider? = null
 
+    @Volatile
     private var httpServer: McpHttpServer? = null
+    private var bridgeActive = false
+    private var stopping = false
     private var auditTrail: McpAuditTrail? = null
+    private var drainingAudit: McpAuditTrail? = null
     private var artifactCleanup: ScheduledExecutorService? = null
     private var artifacts: McpArtifactWorkspace? = null
 
@@ -87,11 +91,18 @@ class McpControlPlane {
     }
 
     @PreDestroy
-    @Synchronized
     fun stop() {
-        if (disable()) {
-            ProbeLogger.info("MCP 控制面已停止")
+        val wasRunning: Boolean
+        val audit = synchronized(this) {
+            if (stopping) return
+            stopping = true
+            bridgeActive = false
+            wasRunning = disable()
+            drainingAudit
         }
+        // 最终停服才有界等待；即使此前已关闭端点，也要收尾尚未完成的提交，且不能占着控制面锁。
+        audit?.close()
+        if (wasRunning) ProbeLogger.info("MCP 控制面已停止")
     }
 
     /**
@@ -100,14 +111,13 @@ class McpControlPlane {
      * 与启动期 [start] 共用同一实现，区别仅在绕过 `mcp.enabled`配置门；危险配置（空密钥、非回环）
      * 的中文告警照常输出。启动失败（端口占用等）在此收敛为返回值并回滚残留，不向调用方抛异常。
      *
-     * 幂等判定在此完成（而非由调用方先查 [running] 再调用）：并发命令若都在检查时看到"未运行"，
-     * 后到的一条会走到 [startServer] 首行的停止逻辑，把已起来的端点在无人使用的情况下重启一次。
-     * 此处作为唯一决策点，已运行时直接返回说明。
+     * 幂等判定与启动在同一个临界区内完成，防止并发命令重复绑定。
      *
      * @return 启动结果说明；失败时 [McpToggleOutcome.success] 为 false。
      */
     @Synchronized
     fun enable(): McpToggleOutcome {
+        if (stopping) return McpToggleOutcome(false, "MCP 控制面已停止")
         // 托管模式下零监听：判断依据是运行模式而非配置值，本地遗留的 mcp.enabled=true 不作数。
         // 这是全类唯一的 bind 入口，故启动期与运行期命令两条路径都被这一道闸门覆盖。
         if (!LocalListenerGate.allows(LocalListenerGate.Surface.MCP)) {
@@ -118,7 +128,13 @@ class McpControlPlane {
         McpSafetyWarnings.messages(settings).forEach(ProbeLogger::warn)
         // 失败时必须清理：startServer 可能已创建并注册工件工作区，留下幽灵注册会让扩展工具误判为已启用。
         return runCatching { startServer(settings) }.fold(
-            onSuccess = { McpToggleOutcome(true, "MCP 控制面已启动，监听 ${settings.host}:${settings.port}/mcp") },
+            onSuccess = {
+                if (running) {
+                    McpToggleOutcome(true, "MCP 控制面已启动，监听 ${settings.host}:${settings.port}/mcp")
+                } else {
+                    McpToggleOutcome(false, "托管模式已回撤本地 MCP 监听，端点未启动。")
+                }
+            },
             onFailure = { error ->
                 stopServer()
                 ProbeLogger.warn("MCP 控制面启动失败(${settings.host}:${settings.port})：${error.javaClass.simpleName}")
@@ -139,7 +155,7 @@ class McpControlPlane {
     fun disable(): Boolean {
         // 先注销回撤登记：本方法就是回撤动作本身，避免完场后还留着悬空引用
         LocalListenerGate.unregisterBound(LocalListenerGate.Surface.MCP)
-        if (httpServer == null && artifacts == null) return false
+        if (httpServer == null && (bridgeActive || artifacts == null)) return false
         stopServer()
         return true
     }
@@ -149,7 +165,6 @@ class McpControlPlane {
         get() = httpServer != null
 
     private fun startServer(settings: McpSettings) {
-        stopServer()
         ensureRuntime()
         McpHttpServer(
             settings,
@@ -185,12 +200,17 @@ class McpControlPlane {
      * GC JFR 等大产物落盘）与审计轨迹与端口无关。不拆开就只能二选一：要么开端口（违背承诺），
      * 要么退化成“只能调无状态工具”。
      *
+     * @param directory 显式工作目录；未指定时从平台数据目录解析。
      * @return 工件工作区；数据目录不可用时为 null（工具面仍可用，只是大产物类工具降级）。
      */
     @Synchronized
-    internal fun ensureRuntime(): McpArtifactWorkspace? {
+    internal fun ensureRuntime(directory: java.nio.file.Path? = null): McpArtifactWorkspace? {
+        check(!stopping) { "MCP 控制面已停止" }
         artifacts?.let { return it }
-        val workspace = runCatching { getDataFolder().toPath().resolve("mcp-workspace") }.getOrNull() ?: return null
+        // 快速重启不能让新旧两个写线程同时追加、轮转同一个文件，也不能在游戏线程等慢盘。
+        check(drainingAudit?.drained != false) { "上次 MCP 审计仍在排空，请稍后重试" }
+        drainingAudit = null
+        val workspace = directory ?: runCatching { getDataFolder().toPath().resolve("mcp-workspace") }.getOrNull() ?: return null
         val created = McpArtifactWorkspace(workspace.resolve("artifacts"), artifactSettings())
         runCatching { created.cleanup() }
         artifacts = created
@@ -207,22 +227,37 @@ class McpControlPlane {
      * 供桥（WS 传输）复用的 JSON-RPC 分发器：**不绑定任何端口**。
      *
      * 与本地 HTTP 端点共用同一份工具面、工件工作区与审计口径，因此两条通道的行为一致；
-     * 由调用方持有生命周期，停机时调 [disable] 释放工作区与审计。
+     * 桥持有到 [releaseBridge]，HTTP 监听的启停与绑定失败都不能撤销已交给桥的工作区和审计。
      */
     @Synchronized
     internal fun bridgeDispatcher(): McpJsonRpcDispatcher {
         ensureRuntime()
-        return McpJsonRpcDispatcher(providers(), audit = auditTrail, encodeResult = McpJsonWriter::encode)
+        return McpJsonRpcDispatcher(providers(), audit = auditTrail, encodeResult = McpJsonWriter::encode).also {
+            bridgeActive = true
+        }
+    }
+
+    @Synchronized
+    internal fun releaseBridge() {
+        bridgeActive = false
+        if (httpServer == null) releaseRuntime()
     }
 
     private fun stopServer() {
         httpServer?.stop()
         httpServer = null
-        artifacts?.let(mcpArtifactWorkspaceRegistry::unregister)
-        artifacts = null
         artifactCleanup?.shutdownNow()
         artifactCleanup = null
-        auditTrail?.close()
+        if (!bridgeActive) releaseRuntime()
+    }
+
+    private fun releaseRuntime() {
+        artifacts?.let { mcpArtifactWorkspaceRegistry.unregister(it) }
+        artifacts = null
+        auditTrail?.let {
+            it.stopAccepting()
+            drainingAudit = it
+        }
         auditTrail = null
     }
 

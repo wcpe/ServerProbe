@@ -44,6 +44,8 @@ dependencies {
     // 这样本模块的字节码保持 Java 8,旧版服务器解析类时不会遇到 Folia 类型。
     // MsptHistogram 等纯逻辑单测(不依赖 Bukkit/NMS)
     testImplementation(project(":api"))
+    // 取证读取器单测直接验证服务端同版本的缓冲区读指针、引用计数与分块复用。
+    testImplementation("io.netty:netty-buffer:4.1.82.Final")
     // 平台事件监听的测试要构造真实 Bukkit 事件对象交给监听器（不用反射碰私有字段）。
     testImplementation("ink.ptms.core:v12004:12004:universal")
     // universal 里的 org.bukkit 类在初始化时依赖 guava（NamespacedKey/Preconditions），

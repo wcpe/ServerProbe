@@ -40,6 +40,14 @@ class FoliaRegionBridgeTest {
         const val MAIN_CLASSES_DIRS_PROPERTY = "serverprobe.folia.mainClassesDirs"
     }
 
+    @Test
+    fun `无人跳过中心排序，活跃区域每轮读取原生中心且不沿用旧值`() {
+        assertNull(readActiveCenter(0) { error("无人区域不应排序") })
+        val centers = listOf(5 to 8, 6 to 8, 5 to 8, null, 7 to 8)
+        val sampled = centers.map { center -> readActiveCenter(1) { center } }
+        assertEquals(centers, sampled)
+    }
+
     /** 仅声明 getHandle() 形状，其他 Bukkit 方法由代理按需忽略。 */
     private interface WorldWithHandle : World {
         fun getHandle(): Any

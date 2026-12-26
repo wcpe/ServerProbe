@@ -4,6 +4,7 @@ import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -141,6 +142,28 @@ class DirectNettyByteBufReaderTest {
         assertEquals("bungee.raw.ingress.5", light?.fallbackPacketType)
     }
 
+    @Test
+    fun `候选只保留一字节时仍按首块有效字节解析多字节包号`() {
+        val bytes = ByteArray(9000)
+        bytes[0] = 0x88.toByte()
+        bytes[1] = 0x27
+        val buffer = Unpooled.wrappedBuffer(bytes)
+        try {
+            val full = checkNotNull(TestReader.read(buffer, "bungee", PacketDirection.INGRESS, 1))
+            val light = checkNotNull(TestReader.readLightweight(buffer, "bungee", PacketDirection.INGRESS))
+            assertEquals("bungee.raw.ingress.5000", full.fallbackPacketType)
+            assertEquals(light.fallbackPacketType, full.fallbackPacketType)
+            assertArrayEquals(bytes.copyOf(1), full.candidatePayload)
+            assertEquals(sha256Hex(bytes), full.sha256)
+            // 缩短下一包，防止把线程缓冲上次遗留的终止字节当成有效数据。
+            buffer.clear().writeByte(0x88)
+            val short = checkNotNull(TestReader.read(buffer, "bungee", PacketDirection.INGRESS, 0))
+            assertEquals("bungee.raw.ingress.unknown", short.fallbackPacketType)
+        } finally {
+            buffer.release()
+        }
+    }
+
     /** 超过 VarInt 前缀的长包：轻量读取只取前 5 字节，长度仍按完整可读字节统计。 */
     @Test
     fun `轻量读取长包只读取前缀五个字节`() {
@@ -184,7 +207,20 @@ class DirectNettyByteBufReaderTest {
         assertNull(TestReader.readLightweight("not-a-buf", "bungee", PacketDirection.INGRESS))
     }
 
-    /** 回退类型字符串按（平台, 方向, 包 ID）复用：小 ID 数组槽、大 ID 与未知走溢出缓存，不同平台不串。 */
+    @Test
+    fun `连续不同范围外编号替换旧槽且类型名始终对应原始编号`() {
+        fun type(id: Int) = NettyFallbackPacketTypes.of("velocity", PacketDirection.EGRESS, id)
+        val first = type(5000)
+        assertSame(first, type(5000))
+        repeat(4096) { index ->
+            val id = index + 5001
+            assertEquals("velocity.raw.egress.$id", type(id))
+        }
+        assertNotSame(first, type(5000))
+        assertEquals(first, type(5000))
+    }
+
+    /** 回退类型字符串按（平台, 方向, 包 ID）复用，小 ID 与未知编号有独立槽，不同平台不串。 */
     @Test
     fun `回退包类型在相同平台方向与包 ID 下复用缓存`() {
         val small = Unpooled.wrappedBuffer(byteArrayOf(0x05, 1))
