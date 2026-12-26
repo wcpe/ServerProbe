@@ -2,11 +2,13 @@ package top.wcpe.mc.plugin.serverprobe.core.bridge.reload
 
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -34,7 +36,8 @@ class ReloadWorkerPoolTest {
 
     @AfterEach
     fun tearDown() {
-        pools.forEach { runCatching { it.shutdownNow() } }
+        pools.forEach { it.shutdownNow() }
+        pools.forEach { assertTrue(it.awaitTermination(5, TimeUnit.SECONDS)) }
         pools.clear()
     }
 
@@ -128,6 +131,29 @@ class ReloadWorkerPoolTest {
         release.countDown()
     }
 
+    @Test
+    fun `取消排队任务能唤醒等待方且不伪造完成结果`() {
+        val handle = ReloadTaskHandle { SUCCESS }
+        val entered = CountDownLatch(1)
+        val waiting = FutureTask {
+            entered.countDown()
+            handle.awaitSlice(30_000)
+        }
+        val caller = kotlin.concurrent.thread(name = "reload-await-test", isDaemon = true) { waiting.run() }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            handle.cancel()
+            assertNull(waiting.get(2, TimeUnit.SECONDS))
+            assertTrue(handle.cancelled())
+            assertFalse(handle.started())
+            assertFalse(handle.isDone())
+        } finally {
+            waiting.cancel(true)
+            caller.join(5_000)
+            assertFalse(caller.isAlive)
+        }
+    }
+
     /**
      * 池关闭后 `submit` 同样返回 null（而不是抛）。
      *
@@ -218,7 +244,7 @@ class ReloadWorkerPoolTest {
     /**
      * 一个会卡住的占位任务：先 `started.countDown()` 报告"我已经开始"，再等 `release` 放行。
      *
-     * 这是不用 `Thread.sleep` 就能确定性地"占死并发位并堆满队列"的手段。
+     * 通过信号控制工作线程，确保占满并发位后再填满队列。
      */
     private fun blockingTask(started: CountDownLatch, release: CountDownLatch): DispatchOutcome {
         started.countDown()
