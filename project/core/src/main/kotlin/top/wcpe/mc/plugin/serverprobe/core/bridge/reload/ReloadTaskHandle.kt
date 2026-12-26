@@ -1,5 +1,6 @@
 package top.wcpe.mc.plugin.serverprobe.core.bridge.reload
 
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -54,6 +55,9 @@ class ReloadTaskHandle(private val body: () -> DispatchOutcome) : Runnable {
     /** 是否已被协调器取消（迟到结果据此丢弃）。 */
     private val cancelledFlag = AtomicBoolean(false)
 
+    /** 完成或取消时唤醒协调器，分片预算只限制等待上限。 */
+    private val settled = CountDownLatch(1)
+
     /** 结果槽；只由执行线程写入一次。 */
     private val slot = AtomicReference<DispatchOutcome?>(null)
 
@@ -90,11 +94,10 @@ class ReloadTaskHandle(private val body: () -> DispatchOutcome) : Runnable {
      */
     fun awaitSlice(sliceMs: Long): TaskOutcome? {
         resultIfDone()?.let { return it }
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(sliceMs.coerceAtLeast(MIN_SLICE_MS))
-        while (System.nanoTime() < deadline) {
-            sleepQuietly()
-            resultIfDone()?.let { return it }
-            if (cancelledFlag.get()) return resultIfDone()
+        try {
+            settled.await(sliceMs.coerceAtLeast(MIN_SLICE_MS), TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
         return resultIfDone()
     }
@@ -107,6 +110,7 @@ class ReloadTaskHandle(private val body: () -> DispatchOutcome) : Runnable {
      */
     fun cancel() {
         cancelledFlag.set(true)
+        settled.countDown()
         if (isDone()) return
         runner?.interrupt()
     }
@@ -138,23 +142,11 @@ class ReloadTaskHandle(private val body: () -> DispatchOutcome) : Runnable {
             // 线程已退出任务体，不再持有它：否则 `cancel()` 会去 interrupt 一个
             // 已经被池回收去跑另一个任务（甚至另一个请求）的线程。
             runner = null
-        }
-    }
-
-    private fun sleepQuietly() {
-        try {
-            Thread.sleep(POLL_SLICE_MS)
-        } catch (_: InterruptedException) {
-            // 恢复中断标志：否则停机后池线程无法正常退出。
-            Thread.currentThread().interrupt()
+            settled.countDown()
         }
     }
 
     private companion object {
-
-        /** 分片内轮询粒度（毫秒）。 */
-        const val POLL_SLICE_MS = 1L
-
         /** 最小分片（毫秒）：`0` 会让等待退化成"永远立即返回未完成"。 */
         const val MIN_SLICE_MS = 1L
     }

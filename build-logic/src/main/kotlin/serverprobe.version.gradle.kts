@@ -1,13 +1,21 @@
+import top.wcpe.mc.plugin.serverprobe.buildlogic.GitVersionSource
 import top.wcpe.mc.plugin.serverprobe.buildlogic.VersionResolver
 
 val explicitVersion = providers.gradleProperty("version").orNull
-val resolvedVersion = VersionResolver.resolve(rootProject.projectDir, explicitVersion)
+val resolvedVersion = if (explicitVersion.isNullOrBlank()) {
+    val rootDirectory = rootProject.layout.projectDirectory
+    providers.of(GitVersionSource::class) {
+        parameters.workingDirectory.set(rootDirectory)
+    }.get()
+} else {
+    VersionResolver.fromInputs(explicitVersion, null, null)
+}
 
 allprojects {
     version = resolvedVersion.version
 }
 
-val printVersion by tasks.registering {
+tasks.register("printVersion") {
     group = "help"
     description = "只读打印当前构建版本及其来源"
     doLast {

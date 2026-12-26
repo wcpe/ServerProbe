@@ -43,12 +43,10 @@ class BridgeUriResolutionTest {
     }
 
     @Test
-    fun `query 绝不进入日志`() {
+    fun `仅提取主机和端口并排除整个查询串`() {
         val url = "ws://127.0.0.1:9102/ws/plugin-bridge?token=jmet_secret_value&instance=abc"
         val authority = testClient().safeAuthority(url)
         assertEquals("127.0.0.1:9102", authority)
-        assertFalse(authority.contains("token"), "日志内容不得含 token 键")
-        assertFalse(authority.contains("jmet_"), "日志内容不得含 token 值")
     }
 
     @Test

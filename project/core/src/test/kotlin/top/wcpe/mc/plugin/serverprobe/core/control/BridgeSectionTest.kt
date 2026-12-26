@@ -70,9 +70,7 @@ class BridgeSectionTest {
         val removed = BridgeSection.remove(SAMPLE)
 
         assertFalse(BridgeSection.exists(removed), "移除后不应再有 bridge 段")
-        assertTrue(removed.contains("# 采集周期"), "其它配置的注释必须保留")
-        assertTrue(removed.contains("collect-period-ticks: 100"), "其它配置项必须保留")
-        assertFalse(removed.contains("token-value"), "段内容应被完整移除")
+        assertEquals("# 探针配置\n# 采集周期\ncollect-period-ticks: 100\nhistory-capacity: 360\n", removed)
     }
 
     /** 移除幂等：再移除一次结果不变。 */
@@ -92,7 +90,7 @@ class BridgeSectionTest {
         val removed = BridgeSection.remove(crlf)
 
         assertFalse(BridgeSection.exists(removed), "CRLF 文件同样应移除干净")
-        assertTrue(removed.contains("other: 1\r\n"), "应保留 CRLF 行尾，实际:$removed")
+        assertEquals("other: 1\r\n", removed, "应保留 CRLF 行尾")
     }
 
     /** 段的文本表示必须掩码 token（本对象可能被打进日志）。 */
@@ -154,9 +152,7 @@ bridge:
     @Test
     fun `移除重复 bridge 段时全部清除避免迁移复发`() {
         val removed = BridgeSection.remove(DUPLICATED)
-        assertFalse(removed.contains("bridge:"), "所有 bridge 段都应被移除，实际:$removed")
-        assertFalse(removed.contains("real-token"), "凭证不得残留，实际:$removed")
-        assertTrue(removed.contains("collect-period-ticks: 100"), "其它配置须原样保留")
-        assertTrue(removed.contains("history-capacity: 360"), "其它配置须原样保留")
+        assertNull(BridgeSection.read(removed))
+        assertEquals("collect-period-ticks: 100\nhistory-capacity: 360\n\n", removed)
     }
 }

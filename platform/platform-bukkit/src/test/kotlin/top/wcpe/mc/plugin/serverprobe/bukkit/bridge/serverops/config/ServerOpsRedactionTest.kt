@@ -1,23 +1,16 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.config
 
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.io.File
-import java.nio.file.Files
+import java.util.Properties
 
 /** [ServerOpsRedaction] 与配置读写链路的脱敏行为。 */
 class ServerOpsRedactionTest {
-
-    private val originalUserDir = System.getProperty("user.dir")
-
-    @AfterEach
-    fun tearDown() {
-        System.setProperty("user.dir", originalUserDir)
-    }
 
     @Test
     @DisplayName("密码与令牌类路径命中敏感标记")
@@ -42,15 +35,14 @@ class ServerOpsRedactionTest {
 
     @Test
     @DisplayName("config.read 对敏感键返回掩码而非原值")
-    fun configReadMasksSensitiveEntries() {
-        val directory = Files.createTempDirectory("serverops-redact").toFile()
-        System.setProperty("user.dir", directory.absolutePath)
+    fun configReadMasksSensitiveEntries(@TempDir directory: File) {
+        val store = ServerOpsConfigStore(directory)
         File(directory, "server.properties").writeText(
             "server-port=25565\nrcon.password=topsecret\n",
             Charsets.UTF_8,
         )
 
-        val entries = ServerOpsConfigStore.read("server.properties").entries.associate { it.path to it.value }
+        val entries = store.read("server.properties").entries.associate { it.path to it.value }
 
         assertEquals("25565", entries["server-port"])
         assertEquals(ServerOpsRedaction.MASK, entries["rcon.password"])
@@ -58,15 +50,16 @@ class ServerOpsRedactionTest {
 
     @Test
     @DisplayName("config.set 回执不回显写入的敏感值")
-    fun configSetReceiptDoesNotEchoSecret() {
-        val directory = Files.createTempDirectory("serverops-redact").toFile()
-        System.setProperty("user.dir", directory.absolutePath)
-        File(directory, "server.properties").writeText("rcon.password=old\n", Charsets.UTF_8)
+    fun configSetReceiptDoesNotEchoSecret(@TempDir directory: File) {
+        val store = ServerOpsConfigStore(directory)
+        val file = File(directory, "server.properties")
+        file.writeText("rcon.password=old\n", Charsets.UTF_8)
 
-        val receipt = ServerOpsConfigStore.set("server.properties", "rcon.password", "newsecret", true)
+        val receipt = store.set("server.properties", "rcon.password", "newsecret", true)
 
         assertEquals(ServerOpsRedaction.MASK, receipt.value)
-        assertTrue(File(directory, "server.properties").readText(Charsets.UTF_8).contains("newsecret"),
-            "脱敏只作用于出桥回执，磁盘上必须写入真实值")
+        val saved = Properties()
+        file.inputStream().use { saved.load(it) }
+        assertEquals("newsecret", saved.getProperty("rcon.password"), "写入值应完整保留，只有回执需要脱敏")
     }
 }

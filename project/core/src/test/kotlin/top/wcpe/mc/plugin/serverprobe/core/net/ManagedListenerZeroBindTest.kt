@@ -4,9 +4,11 @@ import com.sun.net.httpserver.HttpServer
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import taboolib.module.configuration.Configuration
 import top.wcpe.mc.plugin.serverprobe.core.config.ManagedConfigStore
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneIdentity
@@ -20,6 +22,7 @@ import top.wcpe.mc.plugin.serverprobe.core.prometheus.PrometheusExporter
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
 import top.wcpe.mc.plugin.serverprobe.core.web.WebPanelServer
 import java.net.InetSocketAddress
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -149,16 +152,27 @@ class ManagedListenerZeroBindTest {
         exporter.modeService = decidedModeService()
 
         managed()
-
-        exporter.start()
-        assertEquals(0L, factory.calls.get(), "start() 不得在调用线程上直接 bind")
-
-        // 给后台线程足够时间走到闸门；期间计数必须恒为 0
-        repeat(POLL_TIMES) {
-            Thread.sleep(POLL_INTERVAL_MS)
-            assertEquals(0L, factory.calls.get(), "后台线程也不得 bind")
+        // 记录实际读到启用配置的启动线程，等该线程执行完闸门判定后再检查绑定次数。
+        val reader = CompletableFuture<Thread>()
+        val config = ProbeConfig.conf
+        ProbeConfig.conf = object : Configuration by config {
+            override fun getBoolean(path: String, def: Boolean): Boolean {
+                val value = config.getBoolean(path, def)
+                if (path == "metrics.enabled" && value) reader.complete(Thread.currentThread())
+                return value
+            }
         }
-        exporter.stop()
+        try {
+            exporter.start()
+            assertEquals(0L, factory.calls.get(), "start() 不得在调用线程上直接 bind")
+            val worker = reader.get(5, TimeUnit.SECONDS)
+            assertNotSame(Thread.currentThread(), worker, "配置应在后台线程读取")
+            worker.join(5_000)
+            assertFalse(worker.isAlive, "启动线程应已执行完毕")
+            assertEquals(0L, factory.calls.get(), "后台线程也不得 bind")
+        } finally {
+            exporter.stop()
+        }
     }
 
     /** 独立模式回归：同一 bind 入口照旧按配置起服（一次）。 */
@@ -229,13 +243,6 @@ class ManagedListenerZeroBindTest {
     /** 已放行的模式判定服务（判定完成后返回，供启动期路径使用）。 */
     private fun decidedModeService(): ControlPlaneModeService = ControlPlaneModeService().also { service ->
         service.bootstrap()
-        service.awaitReady(5_000)
-    }
-
-    private companion object {
-
-        /** 轮询次数与间隔：够长以暴露真实的异步回归，又不拖慢测试。 */
-        private const val POLL_TIMES = 20
-        private const val POLL_INTERVAL_MS = 50L
+        assertTrue(service.awaitReady(5_000), "模式判定应在启动监听面前完成")
     }
 }

@@ -2,13 +2,21 @@ package top.wcpe.mc.plugin.serverprobe.bungee.forensics
 
 import net.md_5.bungee.api.connection.ProxiedPlayer
 import net.md_5.bungee.api.event.PlayerDisconnectEvent
+import net.md_5.bungee.api.event.PostLoginEvent
 import net.md_5.bungee.api.event.ServerConnectedEvent
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.Type
+import org.objectweb.asm.commons.ClassRemapper
+import org.objectweb.asm.commons.Remapper
+import org.objectweb.asm.tree.ClassNode
 import java.lang.reflect.Proxy
 
 /**
@@ -25,10 +33,7 @@ import java.lang.reflect.Proxy
  * 两处都断言「收到的就是事件里那个玩家、且只一次」，把「处理了别的对象」也挡在门外。</p>
  *
  * <h2>“不得在 PostLogin 阶段附着”怎么守</h2>
- * <p>这是句**否定命题**（“没有某个方法”），行为入口调不到它；但“有没有引用 `PostLoginEvent` 这个类型”
- * 在编译产物里是确定的：只要真的写了监听方法，那个类型的内部名 `net/md_5/bungee/api/event/PostLoginEvent`
- * 就必然出现在 class 常量池里。所以直接读字节码断言它**不在**——不是反射，也不读源码文本
- * （注释里提到这个词不会造成假失败）。
+ * <p>ASM 检查监听器的实际类型引用，覆盖事件参数和方法体中的用法。</p>
  *
  * <p>它真正的后果是：初始管线在桥接阶段被替换，导致后端连接完成后无法附着、桥接重连拿不到载荷。
  * 这层由 `network-bungee` E2E 场景在真机守（机器人必须完成一次真实重连并采到第二条载荷）。</p>
@@ -102,20 +107,19 @@ class BungeeNettyForensicsIocContractTest {
     @Test
     @DisplayName("编译产物不引用 PostLoginEvent（否则初始管线会在桥接阶段被替换）")
     fun `不得在PostLogin阶段附着`() {
-        val classFile = classesRoot().resolve(LISTENER_CLASS_PATH)
-        assertTrue(classFile.isFile, "必须能定位到监听器的编译产物，实际=${classFile.absolutePath}")
+        val listener = BungeeNettyForensicsListener::class.java
+        val reader = requireNotNull(listener.getResourceAsStream("${listener.simpleName}.class")).use { ClassReader(it) }
+        val types = mutableSetOf<String>()
+        val references = object : Remapper(Opcodes.ASM9) {
+            override fun map(internalName: String): String {
+                types += internalName
+                return internalName
+            }
+        }
+        reader.accept(ClassRemapper(ClassNode(), references), 0)
 
-        val bytes = classFile.readBytes()
-        assertTrue(
-            !contains(bytes, FORBIDDEN_EVENT_DESCRIPTOR.toByteArray(Charsets.UTF_8)),
-            "不得引用 $FORBIDDEN_EVENT_DESCRIPTOR：那时初始管线还在桥接阶段，" +
-                "替换它会导致后端连接完成后无法附着",
-        )
-        // 正向对照：换一个必须存在的类型，证明这次扫描的字节确实读到了（否则“没找到”毫无意义）。
-        assertTrue(
-            contains(bytes, REQUIRED_EVENT_DESCRIPTOR.toByteArray(Charsets.UTF_8)),
-            "应当在同一个 class 里能找到 $REQUIRED_EVENT_DESCRIPTOR，否则扫描本身就没生效",
-        )
+        assertTrue(Type.getInternalName(ServerConnectedEvent::class.java) in types, "必须在后端连接完成时附着")
+        assertFalse(Type.getInternalName(PostLoginEvent::class.java) in types, "登录时管线仍会被桥接替换")
     }
 
     /** 录制型生命周期替身：只记下收到的对象，不做任何平台动作。 */
@@ -133,24 +137,6 @@ class BungeeNettyForensicsIocContractTest {
         }
     }
 
-    /** 本模块编译输出目录（从已加载类的 codesource 取，随构建目录变化）。 */
-    private fun classesRoot(): java.io.File {
-        val location = BungeeNettyForensicsListener::class.java.protectionDomain.codeSource.location
-        return java.io.File(location.toURI())
-    }
-
-    /** 在字节数组里找一个 ASCII 子串。 */
-    private fun contains(haystack: ByteArray, needle: ByteArray): Boolean {
-        if (needle.isEmpty() || needle.size > haystack.size) return false
-        outer@ for (start in 0..haystack.size - needle.size) {
-            for (offset in needle.indices) {
-                if (haystack[start + offset] != needle[offset]) continue@outer
-            }
-            return true
-        }
-        return false
-    }
-
     /** BungeeCord 玩家接口替身：接口方法众多，用 JDK 动态代理生成，只实现本用例会用到的几个。 */
     private fun fakePlayer(name: String): ProxiedPlayer = Proxy.newProxyInstance(
         ProxiedPlayer::class.java.classLoader,
@@ -164,16 +150,4 @@ class BungeeNettyForensicsIocContractTest {
             else -> null
         }
     } as ProxiedPlayer
-
-    private companion object {
-        /** 监听器在模块编译输出目录里的相对路径。 */
-        const val LISTENER_CLASS_PATH =
-            "top/wcpe/mc/plugin/serverprobe/bungee/forensics/BungeeNettyForensicsListener.class"
-
-        /** 不得出现的事件类型（内部名形式）。 */
-        const val FORBIDDEN_EVENT_DESCRIPTOR = "net/md_5/bungee/api/event/PostLoginEvent"
-
-        /** 必须出现的对照类型（证明扫描真的读到了字节）。 */
-        const val REQUIRED_EVENT_DESCRIPTOR = "net/md_5/bungee/api/event/ServerConnectedEvent"
-    }
 }

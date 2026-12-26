@@ -20,6 +20,7 @@ import top.wcpe.mc.plugin.serverprobe.core.bridge.FrameSender
 import top.wcpe.mc.plugin.serverprobe.core.config.LineSettings
 import top.wcpe.mc.plugin.serverprobe.core.config.ReloadSettings
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -43,7 +44,7 @@ class ConfigReloadCoordinatorTest {
 
     @AfterEach
     fun tearDown() {
-        fixtures.forEach { runCatching { it.close() } }
+        fixtures.forEach { it.close() }
         fixtures.clear()
     }
 
@@ -204,10 +205,10 @@ class ConfigReloadCoordinatorTest {
      * 这条断言证明"读线程与命令链都活着"——重载卡死不得传染治理通道。
      */
     @Test
-    fun `重载超时期间命令池的bridge_status仍立即返回`() {
-        val fixture = fixture(settings = settings(timeoutMs = 400L))
+    fun `重载阻塞期间命令池的bridge_status仍独立返回`() {
+        val fixture = fixture(settings = settings(timeoutMs = 5_000L))
         val started = CountDownLatch(1)
-        fixture.registry.register(BlockingListener(PATH_A, started))
+        fixture.registry.register(BlockingListener(PATH_A, started, fixture.release))
         val line = LineSettings()
         val pools = BridgePools(line)
         val sender = FrameSender(line, null)
@@ -220,16 +221,14 @@ class ConfigReloadCoordinatorTest {
                 encode = { "ok" },
                 snapshot = { BridgeLinkSnapshot() },
             )
-            val reloadThread = Thread({ fixture.coordinator.reload(listOf(PATH_A)) }, "reload-caller").apply {
-                isDaemon = true
-                start()
-            }
+            val reload = fixture.coordinatorAsync(listOf(PATH_A))
             assertTrue(started.await(2, TimeUnit.SECONDS), "监听器应已开始执行")
 
-            val elapsedMs = timeOnCommandPool(pools, status)
+            checkStatusOnCommandPool(pools, status)
 
-            assertTrue(elapsedMs < 200L, "重载超时期间 bridge_status 必须立即返回，实际=${elapsedMs}ms")
-            reloadThread.join(2_000L)
+            assertFalse(reload.isDone, "状态命令应在重载仍被阻塞时完成")
+            fixture.release.countDown()
+            assertTrue(reload.get(5, TimeUnit.SECONDS).success)
         } finally {
             sender.shutdown()
             pools.shutdownNow()
@@ -273,9 +272,11 @@ class ConfigReloadCoordinatorTest {
      */
     @Test
     fun `四并发每请求四路径全部返回且无TIMEOUT`() {
-        val fixture = fixture(settings = settings(timeoutMs = 1_000L, workerPoolSize = 8))
+        val workers = 8
+        val fixture = fixture(settings = settings(timeoutMs = 5_000L, workerPoolSize = workers))
+        val saturated = CountDownLatch(workers)
         val requests = (1..4).map { index -> (1..4).map { "plugins/P$index/item$it.yml" } }
-        val listeners = requests.flatten().map { SlowListener(it, sleepMs = 40L) }
+        val listeners = requests.flatten().map { BlockingListener(it, saturated, fixture.release) }
         listeners.forEach { fixture.registry.register(it) }
         val reloadPool = Executors.newFixedThreadPool(4) { runnable ->
             Thread(runnable, "serverprobe-reload-test").apply { isDaemon = true }
@@ -284,6 +285,8 @@ class ConfigReloadCoordinatorTest {
             val futures = requests.map { paths ->
                 reloadPool.submit<ReloadReceipt> { fixture.coordinator.reload(paths) }
             }
+            assertTrue(saturated.await(3, TimeUnit.SECONDS), "监听器应占满所有工作线程")
+            fixture.release.countDown()
             val receipts = futures.map { it.get(10, TimeUnit.SECONDS) }
 
             receipts.forEachIndexed { index, receipt ->
@@ -293,7 +296,9 @@ class ConfigReloadCoordinatorTest {
             }
             assertEquals(16, listeners.sumOf { it.calls.get() }, "16 个（请求 × 路径）子任务各回调一次")
         } finally {
+            fixture.release.countDown()
             reloadPool.shutdownNow()
+            assertTrue(reloadPool.awaitTermination(5, TimeUnit.SECONDS))
         }
     }
 
@@ -304,7 +309,7 @@ class ConfigReloadCoordinatorTest {
     fun `同路径并发时第二个返回IN_FLIGHT`() {
         val fixture = fixture(settings = settings(timeoutMs = 2_000L))
         val started = CountDownLatch(1)
-        val listener = BlockingListener(PATH_A, started)
+        val listener = BlockingListener(PATH_A, started, fixture.release)
         fixture.registry.register(listener)
 
         val first = fixture.coordinatorAsync(listOf(PATH_A))
@@ -313,6 +318,7 @@ class ConfigReloadCoordinatorTest {
 
         assertEquals(ConfigReloadErrorCode.IN_FLIGHT, second.failed.single().code)
         assertTrue(second.failed.single().message.contains("同路径已有重载在途"), "message 应点名在途")
+        fixture.release.countDown()
         assertTrue(first.get(5, TimeUnit.SECONDS).success, "首个重载应成功")
         assertEquals(1, listener.calls.get(), "监听器只应被执行 1 次")
     }
@@ -321,7 +327,7 @@ class ConfigReloadCoordinatorTest {
     @Test
     fun `不响应中断且超时后同路径返回STUCK`() {
         val fixture = fixture(settings = settings(timeoutMs = 200L, stuckAfterMs = 100L))
-        fixture.registry.register(UninterruptibleListener(PATH_A))
+        fixture.registry.register(UninterruptibleListener(PATH_A, fixture.release))
 
         val first = fixture.coordinator.reload(listOf(PATH_A))
         assertEquals(ConfigReloadErrorCode.TIMEOUT, first.failed.single().code)
@@ -337,7 +343,7 @@ class ConfigReloadCoordinatorTest {
     fun `全量在途时单路径返回IN_FLIGHT`() {
         val fixture = fixture(settings = settings(timeoutMs = 2_000L))
         val started = CountDownLatch(1)
-        fixture.registry.register(BlockingListener(PATH_A, started))
+        fixture.registry.register(BlockingListener(PATH_A, started, fixture.release))
 
         val full = fixture.coordinatorAsync(emptyList())
         assertTrue(started.await(2, TimeUnit.SECONDS), "全量重载应已进入监听器")
@@ -345,6 +351,7 @@ class ConfigReloadCoordinatorTest {
 
         assertEquals(ConfigReloadErrorCode.IN_FLIGHT, single.failed.single().code)
         assertTrue(single.failed.single().message.contains("全量重载在途"))
+        fixture.release.countDown()
         assertTrue(full.get(5, TimeUnit.SECONDS).success)
     }
 
@@ -353,7 +360,7 @@ class ConfigReloadCoordinatorTest {
     fun `单路径在途时全量返回IN_FLIGHT`() {
         val fixture = fixture(settings = settings(timeoutMs = 2_000L))
         val started = CountDownLatch(1)
-        fixture.registry.register(BlockingListener(PATH_A, started))
+        fixture.registry.register(BlockingListener(PATH_A, started, fixture.release))
 
         val single = fixture.coordinatorAsync(listOf(PATH_A))
         assertTrue(started.await(2, TimeUnit.SECONDS), "单路径重载应已进入监听器")
@@ -364,6 +371,7 @@ class ConfigReloadCoordinatorTest {
             full.failed.single().message.contains("单路径重载在途"),
             "message 应说明被哪条单路径挡住，实际=${full.failed.single().message}",
         )
+        fixture.release.countDown()
         assertTrue(single.get(5, TimeUnit.SECONDS).success)
     }
 
@@ -439,19 +447,25 @@ class ConfigReloadCoordinatorTest {
     @Test
     fun `成功后熔断计数清零`() {
         val fixture = fixture(
-            settings = settings(timeoutMs = 100L, breakerEnabled = true, breakerOpenMs = 100L),
+            settings = settings(timeoutMs = 100L, workerPoolSize = 1, breakerEnabled = true, breakerOpenMs = 60_000L),
         )
         val flaky = FlakyListener(PATH_A)
         fixture.registry.register(flaky)
 
-        fixture.coordinator.reload(listOf(PATH_A))
-        // 等熔断窗口过期，并等首个任务真正让出在途占位（否则第二次会先撞 IN_FLIGHT）。
-        Thread.sleep(150L)
-        awaitUntil("首个任务已释放在途占位") { fixture.runtime.inFlight.snapshot(System.currentTimeMillis()).isEmpty() }
+        val first = fixture.coordinator.reload(listOf(PATH_A))
+        assertEquals(ConfigReloadErrorCode.TIMEOUT, first.failed.single().code)
+        // 单工作线程按 FIFO 顺序处理，哨兵执行时上一任务已完成 finally 并释放占位。
+        val barrier = checkNotNull(fixture.runtime.workerPool.submit { DispatchOutcome(emptyList()) })
+        assertEquals(DispatchOutcome(emptyList()), barrier.awaitSlice(5_000)?.outcome)
+        assertTrue(fixture.runtime.inFlight.snapshot(fixture.nowMs()).isEmpty())
+        assertTrue(fixture.runtime.breaker.snapshot(fixture.nowMs()).single().open)
+
+        fixture.clockOffset.addAndGet(fixture.reloadSettings.breakerOpenDurationMs + 1)
         val second = fixture.coordinator.reload(listOf(PATH_A))
 
         assertTrue(second.success, "熔断窗口过后应能成功，实际=${second.failed}")
-        assertTrue(fixture.runtime.breaker.snapshot(System.currentTimeMillis()).isEmpty(), "成功后计数应清零")
+        assertEquals(2, flaky.calls.get())
+        assertTrue(fixture.runtime.breaker.snapshot(fixture.nowMs()).isEmpty(), "成功后计数应清零")
     }
 
     // ------------------------------------------------------------------ 幂等
@@ -497,10 +511,10 @@ class ConfigReloadCoordinatorTest {
     fun `排队到超时返回TIMEOUT且说明未轮到执行`() {
         val fixture = fixture(settings = settings(timeoutMs = 150L, workerPoolSize = 1))
         // 用"忽略中断"的监听器占住唯一工作线程：它不会因首个请求超时而让位。
-        val occupier = UninterruptibleListener("plugins/Long/config.yml")
+        val occupier = UninterruptibleListener("plugins/Long/config.yml", fixture.release)
         fixture.registry.register(occupier)
         fixture.coordinatorAsync(listOf("plugins/Long/config.yml"))
-        awaitUntil("工作线程被占住") { occupier.calls.get() >= 1 }
+        assertTrue(occupier.started.await(2, TimeUnit.SECONDS), "工作线程应已被占住")
         fixture.registry.register(OkListener(PATH_A))
 
         val receipt = fixture.coordinator.reload(listOf(PATH_A))
@@ -553,10 +567,15 @@ class ConfigReloadCoordinatorTest {
         val runtime: ReloadRuntime,
     ) : AutoCloseable {
 
+        val release = CountDownLatch(1)
+        val clockOffset = AtomicLong()
+        fun nowMs(): Long = System.currentTimeMillis() + clockOffset.get()
+
         val coordinator: ConfigReloadCoordinator = ConfigReloadCoordinator(
             runtime = runtime,
             listeners = registry,
             settings = { reloadSettings },
+            clock = ::nowMs,
         )
 
         /** 在独立线程上跑一次（用于"占住"与并发场景）。 */
@@ -568,8 +587,11 @@ class ConfigReloadCoordinatorTest {
         }
 
         override fun close() {
+            release.countDown()
             singleThread.shutdownNow()
             runtime.shutdownNow()
+            assertTrue(singleThread.awaitTermination(5, TimeUnit.SECONDS))
+            assertTrue(runtime.workerPool.awaitTermination(5, TimeUnit.SECONDS))
         }
     }
 
@@ -601,40 +623,23 @@ class ConfigReloadCoordinatorTest {
         breakerMaxEntries = 256,
     )
 
-    /** 在命令池上跑一次 `bridge_status`，返回耗时（毫秒）。 */
-    private fun timeOnCommandPool(pools: BridgePools, route: BridgeStatusRoute): Long {
-        val done = CountDownLatch(1)
-        val elapsed = AtomicLong(-1L)
-        val submittedAt = System.nanoTime()
-        val accepted = pools.submit(ExecutorKind.COMMAND) {
-            runCatching {
-                route.handle(
-                    BridgeCommand(
-                        action = BridgeStatusRoute.ACTION,
-                        target = "",
-                        reason = "",
-                        requestId = "req-status",
-                        domain = BridgeStatusRoute.DOMAIN_CORE,
-                        payload = "",
-                    ),
-                )
-            }
-            elapsed.set((System.nanoTime() - submittedAt) / 1_000_000L)
-            done.countDown()
+    private fun checkStatusOnCommandPool(pools: BridgePools, route: BridgeStatusRoute) {
+        val result = FutureTask {
+            route.handle(
+                BridgeCommand(
+                    action = BridgeStatusRoute.ACTION,
+                    target = "",
+                    reason = "",
+                    requestId = "req-status",
+                    domain = BridgeStatusRoute.DOMAIN_CORE,
+                    payload = "",
+                ),
+            )
         }
-        assertTrue(accepted, "命令池应接受 bridge_status")
-        assertTrue(done.await(2, TimeUnit.SECONDS), "bridge_status 应在 2s 内返回")
-        return elapsed.get()
-    }
-
-    /** 有界轮询直到条件成立。 */
-    private fun awaitUntil(description: String, timeoutMs: Long = 2_000L, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (runCatching(condition).getOrDefault(false)) return
-            Thread.sleep(5L)
-        }
-        fail<Unit>("等待超时：$description")
+        assertTrue(pools.submit(ExecutorKind.COMMAND) { result.run() }, "命令池应接受 bridge_status")
+        val receipt = result.get(2, TimeUnit.SECONDS)
+        assertTrue(receipt.success)
+        assertEquals("ok", receipt.output)
     }
 
     // ------------------------------------------------------------------ 监听器桩
@@ -691,36 +696,17 @@ class ConfigReloadCoordinatorTest {
         override fun onConfigReload(event: ConfigReloadEvent): ConfigReloadResult? = null
     }
 
-    /** 每次回调睡固定时长（用于制造排队压力）。 */
-    private class SlowListener(private val path: String, private val sleepMs: Long) : ConfigReloadListener {
-
-        val calls = AtomicInteger(0)
-
-        override fun watchedPaths(): Collection<String> = listOf(path)
-
+    /** 先通报已进入回调，等用例完成并发断言后再返回。 */
+    private class BlockingListener(
+        path: String,
+        private val started: CountDownLatch,
+        private val release: CountDownLatch,
+    ) : OkListener(path) {
         override fun onConfigReload(event: ConfigReloadEvent): ConfigReloadResult {
-            calls.incrementAndGet()
-            Thread.sleep(sleepMs)
-            return ConfigReloadResult.ok()
-        }
-    }
-
-    /**
-     * 阻塞直到外部释放（**远短于** `timeout-ms`，避免"首个请求自己也超时"这类串扰），
-     * 并先用 [started] 通报"已进入回调"。
-     */
-    private class BlockingListener(private val path: String, private val started: CountDownLatch) : ConfigReloadListener {
-
-        private val gate = CountDownLatch(1)
-        val calls = AtomicInteger(0)
-
-        override fun watchedPaths(): Collection<String> = listOf(path)
-
-        override fun onConfigReload(event: ConfigReloadEvent): ConfigReloadResult {
-            calls.incrementAndGet()
+            val result = super.onConfigReload(event)
             started.countDown()
-            gate.await(GATE_WAIT_MS, TimeUnit.MILLISECONDS)
-            return ConfigReloadResult.ok()
+            release.await()
+            return result
         }
     }
 
@@ -743,20 +729,21 @@ class ConfigReloadCoordinatorTest {
         }
     }
 
-    /** 一直阻塞且**忽略中断**（卡死用例用它，模拟不响应中断的病态插件）。 */
-    private class UninterruptibleListener(private val path: String) : ConfigReloadListener {
-
-        val calls = AtomicInteger(0)
-
-        override fun watchedPaths(): Collection<String> = listOf(path)
+    /** 模拟忽略中断的插件。只允许用例结束时放行，避免遗留永久占用的线程。 */
+    private class UninterruptibleListener(
+        path: String,
+        private val release: CountDownLatch,
+    ) : OkListener(path) {
+        val started = CountDownLatch(1)
 
         override fun onConfigReload(event: ConfigReloadEvent): ConfigReloadResult {
-            calls.incrementAndGet()
+            started.countDown()
             while (true) {
                 try {
-                    Thread.sleep(1_000L)
+                    release.await()
+                    return super.onConfigReload(event)
                 } catch (_: InterruptedException) {
-                    // 刻意忽略：模拟"不响应中断"的真实插件。
+                    // 刻意忽略协调器的取消信号。
                 }
             }
         }
@@ -813,8 +800,5 @@ class ConfigReloadCoordinatorTest {
     private companion object {
         const val PATH_A = "plugins/Foo/config.yml"
         const val PATH_B = "plugins/Baz/config.yml"
-
-        /** 阻塞型监听器的单次阻塞上限：须远小于用例里的 `timeout-ms`（最短 400ms 之外另设小值）。 */
-        const val GATE_WAIT_MS = 300L
     }
 }

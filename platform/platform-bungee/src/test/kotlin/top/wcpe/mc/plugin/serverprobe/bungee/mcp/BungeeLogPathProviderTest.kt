@@ -10,7 +10,7 @@ import java.nio.file.Path
 /**
  * [BungeeLogPathProvider] 纯逻辑单元测试（FR-28）。
  *
- * BungeeCord 根目录 = 进程工作目录：以临时目录切工作目录（`user.dir` 可写属性）验证根路径解析与
+ * BungeeCord 根目录 = 进程工作目录：按 JVM 启动目录验证根路径解析与
  * 字符集供给；**日志文件名的解析用临时目录穷举**——真机实证（BungeeCord #2088 + JDK 21）当前日志
  * 是带代次后缀的 `proxy.log.0` 而非明文 `proxy.log`，另存 `proxy.log.0.lck` 锁文件。
  * 文件存在性降级路径由 core 的 LogTailToolProvider 统一处理（不在本测试范围）。
@@ -19,8 +19,6 @@ class BungeeLogPathProviderTest {
 
     @Test
     fun `根目录为进程工作目录`() {
-        // 注:Paths.get("").toAbsolutePath() 解析自 JVM 启动时固定的默认文件系统,
-        // 改 user.dir 系统属性对其无效,故以真实工作目录为期望值断言同源性。
         val expectedRoot = java.nio.file.Paths.get("").toAbsolutePath().normalize()
         val provider = BungeeLogPathProvider()
 

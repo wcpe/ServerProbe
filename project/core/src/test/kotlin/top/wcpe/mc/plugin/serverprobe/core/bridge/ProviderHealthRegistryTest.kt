@@ -28,7 +28,7 @@ import top.wcpe.mc.plugin.serverprobe.api.bridge.DomainManifest
  * `basic-configuration`，`conf` 是 `lateinit`）。时间相关阈值注入几十毫秒，
  * 保留/隔离窗口用**假时钟**精确控制，避免墙钟抖动导致 flaky。
  *
- * ## 为什么把周期设得很大（除停滞用例外）
+ * ## 为什么把周期设得很大（并发注册用例除外）
  * `refreshIntervalMs` 设成 60s 后，一轮 sweep 只由 `requestRefresh` 触发，
  * 于是"某域超时、其它域不变"这类断言不会被下一轮自动刷新推翻。
  */
@@ -44,8 +44,7 @@ class ProviderHealthRegistryTest {
     @Volatile
     private var nowMs: Long = 1_000L
 
-    /** 收到的 WARN 文本（用于断言"停滞只告警一次"）。 */
-    private val warnings = ArrayList<String>()
+    private val warningCount = AtomicInteger()
 
     @AfterEach
     fun tearDown() {
@@ -54,7 +53,6 @@ class ProviderHealthRegistryTest {
         gatedProviders.clear()
         registries.forEach { runCatching { it.stop() } }
         registries.clear()
-        warnings.clear()
     }
 
     // ---------------------------------------------------------------- 验收：默认兼容
@@ -149,13 +147,13 @@ class ProviderHealthRegistryTest {
     // ---------------------------------------------------------------- 验收：超时归类
 
     /**
-     * 验收「超时归类」：`healthTimeoutMs=50`、`health()` 阻塞 200ms →
+     * 验收「超时归类」：`healthTimeoutMs=50`、`health()` 阻塞到取消 →
      * 该域 `DEGRADED` + 原因含 `health() 超时` + `quarantined=true`，**其它域取值不变**。
      */
     @Test
     fun `超时归类为DEGRADED并进入隔离且不影响其它域`() {
         val registry = startedRegistry(settings(timeoutMs = 50))
-        val slow = GateOnCallProvider("z-slow", blockMs = 200)
+        val slow = GateOnCallProvider("z-slow")
         registry.attach("a-ok", FixedProvider("a-ok", ProviderHealth.available()))
         registry.attach("z-slow", slow)
 
@@ -163,7 +161,7 @@ class ProviderHealthRegistryTest {
         awaitStatus(registry, "z-slow", ProviderHealth.Status.DEGRADED)
 
         val degraded = registry.viewOf("z-slow")
-        assertTrue(degraded.health.reason.contains("health() 超时"), "原因应含 health() 超时，实际=${degraded.health.reason}")
+        assertEquals(HealthProbeRunner.REASON_TIMEOUT, degraded.health.reason)
         assertTrue(degraded.quarantined, "超时后必须进入隔离窗口")
         assertEquals(
             ProviderHealth.Status.AVAILABLE,
@@ -177,7 +175,7 @@ class ProviderHealthRegistryTest {
     @Test
     fun `隔离窗口内不再调用health`() {
         val registry = startedRegistry(settings(timeoutMs = 50, quarantineMs = 60_000))
-        val slow = GateOnCallProvider("z-slow", blockMs = 200)
+        val slow = GateOnCallProvider("z-slow")
         val ok = FixedProvider("a-ok", ProviderHealth.available())
         registry.attach("a-ok", ok)
         registry.attach("z-slow", slow)
@@ -186,7 +184,9 @@ class ProviderHealthRegistryTest {
 
         // 再触发一轮 sweep（刷新另一个域），已隔离的域不应被再次调用。
         registry.requestRefresh("a-ok")
-        awaitAtLeast(ok.healthCalls, 2)
+        registry.requestRefresh("z-slow")
+        registry.awaitSweep()
+        assertEquals(2, ok.healthCalls.get())
 
         assertEquals(
             callsAfterTimeout,
@@ -242,12 +242,7 @@ class ProviderHealthRegistryTest {
      */
     @Test
     fun `卡死占住probe线程后停滞且其余域沿用缓存且线程数不变`() {
-        // 周期取 20ms：让 sweep 自动连续发生，从而在没有竞态的前提下收敛到"停滞"。
-        // 本用例用**真实时钟**：这样"refreshedAtMs 不再变化"才真正证明该域没被重新采集。
-        val registry = newRegistry(
-            settings(intervalMs = 20, timeoutMs = 50, quarantineMs = 60_000),
-            clock = { System.currentTimeMillis() },
-        )
+        val registry = newRegistry(settings(timeoutMs = 100))
         val stuck = GatedProvider("a-stall")
         gatedProviders.add(stuck)
         registry.attach("a-stall", stuck)
@@ -258,12 +253,18 @@ class ProviderHealthRegistryTest {
         // 先让 c-stable 拿到一份可用状态（这就是"上次缓存值"）。
         awaitStatus(registry, "c-stable", ProviderHealth.Status.AVAILABLE)
 
-        // 之后让 a-stall 永久占住 probe 线程（忽略中断，模拟 Java 无法强杀的挂起）。
-        stuck.blocking = true
-        awaitUntil("stalled 置位") { registry.snapshot().stalled }
-        awaitUntil("c-stable 被跳过") { registry.snapshot().skippedThisSweep.contains("c-stable") }
-
         val baseline = registry.viewOf("c-stable")
+        nowMs++
+        stuck.blocking = true
+        // 依次占满工作线程和唯一队列槽。第三个请求必须被拒，不能重刷缓存。
+        listOf("a-stall", "b-filler", "c-stable").forEach { domain ->
+            registry.requestRefresh(domain)
+            registry.awaitSweep()
+        }
+        val snapshot = registry.snapshot()
+        assertTrue(snapshot.stalled)
+        assertEquals(listOf("c-stable"), snapshot.skippedThisSweep)
+
         assertEquals(ProviderHealth.Status.AVAILABLE, baseline.health.status, "停滞期间其余域必须沿用上次缓存值")
 
         // 连续 3 轮请求：缓存不变、线程数恒定（不随轮次增长，证明卡死不泄漏线程）。
@@ -271,7 +272,7 @@ class ProviderHealthRegistryTest {
             registry.requestRefresh("a-stall")
             registry.requestRefresh("b-filler")
             registry.requestRefresh("c-stable")
-            awaitUntil("第 ${it + 1} 轮 sweep 完成") { registry.snapshot().refreshInFlight.not() }
+            registry.awaitSweep()
         }
 
         val after = registry.viewOf("c-stable")
@@ -279,7 +280,7 @@ class ProviderHealthRegistryTest {
         assertEquals(ProviderHealth.Status.AVAILABLE, after.health.status, "其余域仍返回上次缓存值")
         assertEquals(2, registry.threadNames().size, "刷新线程数必须恒为 2，实际=${registry.threadNames()}")
         assertEquals(listOf(ProviderHealthRegistry.THREAD_SCHEDULER, HealthProbeRunner.THREAD_PROBE), registry.threadNames())
-        assertEquals(1, warnings.size, "停滞只应 WARN 一次，实际=${warnings.size} 条")
+        assertEquals(1, warningCount.get(), "停滞只应 WARN 一次，实际=${warningCount.get()} 条")
     }
 
     // -------------------------------------------------------------- 验收：失败记录
@@ -419,7 +420,7 @@ class ProviderHealthRegistryTest {
         nowMs += 1
         registry.start()
         awaitRefreshed(registry, "a-keeper")
-        awaitUntil("已注销域被清理") { registry.snapshot().domains.none { it.domain == "b-leaving" } }
+        assertTrue(registry.snapshot().domains.none { it.domain == "b-leaving" })
 
         assertTrue(
             registry.snapshot().domains.any { it.domain == "a-keeper" },
@@ -444,7 +445,7 @@ class ProviderHealthRegistryTest {
 
         registry.start()
         awaitRefreshed(registry, "keeper")
-        awaitUntil("条目数被裁剪到上限内") { registry.snapshot().domains.size <= 256 }
+        assertTrue(registry.snapshot().domains.size <= 256)
 
         val domains = registry.snapshot().domains
         assertTrue(domains.size <= 256, "条目数应 ≤ maxEntries，实际=${domains.size}")
@@ -458,31 +459,28 @@ class ProviderHealthRegistryTest {
     /** 验收「停机」：`stop()` 幂等；可再次 `start()`；Provider 正常返回时无 `serverprobe-health*` 线程残留。 */
     @Test
     fun `停机幂等且无健康线程残留`() {
-        val registry = newRegistry()
-        registry.attach("economy", FixedProvider("economy", ProviderHealth.available()))
-        registry.start()
-        awaitRefreshed(registry, "economy")
-        assertEquals(2, registry.threadNames().size, "运行期应有两个刷新线程名")
-
-        registry.stop()
-        registry.stop()
-        awaitUntil("健康线程全部退出", timeoutMs = 5_000) { liveHealthThreads().isEmpty() }
-
-        assertTrue(liveHealthThreads().isEmpty(), "停机后不得残留 serverprobe-health* 线程，实际=${liveHealthThreads()}")
-
-        // 再次 start 应可用（幂等），并仍只有两个线程名。
-        registry.start()
-        assertEquals(2, registry.threadNames().size)
-        registry.stop()
-        awaitUntil("二次停机后无残留") { liveHealthThreads().isEmpty() }
+        val scheduler = AtomicReference<Thread>()
+        val registry = newRegistry(clock = {
+            val thread = Thread.currentThread()
+            if (thread.name == ProviderHealthRegistry.THREAD_SCHEDULER) scheduler.set(thread)
+            nowMs
+        })
+        val provider = ThreadRecordingProvider("economy")
+        registry.attach("economy", provider)
+        repeat(2) {
+            registry.requestRefresh("economy")
+            registry.start()
+            awaitRefreshed(registry, "economy")
+            val threads = listOf(checkNotNull(scheduler.get()), checkNotNull(provider.worker))
+            assertEquals(registry.threadNames(), threads.map { it.name })
+            assertTrue(threads.all { it.isAlive })
+            registry.stop()
+            registry.stop()
+            assertTrue(threads.none { it.isAlive }, "停机后不得残留本注册表的刷新线程")
+        }
     }
 
     // -------------------------------------------------------------------- 测试设施
-
-    /** 本进程内仍存活的 `serverprobe-health*` 线程。 */
-    private fun liveHealthThreads(): List<String> = Thread.getAllStackTraces().keys
-        .filter { it.isAlive && it.name.startsWith("serverprobe-health") }
-        .map { it.name }
 
     /** 构造并启动一个注册表（周期 60s：一轮 sweep 只由 `requestRefresh` 触发）。 */
     private fun startedRegistry(settings: HealthSettings = settings()): ProviderHealthRegistry =
@@ -496,20 +494,20 @@ class ProviderHealthRegistryTest {
         val registry = ProviderHealthRegistry()
         registry.settingsProvider = { settings }
         registry.clock = clock
-        registry.warn = { warnings.add(it) }
+        registry.warn = { warningCount.incrementAndGet() }
         registries.add(registry)
         return registry
     }
 
     /**
-     * 默认阈值：周期很长（不自动 sweep）、超时 50ms、隔离/保留窗口用假时钟控制。
+     * 默认阈值：周期很长（不自动 sweep）、超时 500ms、隔离/保留窗口用假时钟控制。
      *
      * 只暴露时间相关旋钮；截断长度用 [HealthSettings] 的默认值（512 / 2048），
      * 需要改上限的用例在调用处 `copy`，避免一个 7 参数的助手把断言意图埋起来。
      */
     private fun settings(
         intervalMs: Long = 60_000L,
-        timeoutMs: Long = 50L,
+        timeoutMs: Long = 500L,
         quarantineMs: Long = 60_000L,
         retainAfterUnregisterMs: Long = 300_000L,
     ): HealthSettings = HealthSettings(
@@ -519,29 +517,10 @@ class ProviderHealthRegistryTest {
         retainAfterUnregisterMs = retainAfterUnregisterMs,
     )
 
-    /** 等到该域被刷新过（`refreshedAtMs != 0`）。 */
-    private fun awaitRefreshed(registry: ProviderHealthRegistry, domain: String) {
-        awaitUntil("域 $domain 被刷新") { registry.viewOf(domain).refreshedAtMs != 0L }
-    }
-
     /** 等到该域呈现指定等级。 */
     private fun awaitStatus(registry: ProviderHealthRegistry, domain: String, status: ProviderHealth.Status) {
-        awaitUntil("域 $domain 呈 $status") { registry.viewOf(domain).health.status == status }
-    }
-
-    /** 等到计数器达到期望值。 */
-    private fun awaitAtLeast(counter: AtomicInteger, expected: Int) {
-        awaitUntil("计数达到 $expected") { counter.get() >= expected }
-    }
-
-    /** 有界轮询直到条件成立；超时即用例失败。 */
-    private fun awaitUntil(description: String, timeoutMs: Long = 3_000L, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (runCatching(condition).getOrDefault(false)) return
-            Thread.sleep(POLL_MS)
-        }
-        fail<Unit>("等待超时：$description")
+        registry.awaitSweep()
+        assertEquals(status, registry.viewOf(domain).health.status, "域 $domain 的健康等级")
     }
 
     // -------------------------------------------------- 回归：注册与过期清理的竞态
@@ -585,10 +564,14 @@ class ProviderHealthRegistryTest {
             }, "attach-$t").apply { isDaemon = true; start() }
         }
         workers.forEach { it.join(10_000L) }
+        assertTrue(workers.none { it.isAlive }, "注册线程未退出")
         failure.get()?.let { throw it }
 
-        // 再跑一会儿，让 sweep 反复执行过期清理：已注册域一个都不该被删。
-        Thread.sleep(200L)
+        // 每轮都等待清理结束，覆盖 late attach 在前一轮尚未取到的情况。
+        repeat(3) {
+            registry.requestRefresh("d0-0")
+            registry.awaitSweep()
+        }
         val registered = registry.snapshot().domains.filter { it.registered }.map { it.domain }.toSet()
         val expected = (0 until threads).flatMap { t -> (0 until perThread).map { i -> "d$t-$i" } }.toSet()
         assertEquals(expected, registered, "所有已注册域都应保留在快照中")
@@ -622,10 +605,11 @@ class ProviderHealthRegistryTest {
         }
     }
 
-    /** 记录 `health()` 被调用时的线程名。 */
+    /** 记录 `health()` 被调用时的线程。 */
     private class ThreadRecordingProvider(private val name: String) : BusinessProvider {
         @Volatile
-        var observedThread: String = ""
+        var worker: Thread? = null
+        val observedThread: String get() = worker?.name.orEmpty()
 
         override fun domain(): String = name
 
@@ -634,7 +618,7 @@ class ProviderHealthRegistryTest {
         override fun dispatch(request: ActionRequest): ActionResult = ActionResult.ok()
 
         override fun health(): ProviderHealth {
-            observedThread = Thread.currentThread().name
+            worker = Thread.currentThread()
             return ProviderHealth.available()
         }
     }
@@ -664,11 +648,8 @@ class ProviderHealthRegistryTest {
         override fun health(): ProviderHealth? = null
     }
 
-    /** `health()` 每次阻塞固定时长（可被中断），用于超时归类。 */
-    private class GateOnCallProvider(
-        private val name: String,
-        private val blockMs: Long,
-    ) : BusinessProvider {
+    /** 模拟可中断的慢 Provider。只有 runner 取消探测才能解除等待。 */
+    private class GateOnCallProvider(private val name: String) : BusinessProvider {
         val healthCalls = AtomicInteger(0)
 
         override fun domain(): String = name
@@ -679,7 +660,7 @@ class ProviderHealthRegistryTest {
 
         override fun health(): ProviderHealth {
             healthCalls.incrementAndGet()
-            Thread.sleep(blockMs)
+            CountDownLatch(1).await()
             return ProviderHealth.available()
         }
     }
@@ -718,10 +699,5 @@ class ProviderHealthRegistryTest {
                 }
             }
         }
-    }
-
-    private companion object {
-        /** 轮询间隔（毫秒）：短轮询让断言尽快收敛，同时不空转。 */
-        const val POLL_MS = 10L
     }
 }

@@ -1,9 +1,11 @@
 package top.wcpe.mc.plugin.serverprobe.core.bridge
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import top.wcpe.mc.plugin.serverprobe.core.config.LineSettings
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /**
@@ -21,23 +23,21 @@ class BridgeShutdownAndStatusTest {
         val settings = LineSettings()
         val pools = BridgePools(settings)
         val sender = FrameSender(settings, null)
-        val before = probeThreads()
-
-        // 触发一次执行,确保池线程被创建
-        pools.submit(ExecutorKind.COMMAND) { }
-        Thread { sender.runLoop() }.apply { isDaemon = true }.start()
-        awaitCondition { probeThreads().isNotEmpty() }
-        assertTrue(probeThreads().isNotEmpty(), "应已创建 serverprobe-* 线程(否则本测试无鉴别力)")
-
-        sender.shutdown()
-        pools.shutdownNow()
-        awaitCondition { probeThreads().isEmpty() }
-
-        val after = probeThreads()
-        assertTrue(
-            after.isEmpty(),
-            "停机后不应残留工作线程,实际残留:${after.joinToString()}（停机前有 ${before.size} 个)）",
-        )
+        val sending = Thread(sender::runLoop).apply { isDaemon = true }
+        val worker: Thread
+        try {
+            sending.start()
+            worker = workerOf(pools, ExecutorKind.COMMAND)
+            assertTrue(worker.isAlive)
+        } finally {
+            sender.shutdown()
+            pools.shutdownNow()
+        }
+        assertTrue(pools.awaitTermination(3_000), "停机后所有池都应终止")
+        for (thread in listOf(worker, sending)) {
+            thread.join(3_000)
+            assertFalse(thread.isAlive, "停机后仍在运行的线程 ${thread.name}")
+        }
     }
 
     /** 状态快照的计数来自真实事件。 */
@@ -78,18 +78,14 @@ class BridgeShutdownAndStatusTest {
         val settings = LineSettings(cmdPoolSize = 1, eventPoolSize = 1, reloadPoolSize = 1)
         val pools = BridgePools(settings)
         try {
-            pools.submit(ExecutorKind.COMMAND) { Thread.sleep(300) }
-            pools.submit(ExecutorKind.EVENT) { Thread.sleep(300) }
-            pools.submit(ExecutorKind.RELOAD) { Thread.sleep(300) }
-            awaitCondition {
-                probeThreads().count { it.startsWith(BridgePools.THREAD_CMD) } >= 1 &&
-                    probeThreads().count { it.startsWith(BridgePools.THREAD_EVENT) } >= 1 &&
-                    probeThreads().count { it.startsWith(BridgePools.THREAD_RELOAD) } >= 1
+            val workers = mapOf(
+                ExecutorKind.COMMAND to BridgePools.THREAD_CMD,
+                ExecutorKind.EVENT to BridgePools.THREAD_EVENT,
+                ExecutorKind.RELOAD to BridgePools.THREAD_RELOAD,
+            ).map { (kind, prefix) ->
+                workerOf(pools, kind).also { assertTrue(it.name.startsWith(prefix), it.name) }
             }
-            val threads = probeThreads()
-            assertEquals(1, threads.count { it.startsWith(BridgePools.THREAD_CMD) }, "命令池线程前缀")
-            assertEquals(1, threads.count { it.startsWith(BridgePools.THREAD_EVENT) }, "事件池线程前缀")
-            assertEquals(1, threads.count { it.startsWith(BridgePools.THREAD_RELOAD) }, "重载池线程前缀")
+            assertEquals(3, workers.toSet().size)
         } finally {
             pools.shutdownNow()
         }
@@ -111,22 +107,10 @@ class BridgeShutdownAndStatusTest {
         priority = OutboundFrame.Priority.RELIABLE_EVENT,
     )
 
-    /** 当前存活的 serverprobe-* 线程名。 */
-    private fun probeThreads(): List<String> = Thread.getAllStackTraces().keys
-        .filter { it.isAlive }
-        .map { it.name }
-        .filter { it.startsWith(THREAD_PREFIX) }
-
-    private fun awaitCondition(timeoutMs: Long = 3_000, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (System.nanoTime() < deadline) {
-            if (condition()) return
-            Thread.sleep(20)
-        }
-    }
-
-    private companion object {
-        /** 桥工作线程统一前缀。 */
-        const val THREAD_PREFIX = "serverprobe-"
+    /** 只收集本次投递实际使用的线程，避免其他测试创建的同名线程污染判断。 */
+    private fun workerOf(pools: BridgePools, kind: ExecutorKind): Thread {
+        val worker = CompletableFuture<Thread>()
+        assertTrue(pools.submit(kind) { worker.complete(Thread.currentThread()) })
+        return worker.get(5, TimeUnit.SECONDS)
     }
 }

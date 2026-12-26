@@ -102,7 +102,10 @@ class PacketForensicsServiceTest {
         try {
             assertTrue(awaitEnabled(first))
             assertTrue(first.enqueue(observation(expired)))
+            assertTrue(first.enqueue(observation(now)))
             first.disable()
+            val stored = first.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(now + 1).limit(100).build())
+            assertEquals(listOf(now, expired), stored.records.map { it.capturedAtMs })
         } finally {
             first.stop()
         }
@@ -111,14 +114,10 @@ class PacketForensicsServiceTest {
         try {
             ProbeConfig.conf = testConfiguration(mapOf("network-forensics.enabled" to false))
             restarted.start()
-            val deadline = System.nanoTime() + 5_000_000_000L
-            var count = -1
-            while (System.nanoTime() < deadline) {
-                count = restarted.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(now).limit(100).build()).records.size
-                if (count == 0) break
-                Thread.sleep(50)
-            }
-            assertEquals(0, count, "只读维护线程仍应删除超过保留期的敏感取证记录")
+            assertTrue(restarted.awaitStorageReady(30_000), "首次只读维护未完成")
+            val remaining = restarted.query(NetworkPacketQuery.builder().sinceMs(0).untilMs(now + 1).limit(100).build())
+            assertEquals(listOf(now), remaining.records.map { it.capturedAtMs }, "只删除已过期记录")
+            assertFalse(restarted.isActive())
         } finally {
             restarted.stop()
         }
@@ -156,25 +155,9 @@ class PacketForensicsServiceTest {
             }
         }
 
-    /**
-     * 轮询等待取证服务就绪。
-     *
-     * `enable()` 内部只确认 2 秒窗口（`READY_CONFIRM_TIMEOUT_MILLIS`）；存量大库迁移或磁盘繁忙时
-     * 整理会超过该窗口，此时 `enable()` 如实返回 preparing——这是设计行为，不是失败。测试需要给足
-     * 预算并轮询，否则在 CI/机械盘上会假红。
-     */
-    private fun awaitEnabled(
-        service: PacketForensicsService,
-        timeoutMillis: Long = 30_000,
-    ): Boolean {
-        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
-        var ready = service.enable().available
-        while (!ready && System.nanoTime() < deadline) {
-            Thread.sleep(50)
-            ready = service.enable().available
-        }
-        return ready
-    }
+    /** 大库迁移可能超过命令的短确认窗口，继续等同一次启动的结果。 */
+    private fun awaitEnabled(service: PacketForensicsService): Boolean =
+        service.enable().available || service.awaitStorageReady(30_000)
 
     private fun observation(capturedAtMs: Long): PacketForensicsObservation {
         val payload = ByteArray(8) { 'a'.code.toByte() }

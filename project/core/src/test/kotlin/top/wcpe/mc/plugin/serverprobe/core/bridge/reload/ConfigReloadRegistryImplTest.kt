@@ -8,15 +8,17 @@ import top.wcpe.mc.plugin.serverprobe.api.Registration
 import top.wcpe.mc.plugin.serverprobe.api.reload.ConfigReloadEvent
 import top.wcpe.mc.plugin.serverprobe.api.reload.ConfigReloadListener
 import top.wcpe.mc.plugin.serverprobe.api.reload.ConfigReloadResult
-import java.util.concurrent.CopyOnWriteArrayList
+import top.wcpe.mc.plugin.serverprobe.core.bridge.reload.ConfigReloadRegistryImpl.DeclarationWarning
 
 /**
  * [ConfigReloadRegistryImpl] 单元测试（配置重载规格 §3.11 + §5「非法声明」一行）。
  *
  * 重点在"不静默成功"：全部非法 → `INVALID` / `"路径越界"`；声明为空 → `"未声明关注路径"`；
- * 两种情况都必须有 WARN——否则插件作者无从发现自己的声明写错了。
+ * 每次校验均应报告被丢弃的声明及监听器违约原因。
  */
 class ConfigReloadRegistryImplTest {
+
+    private val warnings = mutableListOf<DeclarationWarning>()
 
     /** 合法声明注册成功，句柄有效。 */
     @Test
@@ -30,22 +32,19 @@ class ConfigReloadRegistryImplTest {
         assertEquals(Registration.InactiveReason.NONE, handle.getInactiveReason())
         assertEquals(listOf<ConfigReloadListener>(listener), registry.snapshot())
         assertEquals(1, registry.size())
+        assertTrue(warnings.isEmpty())
     }
 
     /** 验收「非法声明」：声明 `../x` → 失效句柄、原因 `INVALID`、日志有 WARN。 */
     @Test
     fun `声明越界时注册被拒且有WARN`() {
         val registry = newRegistry()
-        val warnings = CopyOnWriteArrayList<String>()
-        registry.warn = { warnings.add(it) }
-
         val handle = registry.register(RecordingListener("../x"))
 
         assertFalse(handle.getActive(), "全非法的声明不得静默成功")
         assertEquals(Registration.InactiveReason.INVALID, handle.getInactiveReason())
         assertEquals("路径越界", handle.getInactiveDetail())
-        assertTrue(warnings.any { it.contains("../x") }, "WARN 应带上非法值，实际=$warnings")
-        assertTrue(warnings.any { it.contains("RecordingListener") }, "WARN 应带上监听器类名，实际=$warnings")
+        assertEquals(DeclarationWarning.InvalidPath(RecordingListener::class.java.name, "../x"), warnings.single())
         assertTrue(registry.snapshot().isEmpty(), "被拒的监听器不得进入注册表")
     }
 
@@ -74,30 +73,30 @@ class ConfigReloadRegistryImplTest {
     @Test
     fun `部分非法时保留合法条目`() {
         val registry = newRegistry()
-        val warnings = CopyOnWriteArrayList<String>()
-        registry.warn = { warnings.add(it) }
         val listener = RecordingListener("../../etc/passwd", "plugins/Foo/config.yml")
 
         val handle = registry.register(listener)
 
         assertTrue(handle.getActive(), "有合法条目就应注册成功")
+        val rejected = DeclarationWarning.InvalidPath(listener.javaClass.name, "../../etc/passwd")
+        assertEquals(rejected, warnings.single())
         assertEquals(listOf("plugins/Foo/config.yml"), registry.watchedPathsOf(listener), "非法条目应被丢弃")
-        assertTrue(warnings.isNotEmpty(), "丢弃非法条目必须告警")
+        assertEquals(listOf(rejected, rejected), warnings, "派发读取时应再次校验声明")
     }
 
     /** 声明一次列表含 `NUL` 与空串：同样丢弃 + WARN。 */
     @Test
     fun `含NUL与空串的声明被丢弃`() {
         val registry = newRegistry()
-        val warnings = CopyOnWriteArrayList<String>()
-        registry.warn = { warnings.add(it) }
-        val listener = RecordingListener("plugins/A/${0.toChar()}x", "", "plugins/Ok/config.yml")
+        val invalid = "plugins/A/${0.toChar()}x"
+        val listener = RecordingListener(invalid, "", "plugins/Ok/config.yml")
+        val rejected = listOf(invalid, "").map { DeclarationWarning.InvalidPath(listener.javaClass.name, it) }
 
         registry.register(listener)
 
+        assertEquals(rejected, warnings, "注册时应逐项报告非法声明")
         assertEquals(listOf("plugins/Ok/config.yml"), registry.watchedPathsOf(listener))
-        // 注册时校验一次、`watchedPathsOf` 再校验一次（每次派发都要拦），故按**去重后的消息**计数。
-        assertEquals(2, warnings.toSet().size, "两条非法声明各自告警一次，实际=$warnings")
+        assertEquals(rejected + rejected, warnings, "派发读取时应再次逐项报告")
     }
 
     /** `close()` 幂等；关闭后不再出现在快照里。 */
@@ -163,8 +162,6 @@ class ConfigReloadRegistryImplTest {
     @Test
     fun `声明抛异常时按未声明处理`() {
         val registry = newRegistry()
-        val warnings = CopyOnWriteArrayList<String>()
-        registry.warn = { warnings.add(it) }
         val listener = object : ConfigReloadListener {
             // 刻意抛普通运行时异常：要验证的是"第三方声明取值抛异常"这条违约路径。
             @Suppress("UseCheckOrError")
@@ -176,7 +173,7 @@ class ConfigReloadRegistryImplTest {
 
         assertFalse(handle.getActive())
         assertEquals("未声明关注路径", handle.getInactiveDetail())
-        assertTrue(warnings.any { it.contains("抛出异常") }, "应告警说明监听器违约，实际=$warnings")
+        assertEquals(DeclarationWarning.Threw(listener.javaClass.name), warnings.single())
     }
 
     /** 探针停机：全部句柄置 `PROBE_UNAVAILABLE` 且注册表清空。 */
@@ -205,7 +202,7 @@ class ConfigReloadRegistryImplTest {
 
     private fun newRegistry(): ConfigReloadRegistryImpl {
         val registry = ConfigReloadRegistryImpl()
-        registry.warn = { }
+        registry.warn = { warnings.add(it) }
         return registry
     }
 

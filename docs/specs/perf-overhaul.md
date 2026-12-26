@@ -55,7 +55,7 @@ PR #95（`19a6b23`）报告了以下四维结果，**不是本轮候选制品的
 
 `e2e-bot/src/perfRerun.js`（`npm run perf-rerun -- --dry-run`）把「同一 Paper 版本、同一 JDK、同一 bot 数/载荷/间隔、同一取证配置、同一机器」固定成参数与每轮记录的条件指纹，只让候选 jar 变化：
 
-- 每轮：换入 jar → 起服并等 `ServerProbe 已就绪` → 起 `floodLoad.js` 负载 → 预热 → `jcmd JFR.start settings=profile` 采样 → 停服，产物写 `--output`（默认 `.tmp/fr51`，不入库）。
+- 每轮：换入 jar → 起服并等本轮 JVM 写出含 `ACTIVE` 阶段的启动画像 → 起 `floodLoad.js` 负载 → 预热 → `jcmd JFR.start settings=profile` 采样 → 停服，产物写 `--output`（默认 `.tmp/fr51`，不入库）。
 - 汇总 `summary.md` 逐维度列基线与候选各轮值、均值与结论；没有改善时写「无退化证明」，有回归则点名并要求重跑。
 - dry-run 只校验前置条件（运行目录、Paper jar、mineflayer、`jcmd`/`jfr`）并打印条件指纹，不起服。
 - 端口不写死：从 mc-testkit 已铺设的运行目录读 `server.properties` 与探针 `config.yml`，与本轮 E2E 拓扑同源。

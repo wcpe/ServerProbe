@@ -73,23 +73,29 @@ tasks.register<GenerateOsvScanInputTask>("generateOsvScanInput") {
 }
 
 // ── 覆盖率汇总（只打印、不设门槛）──
-// 报告从 **应用了 jacoco 插件的子项目** 收集：任务依赖按类型取（不猜任务名），
-// 报告路径用 `jacocoTestReport` 的默认产物路径（本仓无自定义报告位置；如有，需同步这里）。
-// 注：e2e 系列模块（fixture-core / harness-*）不应用 jacoco，它们的单测覆盖率不在统计内——这是事实，不是缺陷。
-val jacocoExpectedModules = project.objects.listProperty(String::class.java)
-val jacocoReports = project.objects.fileCollection()
+// 直接使用 test 和 jacocoTestReport 的声明输出。无测试字节码的桩模块不应产生报告，
+// 存在测试字节码时始终保留预期 XML 路径，缺失的报告仍由汇总任务告警。
+val jacocoReports = objects.fileCollection()
 project.subprojects.forEach { sub ->
-    sub.plugins.withId("jacoco") {
-        jacocoExpectedModules.add(sub.path)
-        jacocoReports.from(sub.layout.buildDirectory.file("reports/jacoco/test/jacocoTestReport.xml"))
+    sub.pluginManager.withPlugin("jacoco") {
+        val tests = sub.tasks.named("test", Test::class.java)
+        val report = sub.tasks.named("jacocoTestReport", JacocoReport::class.java)
+        report.configure { dependsOn(tests) }
+        val testClasses = sub.extensions.getByType<SourceSetContainer>().getByName("test")
+            .output.classesDirs.asFileTree.matching { include("**/*.class") }
+        jacocoReports.from(
+            // 保留生产者任务。单独展开 XML 的 outputLocation 时 Gradle 无法推断所属任务。
+            report.map { producer ->
+                if (testClasses.isEmpty) emptyList() else listOf(producer.reports.xml.outputLocation.get().asFile)
+            },
+        )
     }
 }
 tasks.register<CoverageSummaryTask>("coverageSummary") {
     group = "verification"
     description = "汇总各模块 JaCoCo 行/分支覆盖率（不设门槛）"
     reports.from(jacocoReports)
-    expectedReportCount.set(jacocoExpectedModules.map { it.size })
-    dependsOn(project.subprojects.map { sub -> sub.tasks.withType(JacocoReport::class.java) })
+    expectedReportCount.set(jacocoReports.elements.map { it.size })
 }
 
 // ── E2E 结果断言 ──

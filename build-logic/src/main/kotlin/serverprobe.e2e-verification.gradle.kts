@@ -583,7 +583,7 @@ tasks.matching { it.name.startsWith("prepareE2e") }.configureEach {
 // 走的是 harness 自写配置的路径、不经 installE2eConfig，于是前一个场景留下的身份文件会让它们以
 // **托管模式**启动并连向已关闭的夹具端口（表现为难查的模式漂移）。故在所有 prepareE2e* 之前统一清一次；
 // 托管场景自己的 prepare（prepareManagedConfig*）在那之后重新写入，顺序由 dependsOn 链保证。
-val cleanE2eIdentityResidue by tasks.registering {
+val cleanE2eIdentityResidue = tasks.register("cleanE2eIdentityResidue") {
     group = "verification"
     description = "清理各后端运行目录里残留的托管身份文件（避免非托管场景以托管模式启动）"
     outputs.upToDateWhen { false }
@@ -616,7 +616,7 @@ tasks.matching { it.name.startsWith("e2eVelocityMatrixV") }.configureEach {
 
 // ── 桥 fixture ──
 
-val prepareBridgeFixture by tasks.registering {
+val prepareBridgeFixture = tasks.register("prepareBridgeFixture") {
     group = "verification"
     description = "为 回环 Worker fixture 生成一次性本机桥配置"
     dependsOn("prepareE2eBridgeFixture")
@@ -640,7 +640,7 @@ wireE2eDependency("e2eBridgeFixture", prepareBridgeFixture)
 
 // ── serverops 真机写动作场景 ──
 
-val prepareServeropsRealtime by tasks.registering {
+val prepareServeropsRealtime = tasks.register("prepareServeropsRealtime") {
     group = "verification"
     description = "为 serverops 真机写动作场景写入显式本机写门禁配置"
     dependsOn("prepareE2eServeropsRealtime")
@@ -660,7 +660,7 @@ wireE2eDependency("e2eServeropsRealtime", prepareServeropsRealtime)
 // ── 帧分片 fixture ──
 // 与同构：先由 prepareE2eChunkFixture 铺设运行目录，再写入一次性回环桥配置（含分片参数）。
 
-val prepareChunkFixture by tasks.registering {
+val prepareChunkFixture = tasks.register("prepareChunkFixture") {
     group = "verification"
     description = "为 帧分片 fixture 生成一次性本机桥配置"
     dependsOn("prepareE2eChunkFixture")
@@ -683,7 +683,7 @@ wireE2eDependency("e2eChunkFixture", prepareChunkFixture)
 // ── 事件主题订阅 fixture ──
 // 与/同构：先由 prepareE2eTopicFixture 铺设运行目录，再写入一次性回环桥配置（含订阅上限）。
 
-val prepareTopicFixture by tasks.registering {
+val prepareTopicFixture = tasks.register("prepareTopicFixture") {
     group = "verification"
     description = "为 事件主题订阅 fixture 生成一次性本机桥配置"
     dependsOn("prepareE2eTopicFixture")
@@ -707,7 +707,7 @@ wireE2eDependency("e2eTopicFixture", prepareTopicFixture)
 // 与//同构：先由 prepareE2eHealthFixture 铺设运行目录，再写入一次性回环桥配置
 // （含 health 刷新参数——超时预算必须显式写死，卡死域的判据就挂在它上面）。
 
-val prepareHealthFixture by tasks.registering {
+val prepareHealthFixture = tasks.register("prepareHealthFixture") {
     group = "verification"
     description = "为 Provider 健康状态 fixture 生成一次性本机桥配置"
     dependsOn("prepareE2eHealthFixture")
@@ -733,7 +733,7 @@ wireE2eDependency("e2eHealthFixture", prepareHealthFixture)
 // 与///同构：先由 prepareE2eReloadFixture 铺设运行目录，再写入一次性回环桥配置
 // （含 reload 预算与两池参数——"预算内编排"的判据就挂在 timeout-ms 上）。
 
-val prepareReloadFixture by tasks.registering {
+val prepareReloadFixture = tasks.register("prepareReloadFixture") {
     group = "verification"
     description = "为 配置重载通知 fixture 生成一次性本机桥配置"
     dependsOn("prepareE2eReloadFixture")
@@ -758,7 +758,7 @@ wireE2eDependency("e2eReloadFixture", prepareReloadFixture)
 // 身份文件必须在服启动前就位，故与配置一起在 prepare 阶段落盘；installE2eConfig 会清理残留身份文件，
 // 因此必须写在它之后。
 
-val prepareManagedConfig by tasks.registering {
+val prepareManagedConfig = tasks.register("prepareManagedConfig") {
     group = "verification"
     description = "为托管模式 fixture 写入身份文件与不带 bridge 段的配置"
     dependsOn("prepareE2eManagedConfig")
@@ -770,7 +770,7 @@ val prepareManagedConfig by tasks.registering {
 wireE2eDependency("e2eManagedConfig", prepareManagedConfig)
 
 // 版本矩阵：同模板不同后端（1.8 锁 Java 8，1.21 用默认 JDK）。
-val prepareManagedConfigPaper188 by tasks.registering {
+val prepareManagedConfigPaper188 = tasks.register("prepareManagedConfigPaper188") {
     group = "verification"
     description = "为托管模式 fixture（Paper 1.8.8）写入身份文件与配置"
     dependsOn("prepareE2eManagedConfigPaper188")
@@ -781,7 +781,7 @@ val prepareManagedConfigPaper188 by tasks.registering {
 
 wireE2eDependency("e2eManagedConfigPaper188", prepareManagedConfigPaper188)
 
-val prepareManagedConfigPaper1211 by tasks.registering {
+val prepareManagedConfigPaper1211 = tasks.register("prepareManagedConfigPaper1211") {
     group = "verification"
     description = "为托管模式 fixture（Paper 1.21.1）写入身份文件与配置"
     dependsOn("prepareE2eManagedConfigPaper1211")
@@ -794,7 +794,7 @@ wireE2eDependency("e2eManagedConfigPaper1211", prepareManagedConfigPaper1211)
 
 // 拒绝凭据场景：配置与身份文件同托管场景（同一个模板，三个监听面故意开着），
 // 这样「是否降级到文件配置」可以直接用端口探活判定。
-val prepareManagedAuthReject by tasks.registering {
+val prepareManagedAuthReject = tasks.register("prepareManagedAuthReject") {
     group = "verification"
     description = "为托管拒绝凭据场景写入身份文件与配置"
     dependsOn("prepareE2eManagedAuthReject")
@@ -810,7 +810,7 @@ wireE2eDependency("e2eManagedAuthReject", prepareManagedAuthReject)
 // 所以身份文件与托管 config.yml 必须作为**模板的一部分**存在（见文件头的说明）。
 // 生成任务必须早于场景任务的 staging，故挂到 via 场景任务上。
 
-val prepareManagedProxyTemplates by tasks.registering {
+val prepareManagedProxyTemplates = tasks.register("prepareManagedProxyTemplates") {
     group = "verification"
     description = "生成托管代理场景模板（托管 config.yml + 一次性身份文件）"
     outputs.upToDateWhen { false }
@@ -865,7 +865,7 @@ private fun Project.installManagedScenario(runDir: File) {
 // ── Incision 织入场景配置注入 ──
 // 必须在服启动前写入：`incision.enabled` 由 TabooLib 在 LOAD 阶段读入并缓存，
 // 由 harness 在 onLoad 里写太晚（已读到默认的 false）——表现为“配置文件看着对、就是不生效”。
-val prepareIncisionStartupConfiguration by tasks.registering {
+val prepareIncisionStartupConfiguration = tasks.register("prepareIncisionStartupConfiguration") {
     group = "verification"
     description = "为 Incision 织入场景写入已开启的开关配置"
     dependsOn("prepareE2eIncisionStartup")
@@ -879,7 +879,7 @@ wireE2eDependency("e2eIncisionStartup", prepareIncisionStartupConfiguration)
 
 // ── Folia 场景配置注入 ──
 
-val prepareFoliaObservedRegionsConfiguration by tasks.registering {
+val prepareFoliaObservedRegionsConfiguration = tasks.register("prepareFoliaObservedRegionsConfiguration") {
     group = "verification"
     description = "为 Folia 场景写入快速采样与 region 过期配置"
     dependsOn("prepareE2eFoliaObservedRegions")
@@ -909,7 +909,7 @@ wireE2eDependency("e2eFoliaObservedRegions", prepareFoliaObservedRegionsConfigur
 
 // ── MCP 场景配置注入 ──
 
-val prepareMcpDiagnosticsConfiguration by tasks.registering {
+val prepareMcpDiagnosticsConfiguration = tasks.register("prepareMcpDiagnosticsConfiguration") {
     group = "verification"
     description = "在 Paper 启动前写入 MCP 场景配置"
     dependsOn("prepareE2eMcpDiagnosticsPaper")

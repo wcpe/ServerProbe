@@ -46,6 +46,12 @@ mc-testkit 是跨平台 Gradle 插件：自带服务端下载、启动与停止�
 
 串行运行各场景，使用独立的结果目录；代理场景必须使用 `Via` 任务，Folia 两项必须使用 `WithBot`。`verifyE2eResults` 按工作流 `ALL_SCENARIOS` 逐项检查 `build/mc-testkit/results/<场景>.properties`，缺文件和非 `status=PASS` 都算失败。依赖外部闭源插件的场景不在此清单内。
 
+### 本地验证 ServerOps 配置写入
+
+`serverops-realtime` 是额外的双机器人场景。用 `./gradlew e2eServeropsRealtimeWithBot verifyE2eResults -PexpectedScenarios=serverops-realtime` 同时启动两个机器人并验证结果。直连任务 `e2eServeropsRealtime` 需要另行启动机器人。
+
+同一次调用中，`verifyE2eResults` 会等所选场景完成后再读取结果。单独运行该任务只校验已有结果，不会启动服务器。结果目录里其他场景的失败记录也会使校验失败。
+
 ### 本地复现 BungeeCord
 
 工作流从官方发布下载 b2119，命中缓存也要核验摘要。手动复验时先设置同一个环境变量，避免旧版 mc-testkit 查询已失效的 Jenkins 接口：

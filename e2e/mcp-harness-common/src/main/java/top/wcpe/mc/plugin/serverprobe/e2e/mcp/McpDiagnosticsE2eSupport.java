@@ -10,10 +10,12 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
 
 /** 四个平台共用的 MCP HTTP JSON-RPC 验收客户端。 */
 public final class McpDiagnosticsE2eSupport {
@@ -87,21 +89,27 @@ public final class McpDiagnosticsE2eSupport {
     }
 
     private static void verify(Client client, String command) throws Exception {
-        require(client.request("initialize", "{}").contains("protocolVersion"), "initialize 未返回协议版本");
-        String listed = client.request("tools/list", "{}");
-        require(listed.contains("server_status") && listed.contains("server_command"), "tools/list 缺少状态或平台命令工具");
-        require(listed.contains("thread_top") && listed.contains("thread_dump") && listed.contains("thread_deadlocks"), "tools/list 缺少原生线程工具");
-        require(client.call("server_status", "{}").contains("result"), "server_status 未返回结果");
+        Map<String, Object> init = rpcResult(client.request("initialize", "{}"), "initialize");
+        require(!McpJson.stringField(init, "protocolVersion", "initialize").isEmpty(), "initialize 协议版本为空");
+        Map<String, Object> listed = rpcResult(client.request("tools/list", "{}"), "tools/list");
+        Set<String> names = new HashSet<>();
+        for (Object item : McpJson.arrayField(listed, "tools", "tools/list")) {
+            Map<String, Object> tool = McpJson.object(item, "tools/list.tools[]");
+            names.add(McpJson.stringField(tool, "name", "tools/list.tools[]"));
+        }
+        for (String name : new String[] {"server_status", "server_command", "thread_top", "thread_dump", "thread_deadlocks",
+            "player_lookup", "diagnostic_bundle", "log_tail", "log_search", "network_forensics_query", "network_forensics_status"}) {
+            require(names.contains(name), "tools/list 缺少工具 " + name);
+        }
+        resultObject(client.call("server_status", "{}"), "server_status");
         verifyNativeThreads(client);
         verifyPlayerLookup(client);
-        require(client.call("diagnostic_bundle", "{}").contains("serverStatus"), "diagnostic_bundle 未汇总服务器状态");
-        // FR-50 深钻消费路径：线程检索过滤、日志级别过滤、取证分页与状态四通道逐项可调用
-        require(listed.contains("network_forensics_query") && listed.contains("network_forensics_status"), "tools/list 缺少网络取证查询工具");
+        Map<String, Object> bundle = resultObject(client.call("diagnostic_bundle", "{}"), "diagnostic_bundle");
+        McpJson.objectField(bundle, "serverStatus", "diagnostic_bundle");
         verifyLogTailLevel(client);
         verifyForensics(client);
-        require(client.call("network_forensics_status", "{}").contains("result"), "network_forensics_status 未返回结果");
         String response = client.call("server_command", "{\"command\":\"" + json(command) + "\"}");
-        require(response.contains("success"), "server_command 未返回执行结果");
+        McpJson.booleanField(resultObject(response, "server_command"), "success", "server_command");
     }
 
     /**
@@ -192,56 +200,65 @@ public final class McpDiagnosticsE2eSupport {
         expectToolError(client, "player_lookup", "{}", "player_lookup 未拒绝空查询");
     }
 
-    /**
-     * log_tail 的逐字段契约：关键字与级别过滤都作用于返回行，而不是只证明调用成功。
-     *
-     * <p>用 JVM 必有的线程名/级别片段作关键字，命中行必须同时含关键字与级别标记；
-     * 级别过滤只保留 `/LEVEL]` 或 `/LEVEL:` 形式的行。日志不可用时要求结构化 reason。</p>
-     */
+    /** 真实日志格式和内容随平台而变，用不会命中的关键字和级别分别检验过滤行为。 */
     private static void verifyLogTailLevel(Client client) throws Exception {
         Map<String, Object> tail = resultObject(client.call("log_tail", "{\"lines\":20}"), "log_tail");
         if (Boolean.FALSE.equals(tail.get("available"))) {
             McpJson.stringField(tail, "reason", "log_tail 不可用");
             return;
         }
-        McpJson.stringField(tail, "file", "log_tail");
-        McpJson.arrayField(tail, "lines", "log_tail");
-        require(tail.containsKey("truncated") && tail.containsKey("lineNumbersExact"), "log_tail 缺少 truncated/lineNumbersExact：" + tail.keySet());
+        int lineCount = verifyTailPage(tail);
+        String absent = "E2E" + UUID.randomUUID().toString().replace("-", "");
+        verifyTailPage(resultObject(client.call("log_tail", "{\"lines\":20,\"level\":\"INFO\"}"), "log_tail 级别过滤"));
+        for (String filter : new String[] {"keyword", "level"}) {
+            String args = "{\"lines\":20,\"" + filter + "\":\"" + absent + "\"}";
+            Map<String, Object> empty = resultObject(client.call("log_tail", args), "log_tail " + filter);
+            require(verifyTailPage(empty) == 0, "log_tail 未按 " + filter + " 过滤");
+        }
 
-        Map<String, Object> filtered = resultObject(client.call("log_tail", "{\"lines\":256,\"level\":\"INFO\"}"), "log_tail 级别过滤");
-        for (Object item : McpJson.arrayField(filtered, "lines", "log_tail 级别过滤")) {
+        long nextOffset = verifySearchPage(client, "ServerProbe", 0, false);
+        require(lineCount == 0 || nextOffset > 0, "log_search 扫描非空日志后游标未前进");
+        verifySearchPage(client, "ServerProbe", nextOffset, false);
+        verifySearchPage(client, absent, 0, true);
+        expectToolError(client, "log_search", "{}", "log_search 未拒绝缺少 keyword 的调用");
+    }
+
+    private static int verifyTailPage(Map<String, Object> page) {
+        McpJson.stringField(page, "file", "log_tail");
+        McpJson.booleanField(page, "truncated", "log_tail");
+        McpJson.booleanField(page, "lineNumbersExact", "log_tail");
+        List<Object> lines = McpJson.arrayField(page, "lines", "log_tail");
+        require(lines.size() <= 20, "log_tail 超过请求行数");
+        long previous = 0;
+        for (Object item : lines) {
             Map<String, Object> line = McpJson.object(item, "log_tail.lines[]");
-            McpJson.numberField(line, "lineNumber", "log_tail.lines[]");
-            String text = McpJson.stringField(line, "text", "log_tail.lines[]");
-            require(text.contains("/INFO]") || text.contains("/INFO:"), "log_tail 级别过滤返回了非 INFO 行：" + text);
+            long number = McpJson.numberField(line, "lineNumber", "log_tail.lines[]").longValue();
+            require(number > previous, "log_tail 行号必须从正数开始并严格递增");
+            McpJson.stringField(line, "text", "log_tail.lines[]");
+            previous = number;
         }
+        return lines.size();
+    }
 
-        String keyword = "serverprobe-mcp-diagnostics-e2e";
-        Map<String, Object> byKeyword = resultObject(client.call("log_tail", "{\"lines\":256,\"keyword\":\"" + keyword + "\"}"), "log_tail 关键字过滤");
-        for (Object item : McpJson.arrayField(byKeyword, "lines", "log_tail 关键字过滤")) {
-            String text = McpJson.stringField(McpJson.object(item, "log_tail.lines[]"), "text", "log_tail.lines[]");
-            require(text.toLowerCase().contains(keyword.toLowerCase()), "log_tail 关键字过滤返回了不含关键字的行：" + text);
-        }
-
-        Map<String, Object> search = resultObject(client.call("log_search", "{\"keyword\":\"ServerProbe\",\"maxLines\":5}"), "log_search");
-        McpJson.stringField(search, "file", "log_search");
-        McpJson.arrayField(search, "hits", "log_search");
-        long nextOffset = McpJson.numberField(search, "nextOffset", "log_search").longValue();
-        require(nextOffset >= 0, "log_search.nextOffset 为负：" + nextOffset);
-        require(search.containsKey("truncated"), "log_search 缺少 truncated");
-        for (Object item : McpJson.arrayField(search, "hits", "log_search")) {
+    private static long verifySearchPage(Client client, String keyword, long sinceOffset, boolean expectEmpty) throws IOException {
+        String args = "{\"keyword\":\"" + json(keyword) + "\",\"maxLines\":5,\"sinceOffset\":" + sinceOffset + "}";
+        Map<String, Object> page = resultObject(client.call("log_search", args), "log_search");
+        McpJson.stringField(page, "file", "log_search");
+        McpJson.booleanField(page, "truncated", "log_search");
+        long nextOffset = McpJson.numberField(page, "nextOffset", "log_search").longValue();
+        require(nextOffset >= sinceOffset, "log_search 游标回退");
+        List<Object> hits = McpJson.arrayField(page, "hits", "log_search");
+        require(hits.size() <= 5, "log_search 超过请求行数");
+        require(!expectEmpty || hits.isEmpty(), "log_search 未按关键字过滤");
+        long previous = sinceOffset - 1;
+        for (Object item : hits) {
             Map<String, Object> hit = McpJson.object(item, "log_search.hits[]");
             long offset = McpJson.numberField(hit, "offset", "log_search.hits[]").longValue();
-            String text = McpJson.stringField(hit, "text", "log_search.hits[]");
-            require(offset < nextOffset, "log_search 命中行偏移越过 nextOffset：" + offset + " >= " + nextOffset);
-            require(text.toLowerCase().contains("serverprobe"), "log_search 返回了不含关键字的命中行：" + text);
+            require(offset > previous && offset < nextOffset, "log_search 命中偏移未递增或越过本页范围");
+            McpJson.stringField(hit, "text", "log_search.hits[]");
+            previous = offset;
         }
-        // 字节游标续读：从 nextOffset 再读一次必须成功且偏移单调不减
-        String continueArgs = "{\"keyword\":\"ServerProbe\",\"maxLines\":5,\"sinceOffset\":" + nextOffset + "}";
-        Map<String, Object> continued = resultObject(client.call("log_search", continueArgs), "log_search 续读");
-        require(McpJson.numberField(continued, "nextOffset", "log_search 续读").longValue() >= nextOffset, "log_search 续读游标回退");
-        // 关键字必填：缺失必须是 JSON-RPC 错误，而不是伪造一个成功空页
-        expectToolError(client, "log_search", "{}", "log_search 未拒绝缺少 keyword 的调用");
+        return nextOffset;
     }
 
     /**
@@ -283,16 +300,30 @@ public final class McpDiagnosticsE2eSupport {
         expectToolError(client, "network_forensics_query", "{\"limit\":5}", "network_forensics_query 未拒绝缺少时间范围的查询");
     }
 
-    /** tools/call 的 JSON-RPC 级错误：必须带 error 对象而不是伪造成功结果。 */
+    /** 请求统一使用数字 id 1。错误信息只指出字段名，避免把返回的日志正文写入验收报告。 */
+    private static Map<String, Object> rpcEnvelope(String response, String description) {
+        Map<String, Object> envelope = McpJson.object(McpJson.parse(response), description + " 响应");
+        require("2.0".equals(envelope.get("jsonrpc")), description + " JSON-RPC 版本错误");
+        require(Long.valueOf(1).equals(envelope.get("id")), description + " JSON-RPC 响应 id 不符");
+        require(envelope.containsKey("result") != envelope.containsKey("error"), description + " 应只返回 result 或 error");
+        return envelope;
+    }
+
+    private static Map<String, Object> rpcResult(String response, String description) {
+        return McpJson.objectField(rpcEnvelope(response, description), "result", description + " 响应");
+    }
+
+    /** 参数无效应返回 JSON-RPC INVALID_PARAMS，其他失败无法证明参数校验生效。 */
     private static void expectToolError(Client client, String tool, String arguments, String message) throws Exception {
-        Map<String, Object> response = McpJson.object(McpJson.parse(client.call(tool, arguments)), tool + " 错误响应");
-        require(response.containsKey("error"), message + "：" + response);
+        Map<String, Object> response = rpcEnvelope(client.call(tool, arguments), tool);
+        Map<String, Object> error = McpJson.objectField(response, "error", tool + " 响应");
+        require(Long.valueOf(-32602).equals(error.get("code")), message);
+        McpJson.stringField(error, "message", tool + " 错误响应");
     }
 
     /** 解析 tools/call 响应：result.content[0].text 必须是可解析的 JSON 对象。 */
     private static Map<String, Object> resultObject(String response, String description) {
-        Map<String, Object> envelope = McpJson.object(McpJson.parse(response), description + " 响应");
-        Map<String, Object> result = McpJson.objectField(envelope, "result", description + " 响应");
+        Map<String, Object> result = rpcResult(response, description);
         List<Object> content = McpJson.arrayField(result, "content", description + " 响应.result");
         require(!content.isEmpty(), description + " 响应 content 为空");
         Map<String, Object> block = McpJson.object(content.get(0), description + " 响应.content[0]");
@@ -408,7 +439,7 @@ public final class McpDiagnosticsE2eSupport {
             InputStream input = code >= 400 ? connection.getErrorStream() : connection.getInputStream();
             String response = read(input);
             connection.disconnect();
-            if (code != 200) throw new IOException("MCP HTTP 状态=" + code + "，响应=" + limit(response));
+            if (code != 200) throw new IOException("MCP HTTP 状态=" + code);
             return response;
         }
 

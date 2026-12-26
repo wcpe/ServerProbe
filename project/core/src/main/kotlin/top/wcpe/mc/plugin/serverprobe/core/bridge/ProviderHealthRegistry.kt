@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * 业务域健康状态缓存（Provider 健康规格 §3.3）。
@@ -78,6 +79,9 @@ class ProviderHealthRegistry {
     /** 等待-唤醒条件。 */
     private val wakeSignal = lock.newCondition()
 
+    /** 与调度唤醒分开，避免 requestRefresh 的单一 signal 被等待结果的线程消费。 */
+    private val sweepFinished = lock.newCondition()
+
     /** 调度线程是否在运行。 */
     @Volatile
     private var running = false
@@ -134,6 +138,7 @@ class ProviderHealthRegistry {
         lock.lock()
         try {
             wakeSignal.signalAll()
+            sweepFinished.signalAll()
         } finally {
             lock.unlock()
         }
@@ -244,7 +249,7 @@ class ProviderHealthRegistry {
      */
     fun viewOf(domain: String): DomainStatus {
         val entry = entries[domain]
-            ?: return unregistered(domain, REASON_NOT_REGISTERED)
+            ?: return unregistered(domain)
         return entry.status(domain, clock())
     }
 
@@ -275,6 +280,16 @@ class ProviderHealthRegistry {
      * 且**不随 sweep 轮次增长**——这正是"Provider 卡死不泄漏线程"的可断言证据。
      */
     fun threadNames(): List<String> = listOf(THREAD_SCHEDULER, runner.threadName())
+
+    /** 等待所有已请求的刷新与清理结束，查询和命令路径仍只读缓存。 */
+    internal fun awaitRefreshIdle(timeoutMs: Long): Boolean = lock.withLock {
+        var remaining = TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (pending.isNotEmpty() || refreshInFlight) {
+            if (!running || remaining <= 0L) return false
+            remaining = sweepFinished.awaitNanos(remaining)
+        }
+        true
+    }
 
     /** 调度循环：有界等待 → 一轮 sweep，直到 [stop]。 */
     private fun sweepLoop() {
@@ -341,8 +356,11 @@ class ProviderHealthRegistry {
             }
             sweepExpired()
         } finally {
-            skippedThisSweep = skipped
-            refreshInFlight = false
+            lock.withLock {
+                skippedThisSweep = skipped
+                refreshInFlight = false
+                sweepFinished.signalAll()
+            }
         }
     }
 
@@ -432,25 +450,6 @@ class ProviderHealthRegistry {
 
     /** 现读阈值；读不到（配置未就绪）时退回默认值，调度线程绝不因此挂掉。 */
     private fun current(): HealthSettings = runCatching { settingsProvider() }.getOrDefault(FALLBACK_SETTINGS)
-
-    /** 未注册域的降级快照。 */
-    private fun unregistered(domain: String, reason: String): DomainStatus = DomainStatus(
-        domain,
-        false,
-        ProviderHealth.unknown(),
-        reason,
-        0L,
-        null,
-        0L,
-        0L,
-        0L,
-        false,
-        null,
-        0L,
-        //：未注册本身就是降级原因，`degradedReason` 与 `reasonOverride` 同值，
-        // 否则面板读到「不可用但没说为什么」。
-        reason,
-    )
 
     /** 一轮中单域的刷新出口。 */
     private enum class RefreshState { DONE, REJECTED }
@@ -623,6 +622,25 @@ class ProviderHealthRegistry {
 
         /** 未注册域的原因。 */
         const val REASON_NOT_REGISTERED = "Provider 未注册"
+
+        /** 未注册域的降级快照。 */
+        private fun unregistered(domain: String): DomainStatus = DomainStatus(
+            domain,
+            false,
+            ProviderHealth.unknown(),
+            REASON_NOT_REGISTERED,
+            0L,
+            null,
+            0L,
+            0L,
+            0L,
+            false,
+            null,
+            0L,
+            // 未注册本身就是降级原因，`degradedReason` 与 `reasonOverride` 同值，
+            // 否则面板读到「不可用但没说为什么」。
+            REASON_NOT_REGISTERED,
+        )
 
         /** 已注销（仍在保留窗口内）的原因。 */
         const val REASON_UNREGISTERED = "Provider 已注销"

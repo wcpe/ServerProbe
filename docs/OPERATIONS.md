@@ -245,4 +245,6 @@ npm run perf-rerun -- --baseline ../../plugin/build/libs/ServerProbe-0.8.0.jar \
   --candidate ../../plugin/build/libs/ServerProbe-0.9.0.jar --rounds 3 --output ../../.tmp/fr51
 ```
 
+就绪判据使用本轮 JVM 在 `data/startup/latest.json` 写出的 `ACTIVE` 阶段。条件指纹中 `readySource` 为 `startup-profile-active`，耗时包含画像落盘延迟。请用同一版脚本复测基线和候选，避免与旧日志轮询结果混用。
+
 每轮产物为 `<label>-r<N>.{jfr,server.log,flood.log,json}`，汇总在 `summary.md`（逐维度基线与候选各轮值、均值与结论）。有失败轮次时脚本以非零码退出并列出原因。

@@ -19,6 +19,14 @@
 - **单元**：纯逻辑（采样分位、聚合差分、环形缓冲、原子写、日志解析、启动对比、告警状态机）——不连服务端，最快最多（现有 `project:core` / `platform-bukkit` 的 `src/test` 即此层）。
 - **真机验收**：在目标服务端（Paper/Spigot/Folia/BungeeCord）实跑，验证采集真实数据、命令输出、Prometheus 端点、启动 agent 注入。**这是本项目不可省的维度**（见 §2）。
 
+### 1.2 断言与隔离
+
+- 所有测试使用程序化的内存断言。禁止从磁盘读源码、Markdown、YAML 或构建脚本，再以 `contains`、正则或逐行扫描判断实现。构建接线直接查任务容器和已注册属性，工作流解析为节点后校验。
+- 禁止挂载全局 `Logger.addHandler`、替换 `System.out` / `System.err` 或用日志文案判断成功与失败。断言返回值、状态、异常类型、结构化事件及其参数。日志检索功能使用受控样本，校验行记录与游标。
+- 纯逻辑使用内存输入。文件持久化、打包、协议和增量构建只在对应边界检查真实产物。临时文件使用 `@TempDir`，显式传入根目录，禁止修改进程的 `user.dir`。
+- 异步测试用完成信号和有界等待同步，禁止用固定休眠猜测进度。涉及时间窗口的逻辑注入可控时钟。验证真实超时时，阻塞到被测逻辑取消操作，并在收尾路径释放资源、确认线程退出。
+- 使用 `./gradlew :build-logic:test` 验证构建模型。仅需要 Gradle 实际执行结果的场景放入 `build-logic/src/functionalTest`，由 `./gradlew :build-logic:functionalTest` 执行。两者均接入根工程 `check`。
+
 ## 2. 必测的高风险区（逐项穷举判据）
 
 1. **跨 ClassLoader 启动 agent 通道**（最高危，真机才暴露）：`ProbeAgentBridge` 只放 bootstrap CL 且为零反向依赖最小桥接类；premain 顶层 `catch(Throwable)` 绝不崩 JVM；插桩字节码合法性由 `FrameSafeClassWriter`（COMPUTE_FRAMES + `getCommonSuperClass` 兜底）+ transform 失败返回原始字节码保证，**非法字节码属"启动即炸"级故障，任何插桩改动须多版本真机矩阵复验**；`FrameSafeClassWriter` 覆盖 `getCommonSuperClass`（防帧计算 `ClassNotFoundException` 致 hook 静默失效）。**任一改动须 1.21.4 Paper 真机复验** `Done` 正常、无 `IllegalAccessError`/`NoClassDefFound`、hook 实际生效。

@@ -91,13 +91,16 @@ class BusinessHostImpl : BusinessHost {
     @Volatile
     internal var dispatchTimeoutMs: Long = DISPATCH_TIMEOUT_MS
 
-    /** 告警出口；单测可替换以断言告警文案（默认走探针统一日志门面）。 */
-    @Volatile
-    internal var warn: (String) -> Unit = ProbeLogger::warn
+    /** 保留注册时的失败或降级原因，日志文案只用于展示。 */
+    internal enum class RegistrationIssue {
+        INVALID_DOMAIN, DUPLICATE_ACTIONS, REPLACED_PROVIDER, LEGACY_PROVIDER, UNSUPPORTED_VERSION, UNDECLARED_RISK,
+    }
 
-    /** 错误出口；单测可替换以断言拒绝原因。 */
     @Volatile
-    internal var error: (String) -> Unit = { ProbeLogger.error(it, null) }
+    internal var warn: (RegistrationIssue, String) -> Unit = { _, message -> ProbeLogger.warn(message) }
+
+    @Volatile
+    internal var error: (RegistrationIssue, String) -> Unit = { _, message -> ProbeLogger.error(message, null) }
 
     /**
      * 注册一个业务域 Provider（含 spec §7 的全部注册期校验）。
@@ -112,7 +115,7 @@ class BusinessHostImpl : BusinessHost {
         // 必须拒绝（spec §7）。空串归入同一分支，是为了让"被拒原因"只有一处口径。
         if (domain == null || !BusinessManifestRules.isValidDomain(domain)) {
             val shown = if (domain == null) "<null>" else "\"$domain\""
-            error("业务域格式非法，拒绝注册:domain=$shown（须匹配 ^[a-z0-9-]{1,32}$）")
+            error(RegistrationIssue.INVALID_DOMAIN, "业务域格式非法，拒绝注册:domain=$shown（须匹配 ^[a-z0-9-]{1,32}$）")
             return InactiveRegistration(
                 Registration.InactiveReason.INVALID,
                 "domain 格式非法：须为 1-32 位小写字母/数字/连字符（当前 $shown）",
@@ -124,7 +127,7 @@ class BusinessHostImpl : BusinessHost {
         val manifest = resolveManifest(provider, domain)
         val duplicates = BusinessManifestRules.duplicateActionNames(manifest)
         if (duplicates.isNotEmpty()) {
-            error("业务域动作名重复，拒绝注册:domain=$domain actions=$duplicates")
+            error(RegistrationIssue.DUPLICATE_ACTIONS, "业务域动作名重复，拒绝注册:domain=$domain actions=$duplicates")
             return InactiveRegistration(
                 Registration.InactiveReason.INVALID,
                 "动作名重复：${duplicates.joinToString(",")}",
@@ -136,7 +139,7 @@ class BusinessHostImpl : BusinessHost {
         val previous = providers.put(domain, entry)
         if (previous != null && previous.provider !== provider) {
             previous.deactivate(Registration.InactiveReason.REPLACED, "同域被新的 Provider 顶替")
-            warn("业务 Provider 被重复注册,以最新为准:domain=$domain")
+            warn(RegistrationIssue.REPLACED_PROVIDER, "业务 Provider 被重复注册,以最新为准:domain=$domain")
         } else {
             ProbeLogger.info("业务 Provider 已注册:domain=$domain")
         }
@@ -383,18 +386,19 @@ class BusinessHostImpl : BusinessHost {
      */
     private fun warnOnUndisclosed(provider: BusinessProvider, domain: String, manifest: DomainManifest) {
         if (LegacyBusinessProviderAdapter.isLegacy(provider)) {
-            warn("业务域使用旧契约注册，按未声明规格处理:domain=$domain（动作风险一律按 WRITE）")
+            warn(RegistrationIssue.LEGACY_PROVIDER, "业务域使用旧契约注册，按未声明规格处理:domain=$domain（动作风险一律按 WRITE）")
             return
         }
         if (!manifest.isApiVersionSupported) {
             warn(
+                RegistrationIssue.UNSUPPORTED_VERSION,
                 "业务域 apiVersion 不受支持，已降级为 legacy 规格:domain=$domain " +
                     "apiVersion=${manifest.apiVersion} supported=${DomainManifest.CURRENT_API_VERSION}",
             )
         }
         val undisclosed = manifest.actions.filter { !it.hasDeclaredRisk() }.map { it.name }
         if (undisclosed.isNotEmpty()) {
-            warn("业务域存在未声明风险等级的动作，按 WRITE 处理:domain=$domain actions=$undisclosed")
+            warn(RegistrationIssue.UNDECLARED_RISK, "业务域存在未声明风险等级的动作，按 WRITE 处理:domain=$domain actions=$undisclosed")
         }
     }
 

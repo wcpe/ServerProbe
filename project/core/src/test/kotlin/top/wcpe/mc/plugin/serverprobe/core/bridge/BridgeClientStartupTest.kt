@@ -3,14 +3,20 @@ package top.wcpe.mc.plugin.serverprobe.core.bridge
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import top.wcpe.mc.plugin.serverprobe.core.config.BridgeConfigSource
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfigBridgeConfigSource
 import top.wcpe.mc.plugin.serverprobe.core.control.BridgeTarget
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneRuntime
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * 桥客户端启动期的两个行为契约。
@@ -33,19 +39,29 @@ class BridgeClientStartupTest {
         ControlPlaneRuntime.reset()
     }
 
-    /** 未注入判定服务时（最坏情况：永远拿不到结论），`start()` 也必须立刻返回。 */
+    /** 引导阶段还在读取配置时，调用 start 的线程已返回。 */
     @Test
-    fun `start 不在启用线程等模式判定`() {
+    fun `start 不在启用线程上执行引导装配`() {
         val client = BridgeClient()
-
-        val startedAt = System.nanoTime()
-        client.start()
-        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
-
-        assertTrue(
-            elapsedMs < FAST_RETURN_MS,
-            "start() 必须立即返回（实际 ${elapsedMs}ms），模式判定与装配都在引导线程上",
-        )
+        val bootstrap = CompletableFuture<Thread>()
+        val release = CountDownLatch(1)
+        client.configSource = object : BridgeConfigSource by ProbeConfigBridgeConfigSource {
+            override fun enabled(): Boolean {
+                bootstrap.complete(Thread.currentThread())
+                check(release.await(5, TimeUnit.SECONDS))
+                return false
+            }
+        }
+        try {
+            client.start()
+            val worker = bootstrap.get(5, TimeUnit.SECONDS)
+            assertNotSame(Thread.currentThread(), worker)
+            assertTrue(worker.isAlive)
+        } finally {
+            release.countDown()
+            client.stop()
+        }
+        assertFalse(bootstrap.get().isAlive)
     }
 
     /** 判定晚于启动落地时，后续取目标必须能补上（而不是把 null 定论到底）。 */
@@ -79,28 +95,17 @@ class BridgeClientStartupTest {
         client.start()
         client.stop()
 
-        val deadline = System.nanoTime() + STOP_SETTLE_MS * 1_000_000
-        while (System.nanoTime() < deadline && bridgeThreadAlive()) {
-            Thread.sleep(SETTLE_POLL_MS)
+        // stop 已等待引导线程退出。对仍在收尾的工作线程直接等待终止信号。
+        val remaining = Thread.getAllStackTraces().keys.filter { it.name.startsWith(BRIDGE_THREAD_PREFIX) }
+        for (worker in remaining) {
+            worker.join(STOP_SETTLE_MS)
+            assertFalse(worker.isAlive, "停机后仍在运行的桥线程 ${worker.name}")
         }
-
-        assertFalse(bridgeThreadAlive(), "停机后不得残留 ServerProbe-Bridge 线程（否则序号/落盘收尾全被跳过）")
-    }
-
-    /** 当前是否有存活的桥引导/工作线程。 */
-    private fun bridgeThreadAlive(): Boolean = Thread.getAllStackTraces().keys.any { worker ->
-        worker.isAlive && worker.name.startsWith(BRIDGE_THREAD_PREFIX)
     }
 
     private companion object {
-        /** `start()` 的返回上限：留足线程创建开销，但远小于旧实现的 5s 判定等待。 */
-        private const val FAST_RETURN_MS = 500L
-
         /** 等引导线程收手的上限（毫秒）。 */
         private const val STOP_SETTLE_MS = 2_000L
-
-        /** 等待轮询间隔（毫秒）。 */
-        private const val SETTLE_POLL_MS = 20L
 
         /** 桥线程名前缀（引导线程与工作线程共用）。 */
         private const val BRIDGE_THREAD_PREFIX = "ServerProbe-Bridge"

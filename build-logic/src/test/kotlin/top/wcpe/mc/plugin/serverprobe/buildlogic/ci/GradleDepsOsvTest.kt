@@ -1,5 +1,6 @@
 package top.wcpe.mc.plugin.serverprobe.buildlogic.ci
 
+import groovy.json.JsonSlurper
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
@@ -60,36 +61,23 @@ class GradleDepsOsvTest {
     fun `渲染清单`() {
         val json = GradleDepsOsv.render(linkedMapOf("b:y" to "2", "a:x" to "1"))
 
-        val expected = """{
-  "results": [
-    {
-      "packages": [
-        {
-          "package": {
-            "name": "a:x",
-            "version": "1",
-            "ecosystem": "Maven"
-          }
-        },
-        {
-          "package": {
-            "name": "b:y",
-            "version": "2",
-            "ecosystem": "Maven"
-          }
-        }
-      ]
-    }
-  ]
-}"""
-        assertEquals(expected, json)
+        assertEquals(
+            listOf(
+                mapOf("package" to mapOf("name" to "a:x", "version" to "1", "ecosystem" to "Maven")),
+                mapOf("package" to mapOf("name" to "b:y", "version" to "2", "ecosystem" to "Maven")),
+            ),
+            packages(json),
+        )
     }
 
-    @DisplayName("空依赖表也要产出合法结构")
     @Test
-    fun `空清单`() {
-        val json = GradleDepsOsv.render(emptyMap())
+    fun `空依赖表得到空的软件包列表`() {
+        assertEquals(emptyList<Any>(), packages(GradleDepsOsv.render(emptyMap())))
+    }
 
-        assertTrue(json.contains("\"packages\": []"), "实际:$json")
+    private fun packages(json: String): List<*> {
+        val manifest = JsonSlurper().parseText(json) as Map<*, *>
+        val result = (manifest["results"] as List<*>).single() as Map<*, *>
+        return result["packages"] as List<*>
     }
 }

@@ -13,6 +13,14 @@ import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 
+class E2eVerificationException(val outcome: E2eResultsVerifier.Outcome) : GradleException(
+    if (outcome.expectedCount == 0) {
+        "必须通过 -PexpectedScenarios 或环境变量 EXPECTED_SCENARIOS 给出期望场景（空清单会让本校验形同虚设）"
+    } else {
+        "E2E 结果未全部通过或存在缺失场景"
+    },
+)
+
 /**
  * 断言 mc-testkit 的 E2E 结果文件全部 PASS、期望场景均有结果。
  *
@@ -53,16 +61,27 @@ abstract class VerifyE2eResultsTask : DefaultTask() {
     fun verify() {
         val expected = expectedScenarios.orNull.orEmpty()
         if (expected.isEmpty()) {
-            // 空清单下“所有场景都没跑”与“全部通过”结果一致，必须硬失败（旧内联脚本缺变量即 KeyError）。
-            throw GradleException(
-                "必须通过 -PexpectedScenarios 或环境变量 EXPECTED_SCENARIOS 给出期望场景（空清单会让本校验形同虚设）",
-            )
+            throw E2eVerificationException(E2eResultsVerifier.verify(emptyMap(), expected))
         }
-        val dir = resultsDirectory.orNull?.asFile
-        val outcome = E2eResultsVerifier.verify(dir, expected)
-        outcome.lines.forEach { line -> logger.lifecycle(line) }
+        val files = resultsDirectory.orNull?.asFile
+            ?.listFiles { file -> file.isFile }
+            .orEmpty()
+            .associateBy { it.name }
+        val outcome = E2eResultsVerifier.verify(files.keys, expected) { files.getValue(it).readText() }
+        for ((name, result) in outcome.results) {
+            if (result.failureDetails == null) {
+                logger.lifecycle("[PASS] $name")
+            } else {
+                val status = result.status?.let { "'$it'" } ?: "None"
+                logger.lifecycle("[FAIL] $name -> status=$status")
+                logger.lifecycle(result.failureDetails)
+            }
+        }
+        outcome.missing.forEach { logger.lifecycle("[缺失] 未找到结果文件: $it") }
+        logger.lifecycle("---")
+        logger.lifecycle("结果文件 ${outcome.results.size} 个，期望场景 ${outcome.expectedCount} 个")
         if (outcome.failed) {
-            throw GradleException("E2E 结果未全部通过或存在缺失场景")
+            throw E2eVerificationException(outcome)
         }
     }
 }

@@ -17,14 +17,16 @@
 import io.izzel.taboolib.gradle.*
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.plugins.JavaPluginExtension
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+import top.wcpe.mc.plugin.serverprobe.buildlogic.registerDetekt
 
 apply(plugin = "java")
 apply(plugin = "org.jetbrains.kotlin.jvm")
 apply(plugin = "io.izzel.taboolib")
 apply(plugin = "top.wcpe.taboolib.ioc")
-apply(plugin = "io.gitlab.arturbosch.detekt")
+registerDetekt("1.8")
 
 configure<TabooLibExtension> {
     subproject = true
@@ -54,6 +56,8 @@ configure<TabooLibExtension> {
 // → 直接报 ERROR 阻断构建。实测（:plugin 分析任务）：只给本模块源码时 125 个注入点仅 10 个可定位，
 // 补上兄弟模块后 108 个可定位——差距就是潜在的误报。
 tasks.withType<top.wcpe.taboolib.ioc.gradle.analysis.AnalyzeTaboolibIocBeansTask>().configureEach {
+    // 构建条件只接收项目命名空间下的属性，避免枚举动态 Project 对象或将无关凭据传给分析任务。
+    projectPropertiesInput.set(providers.gradlePropertiesPrefixedBy("serverprobe."))
     dependencyArtifacts.setFrom(
         provider {
             configurations.getByName("compileClasspath")
@@ -103,23 +107,8 @@ configure<JavaPluginExtension> {
 tasks.withType<KotlinCompile>().configureEach {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_1_8)
-        freeCompilerArgs.add("-Xjvm-default=all")
+        jvmDefault.set(JvmDefaultMode.NO_COMPATIBILITY)
     }
-}
-
-// detekt 静态检查:在默认规则集之上微调(见 config/detekt/detekt.yml);
-// 存量问题由各模块 detekt-baseline.xml 冻结,仅对新增问题告警(detekt 已挂入 check/build)
-configure<io.gitlab.arturbosch.detekt.extensions.DetektExtension> {
-    buildUponDefaultConfig = true
-    parallel = true
-    config.setFrom(rootProject.files("config/detekt/detekt.yml"))
-    baseline = file("detekt-baseline.xml")
-}
-tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
-    jvmTarget = "1.8"
-}
-tasks.withType<io.gitlab.arturbosch.detekt.DetektCreateBaselineTask>().configureEach {
-    jvmTarget = "1.8"
 }
 
 // 覆盖率统计:只产生报告、不设门槛。

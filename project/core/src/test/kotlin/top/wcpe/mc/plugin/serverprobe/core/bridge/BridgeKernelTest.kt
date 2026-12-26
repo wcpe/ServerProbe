@@ -9,7 +9,6 @@ import top.wcpe.mc.plugin.serverprobe.core.bridge.chunk.FrameChunker
 import top.wcpe.mc.plugin.serverprobe.core.bridge.chunk.frameWithChunkCount
 import top.wcpe.mc.plugin.serverprobe.core.config.ChunkSettings
 import top.wcpe.mc.plugin.serverprobe.core.config.LineSettings
-import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -200,8 +199,7 @@ class BridgeKernelTest {
         })
 
         kernel.onFrame(commandJson("any", "demo"))
-        // 等池执行
-        awaitCondition { firstHits.get() == 1 || secondHits.get() == 1 }
+        pools.finishCommands()
         assertEquals(1, firstHits.get(), "应先命中 order 更小的路由")
         assertEquals(0, secondHits.get(), "命中后应短路后续路由")
         pools.shutdownNow()
@@ -220,14 +218,16 @@ class BridgeKernelTest {
         // 单组上限压到 1：任何需要 ≥2 片的回执都无法分片 → TOO_LARGE。
         val chunker = FrameChunker(ChunkSettings(enabled = true, maxFrameBytes = 512, maxChunksPerGroup = 1))
         val (kernel, sender, pools) = newKernel(LineSettings(receiptOfferBudgetMs = 0), chunker)
-        val written = Collections.synchronizedList(ArrayList<String>())
-        sender.attach(RecordingSink(written))
-        Thread { sender.runLoop() }.apply { isDaemon = true }.start()
+        val sink = RecordingSink()
+        sender.attach(sink)
+        val worker = Thread(sender::runLoop).apply { isDaemon = true; start() }
         kernel.addRoute(bigResultRoute(BIG_OUTPUT_CHARS))
 
         try {
             kernel.onFrame(commandJson("big", "demo", "req-big"))
-            awaitCondition { written.isNotEmpty() }
+            pools.finishCommands()
+            assertTrue(sink.sent.await(5, TimeUnit.SECONDS))
+            val written = sink.frames
 
             assertEquals(1, written.size, "只应写出一条回执（重写的那条），不得递归产生更多")
             assertTrue(written[0].contains("req-big"), "失败回执应带原命令的 requestId，实际=${written[0]}")
@@ -240,6 +240,8 @@ class BridgeKernelTest {
         } finally {
             pools.shutdownNow()
             sender.shutdown()
+            worker.join(5_000)
+            assertFalse(worker.isAlive)
         }
     }
 
@@ -256,14 +258,16 @@ class BridgeKernelTest {
             LineSettings(receiptCapacity = 2, receiptOfferBudgetMs = 0),
             chunker,
         )
-        val written = Collections.synchronizedList(ArrayList<String>())
-        sender.attach(RecordingSink(written))
-        Thread { sender.runLoop() }.apply { isDaemon = true }.start()
+        val sink = RecordingSink()
+        sender.attach(sink)
+        val worker = Thread(sender::runLoop).apply { isDaemon = true; start() }
         kernel.addRoute(bigResultRoute(BIG_OUTPUT_CHARS))
 
         try {
             kernel.onFrame(commandJson("big", "demo", "req-sat"))
-            awaitCondition { written.isNotEmpty() }
+            pools.finishCommands()
+            assertTrue(sink.sent.await(5, TimeUnit.SECONDS))
+            val written = sink.frames
 
             assertEquals(1, written.size, "原大回执整组放弃，只应有重写的失败回执被写出")
             assertTrue(written[0].contains("req-sat"), "失败回执应带原 requestId，实际=${written[0]}")
@@ -272,6 +276,8 @@ class BridgeKernelTest {
         } finally {
             pools.shutdownNow()
             sender.shutdown()
+            worker.join(5_000)
+            assertFalse(worker.isAlive)
         }
     }
 
@@ -300,7 +306,7 @@ class BridgeKernelTest {
 
         try {
             kernel.onFrame(commandJson("big", "demo", "req-full"))
-            awaitCondition { sender.status().commandResultRejected >= 2 }
+            pools.finishCommands()
 
             assertEquals(2, sender.status().commandResultRejected, "应正好两次拒绝（原回执 + 重写的失败回执），不得递归")
         } finally {
@@ -314,17 +320,17 @@ class BridgeKernelTest {
     fun `无requestId时只计数不回写`() {
         val chunker = FrameChunker(ChunkSettings(enabled = true, maxFrameBytes = 512, maxChunksPerGroup = 1))
         val (kernel, sender, pools) = newKernel(LineSettings(receiptOfferBudgetMs = 0), chunker)
-        val written = Collections.synchronizedList(ArrayList<String>())
-        sender.attach(RecordingSink(written))
+        val sink = RecordingSink()
+        sender.attach(sink)
         kernel.addRoute(bigResultRoute(BIG_OUTPUT_CHARS))
 
         try {
             // requestId 为空串：没有可回写的关联标识。
             kernel.onFrame(commandJson("big", "demo", ""))
-            awaitCondition { sender.status().commandResultRejected >= 1 }
+            pools.finishCommands()
 
             assertEquals(1, sender.status().commandResultRejected, "只应计一次（不重试、不生成失败回执）")
-            assertEquals(0, written.size, "没有 requestId 时不得凭空写一条失败回执")
+            assertEquals(0, sender.status().commandResultQueue, "没有 requestId 时不得凭空写一条失败回执")
         } finally {
             pools.shutdownNow()
             sender.shutdown()
@@ -339,13 +345,10 @@ class BridgeKernelTest {
             BridgeCommandResult.ok("x".repeat(outputChars))
     }
 
-    /** 轮询等待条件成立(仅用于等待异步执行完成,不作为性能断言)。 */
-    private fun awaitCondition(timeoutMs: Long = 2_000, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (System.nanoTime() < deadline) {
-            if (condition()) return
-            Thread.sleep(10)
-        }
+    /** 单次派发后关闭入口，等待所有已接收任务完成，再检查拒绝次数和回执。 */
+    private fun BridgePools.finishCommands() {
+        shutdown()
+        assertTrue(awaitTermination(5_000))
     }
 
     private companion object {
@@ -363,9 +366,13 @@ class BridgeKernelTest {
 /**
  * 只记录写出内容的假连接（内核侧用例用它断言"端上到底收到了什么"）。
  */
-private class RecordingSink(private val written: MutableList<String>) : OutboundSink {
+private class RecordingSink : OutboundSink {
+    val frames = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val sent = CountDownLatch(1)
+
     override fun sendText(text: String): Boolean {
-        written.add(text)
+        frames.add(text)
+        sent.countDown()
         return true
     }
 }

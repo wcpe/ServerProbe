@@ -31,11 +31,12 @@
  * 本模块的 class 在 Paper/Spigot 上**不会被加载**（装配点在 `Folia.isFolia` 为 false 时
  * 直接返回），因此其中的 Folia 类型引用不会触发 `NoClassDefFoundError`。
  */
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
+import top.wcpe.mc.plugin.serverprobe.buildlogic.registerDetekt
 import java.io.File
 
 plugins {
     kotlin("jvm")
-    id("io.gitlab.arturbosch.detekt")
 }
 
 dependencies {
@@ -55,6 +56,7 @@ dependencies {
     // Bukkit API（World / Location / Bukkit）：与主模块同一来源。
     compileOnly("ink.ptms.core:v12004:12004:universal")
     // 坐标解析与映射无关字节码守护的单测（不依赖真实服务端）
+    testImplementation("org.ow2.asm:asm-commons:9.11.1")
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     // 桥接层行为测试需要在测试编译与运行期解析真实 Folia 类型；生产依赖仍保持 compileOnly。
@@ -93,16 +95,9 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-        freeCompilerArgs.add("-Xjvm-default=all")
+        jvmDefault.set(JvmDefaultMode.NO_COMPATIBILITY)
     }
 }
 
 // Folia 模块不套 Java 8 基础约定，但静态检查仍与其他模块共用同一规则配置。
-configure<io.gitlab.arturbosch.detekt.extensions.DetektExtension> {
-    buildUponDefaultConfig = true
-    parallel = true
-    config.setFrom(rootProject.files("config/detekt/detekt.yml"))
-}
-tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
-    jvmTarget = "17"
-}
+registerDetekt("17")

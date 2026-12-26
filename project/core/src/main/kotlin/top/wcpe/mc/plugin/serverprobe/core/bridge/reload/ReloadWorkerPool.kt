@@ -72,6 +72,8 @@ class ReloadWorkerPool(
         runCatching { pool.shutdownNow() }
     }
 
+    internal fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = pool.awaitTermination(timeout, unit)
+
     private fun newPool(capacity: Int): ThreadPoolExecutor {
         val threads = AtomicInteger(0)
         val factory = ThreadFactory { runnable ->

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -351,6 +352,8 @@ class ConfigPushApplierTest {
      */
     @Test
     fun `并发下发串行执行不重叠`() {
+        val firstChecking = CountDownLatch(1)
+        val secondReady = CountDownLatch(1)
         val inFlight = AtomicInteger(0)
         val maxInFlight = AtomicInteger(0)
         val serial = ConfigPushApplier(
@@ -358,7 +361,8 @@ class ConfigPushApplierTest {
                 val current = inFlight.incrementAndGet()
                 maxInFlight.updateAndGet { previous -> maxOf(previous, current) }
                 try {
-                    Thread.sleep(SELF_CHECK_DELAY_MS)
+                    firstChecking.countDown()
+                    check(secondReady.await(JOIN_TIMEOUT_SECONDS, TimeUnit.SECONDS))
                     pass()
                 } finally {
                     inFlight.decrementAndGet()
@@ -367,22 +371,28 @@ class ConfigPushApplierTest {
             writeCache = { snapshot -> writtenCaches += snapshot },
             clockMillis = { FIXED_EPOCH_MILLIS },
         )
-        val start = CountDownLatch(1)
-        val done = CountDownLatch(2)
-        listOf(1L to 0L, 2L to 0L).forEach { (version, base) ->
-            Thread({
-                start.await()
-                runCatching { serial.apply(payload(version, base, mapOf("history-capacity" to 200))) }
-                done.countDown()
-            }, "config-push-$version").apply {
-                isDaemon = true
-                start()
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val first = pool.submit<ConfigPushOutcome> {
+                serial.apply(payload(1, 0, mapOf("history-capacity" to 200)))
             }
+            val second = pool.submit<ConfigPushOutcome> {
+                check(firstChecking.await(JOIN_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                val next = payload(2, 1, mapOf("history-capacity" to 300))
+                secondReady.countDown()
+                serial.apply(next)
+            }
+            listOf(first, second).forEach { result ->
+                assertEquals(ConfigPushOutcome.RESULT_APPLIED, result.get(JOIN_TIMEOUT_SECONDS, TimeUnit.SECONDS).result)
+            }
+            assertEquals(1, maxInFlight.get(), "自检不得交叉执行")
+            assertEquals(listOf(1L, 2L), writtenCaches.map { it.configVersion })
+            assertEquals(2L, ManagedConfigState.configVersion())
+            assertEquals(300, ManagedConfigStore.currentValues()["history-capacity"])
+        } finally {
+            pool.shutdownNow()
+            assertTrue(pool.awaitTermination(JOIN_TIMEOUT_SECONDS, TimeUnit.SECONDS))
         }
-
-        start.countDown()
-        assertTrue(done.await(JOIN_TIMEOUT_SECONDS, TimeUnit.SECONDS), "两条下发应在超时内完成")
-        assertEquals(1, maxInFlight.get(), "apply 必须互斥：自检不得出现并发执行")
     }
 
     /** 版本状态单调：乱序到达时，已生效的版本绝不能被更小的版本写回去。 */
@@ -417,9 +427,6 @@ class ConfigPushApplierTest {
 
         /** 毫秒→秒换算（断言版本时间戳时用到）。 */
         private const val MILLIS_PER_SECOND = 1_000L
-
-        /** 并发用例里自检的停顿时长（毫秒）：足以让第二条推送如果未被串行化就一定重叠。 */
-        private const val SELF_CHECK_DELAY_MS = 150L
 
         /** 并发用例的等待上限（秒）。 */
         private const val JOIN_TIMEOUT_SECONDS = 10L

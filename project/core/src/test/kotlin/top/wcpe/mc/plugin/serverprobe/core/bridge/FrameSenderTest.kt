@@ -2,6 +2,7 @@ package top.wcpe.mc.plugin.serverprobe.core.bridge
 
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import top.wcpe.mc.plugin.serverprobe.core.bridge.chunk.FrameChunker
@@ -29,10 +30,13 @@ import java.util.concurrent.atomic.AtomicInteger
 class FrameSenderTest {
 
     private val senders = ArrayList<FrameSender>()
+    private val workers = ArrayList<Thread>()
 
     @AfterEach
     fun tearDown() {
         senders.forEach { it.shutdown() }
+        workers.forEach { it.join(5_000) }
+        assertFalse(workers.any { it.isAlive }, "发送线程未退出")
         senders.clear()
     }
 
@@ -118,49 +122,21 @@ class FrameSenderTest {
     fun `命令回执优先于事件写出`() {
         val settings = LineSettings(bestEffortCapacity = 256)
         val sender = sender(settings)
-        val written = java.util.Collections.synchronizedList(ArrayList<String>())
-        val started = CountDownLatch(1)
-        val hold = CountDownLatch(1)
-
-        // 第一条写出后**卡住**后续写出,稳定制造积压(否则写得比灌得快,测不出优先级)
-        val ws = FakeWs { payload ->
-            written.add(payload)
-            if (payload.endsWith("-0")) {
-                started.countDown()
-                hold.await(3, TimeUnit.SECONDS)
-            }
-        }
-        sender.attach(ws)
-        Thread { sender.runLoop() }.apply { isDaemon = true }.start()
-
-        // 灌入远超容量的数量
+        val sink = startBlockedSender(sender, expectedWrites = 2)
         repeat(200) { sender.submit(event(OutboundFrame.Priority.BEST_EFFORT_EVENT, it)) }
-        assertTrue(started.await(2, TimeUnit.SECONDS), "事件应开始写出")
-
-        // 此刻发送线程被第一条卡住,队列必然有积压
-        val backlogBefore = sender.status().bestEffortQueue
-        assertTrue(backlogBefore > 0, "需要制造事件积压才能检验优先级(实际积压=$backlogBefore)")
-
-        sender.submitReceipt(
-            OutboundFrame(
-                type = OutboundFrame.TYPE_EVENT,
-                event = OutboundFrame.TYPE_COMMAND_RESULT,
-                payload = "receipt-1",
-                priority = OutboundFrame.Priority.COMMAND_RESULT,
-                requestId = "r1",
-            ),
-        )
-
-        // 放行写出;回执应在剩余积压事件之前被取走
-        hold.countDown()
-        awaitCondition { snapshot(written).contains("receipt-1") }
-
-        val receiptIndex = written.indexOf("receipt-1")
-        assertTrue(receiptIndex >= 0, "回执应被写出")
-        assertTrue(
-            receiptIndex < 200,
-            "回执应先于剩余积压事件写出(实际位置=$receiptIndex,事件总数=200)",
-        )
+        sink.whileFirstWriteBlocked {
+            assertTrue(sender.status().bestEffortQueue > 0, "必须先制造事件积压")
+            sender.submitReceipt(
+                OutboundFrame(
+                    type = OutboundFrame.TYPE_EVENT,
+                    event = OutboundFrame.TYPE_COMMAND_RESULT,
+                    payload = "receipt-1",
+                    priority = OutboundFrame.Priority.COMMAND_RESULT,
+                    requestId = "r1",
+                ),
+            )
+        }
+        assertEquals(listOf("payload-0", "receipt-1"), sink.awaitWrites().take(2))
     }
 
     /**
@@ -175,10 +151,7 @@ class FrameSenderTest {
         val sender = sender(LineSettings(reliableCapacity = 8, spillEnabled = false))
         // 不 attach 连接：发送线程会把帧判为"写不出去"，走未连接分支。
         sender.submit(event(OutboundFrame.Priority.RELIABLE_EVENT, 0))
-        Thread { sender.runLoop() }.apply { isDaemon = true }.start()
-        // 等**计数**而不是等队列变空：队列在写出尝试之前就已出队，用队列当条件会先返回，
-        // 此时 reliableRejected 还没递增，断言必然时而为 0（曾因此偶发杠红）。
-        waitUntil { sender.status().reliableRejected == 1L }
+        assertTrue(sender.sendNextGroup())
 
         val status = sender.status()
         assertEquals(1, status.reliableRejected, "可靠事件落盘失败必须计入 reliableRejected")
@@ -196,9 +169,7 @@ class FrameSenderTest {
         val sender = sender(LineSettings(reliableCapacity = 8, spillEnabled = false))
         sender.attach(FakeWs { throw IOException("模拟写失败") })
         sender.submit(event(OutboundFrame.Priority.RELIABLE_EVENT, 0))
-        Thread { sender.runLoop() }.apply { isDaemon = true }.start()
-        // 同上一用例：必须以计数为等待条件，否则会抢在计数递增之前断言。
-        waitUntil { sender.status().reliableRejected == 1L }
+        assertTrue(sender.sendNextGroup())
 
         val status = sender.status()
         assertEquals(1, status.reliableRejected, "写失败且落盘失败必须计入 reliableRejected")
@@ -287,29 +258,15 @@ class FrameSenderTest {
     fun `同组连续写出且心跳可插入`() {
         val chunker = chunker(maxFrameBytes = 512)
         val sender = sender(LineSettings(reliableCapacity = 64), chunker)
-        val written = java.util.Collections.synchronizedList(ArrayList<String>())
-        val firstChunk = CountDownLatch(1)
-        // 慢读:每片 5ms,让第二组在队列里等着,从而真的出现"两组同时在途"。
-        sender.attach(
-            FakeWs { payload ->
-                written.add(payload)
-                if (stringFieldOf(payload, "seq") == "0") firstChunk.countDown()
-                Thread.sleep(5)
-            },
-        )
-        Thread { sender.runLoop() }.apply { isDaemon = true }.start()
-
+        val sink = startBlockedSender(sender, expectedWrites = GROUP_CHUNKS * 2 + 1)
         sender.submit(frameWithChunkCount(chunker, GROUP_CHUNKS))
-        assertTrue(firstChunk.await(2, TimeUnit.SECONDS), "第一组应开始写出")
-        sender.submit(frameWithChunkCount(chunker, GROUP_CHUNKS))
-        // 控制帧旁路:不入队、直接写，允许插进某一组的中间。
-        sender.submit(
-            OutboundFrame(type = "ping", payload = "ping-1", priority = OutboundFrame.Priority.CONTROL),
-        )
-
-        awaitCondition { snapshot(written).count { it.contains("\"event\":\"chunk\"") } >= GROUP_CHUNKS * 2 }
-        // 发送线程可能仍在写，故在列表锁内取快照再断言（直接遍历会 ConcurrentModificationException）。
-        val chunks = snapshot(written).filter { it.contains("\"event\":\"chunk\"") }
+        sink.whileFirstWriteBlocked {
+            sender.submit(frameWithChunkCount(chunker, GROUP_CHUNKS))
+            sender.submit(OutboundFrame(type = "ping", payload = "ping-1", priority = OutboundFrame.Priority.CONTROL))
+        }
+        val written = sink.awaitWrites()
+        assertEquals("ping-1", written[1], "控制帧应旁路插入第一组")
+        val chunks = written.filterNot { it == "ping-1" }
         assertEquals(GROUP_CHUNKS * 2, chunks.size, "两组共 ${GROUP_CHUNKS * 2} 片都应写出")
 
         // 每个 groupId 就是一个组：其片在写出序列里必须连续，且 seq 从 0 连续递增。
@@ -325,7 +282,6 @@ class FrameSenderTest {
             val seqs = positions.map { stringFieldOf(chunks[it], "seq")?.toInt() }
             assertEquals((0 until GROUP_CHUNKS).toList(), seqs, "同组 seq 应从 0 连续递增")
         }
-        assertTrue(snapshot(written).contains("ping-1"), "控制帧必须被写出（旁路，不等分片组）")
     }
 
     /**
@@ -338,31 +294,13 @@ class FrameSenderTest {
     fun `心跳不被分片组拖住`() {
         val chunker = chunker(maxFrameBytes = 512)
         val sender = sender(LineSettings(reliableCapacity = 64), chunker)
-        val written = java.util.Collections.synchronizedList(ArrayList<String>())
-        val firstChunk = CountDownLatch(1)
-        sender.attach(
-            FakeWs { payload ->
-                written.add(payload)
-                if (stringFieldOf(payload, "seq") == "0") firstChunk.countDown()
-                Thread.sleep(10)
-            },
-        )
-        Thread { sender.runLoop() }.apply { isDaemon = true }.start()
-
+        val sink = startBlockedSender(sender, expectedWrites = GROUP_CHUNKS + 1)
         sender.submit(frameWithChunkCount(chunker, GROUP_CHUNKS))
-        assertTrue(firstChunk.await(2, TimeUnit.SECONDS), "大组应开始写出")
-
-        sender.submit(
-            OutboundFrame(type = "ping", payload = "ping-mid", priority = OutboundFrame.Priority.CONTROL),
-        )
-
-        awaitCondition { snapshot(written).contains("ping-mid") }
-        val chunksBeforeWrite = snapshot(written).count { it.contains("\"event\":\"chunk\"") }
-        assertTrue(snapshot(written).contains("ping-mid"), "心跳必须写出")
-        assertTrue(
-            chunksBeforeWrite < GROUP_CHUNKS,
-            "ping 应在大组写完之前写出（证明没被组拖住），实际已写 $chunksBeforeWrite/${GROUP_CHUNKS} 片",
-        )
+        sink.whileFirstWriteBlocked {
+            sender.submit(OutboundFrame(type = "ping", payload = "ping-mid", priority = OutboundFrame.Priority.CONTROL))
+            assertEquals("ping-mid", sink.snapshot().getOrNull(1), "心跳必须在首片放行前写出")
+        }
+        assertEquals(GROUP_CHUNKS + 1, sink.awaitWrites().size)
         assertEquals(0, sender.status().writeTimeouts, "写侧不应出现超时计数")
     }
 
@@ -431,16 +369,11 @@ class FrameSenderTest {
         return sender.status().reliableQueue
     }
 
-    /** 在列表锁内取一份不可变快照（发送线程可能仍在追加）。 */
-    private fun snapshot(written: MutableList<String>): List<String> = synchronized(written) { ArrayList(written) }
-
-    /** 轮询等待条件成立（仅用于等待异步完成，不作为性能断言）。 */
-    private fun awaitCondition(timeoutMs: Long = 2_000, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (System.nanoTime() < deadline) {
-            if (condition()) return
-            Thread.sleep(5)
-        }
+    private fun startBlockedSender(sender: FrameSender, expectedWrites: Int): FirstWriteGate {
+        val sink = FirstWriteGate(expectedWrites)
+        sender.attach(sink)
+        workers.add(kotlin.concurrent.thread(isDaemon = true, name = "test-frame-sender") { sender.runLoop() })
+        return sink
     }
 
     private companion object {
@@ -464,18 +397,39 @@ private class FakeWs(private val onSend: (String) -> Unit) : OutboundSink {
     }
 }
 
-/**
- * 轮询等待条件成立（有界）。
- *
- * 发送线程是异步的，直接读计数会有竞态。这里不用固定 `sleep`：
- * sleep 太短则 flaky、太长则拖慢测试，而"轮询到条件成立"两者都避免。
- * 上限 5 秒只是防挂死——正常路径在毫秒级返回。
- */
-private fun waitUntil(timeoutMs: Long = 5_000, condition: () -> Boolean) {
-    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-    while (System.nanoTime() < deadline) {
-        if (condition()) return
-        Thread.sleep(5)
+/** 只拦住首笔写入，主线程可稳定制造积压或检查旁路写入顺序。 */
+private class FirstWriteGate(expectedWrites: Int) : OutboundSink {
+    private val written = ArrayList<String>()
+    private val started = CountDownLatch(1)
+    private val resume = CountDownLatch(1)
+    private val complete = CountDownLatch(expectedWrites)
+
+    override fun sendText(text: String): Boolean {
+        val first = synchronized(written) {
+            written.add(text)
+            written.size == 1
+        }
+        if (first) {
+            started.countDown()
+            check(resume.await(5, TimeUnit.SECONDS)) { "首笔写入未按时放行" }
+        }
+        complete.countDown()
+        return true
     }
-    throw AssertionError("等待条件超时(${timeoutMs}ms)")
+
+    fun whileFirstWriteBlocked(block: () -> Unit) {
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS), "首笔写入尚未开始")
+            block()
+        } finally {
+            resume.countDown()
+        }
+    }
+
+    fun snapshot(): List<String> = synchronized(written) { written.toList() }
+
+    fun awaitWrites(): List<String> {
+        assertTrue(complete.await(5, TimeUnit.SECONDS), "还有 ${complete.count} 笔未写出")
+        return snapshot()
+    }
 }

@@ -1,12 +1,15 @@
 package top.wcpe.mc.plugin.serverprobe.core.control
 
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.Calendar
 import java.util.Date
 import java.util.GregorianCalendar
@@ -20,10 +23,19 @@ import java.util.TimeZone
  */
 class IdentityMigrationTest {
 
+    @TempDir
+    lateinit var dir: Path
+
+    /** 配置本身还在，重启时也找不到待迁移的桥段。 */
+    private fun assertBridgeRemoved(config: Path, identityFile: Path, identity: ControlPlaneIdentity) {
+        assertTrue(Files.isRegularFile(config))
+        val next = IdentityMigration.migrate(config, identityFile, identity, FIXED_TIME)
+        assertEquals(IdentityMigration.Outcome.NoBridgeSection, next)
+    }
+
     /** 正常迁移：写身份文件、备份带时间戳、移除 bridge 段、其余配置与注释保真。 */
     @Test
     fun `首次迁移写出身份并移除桥段`() {
-        val dir = Files.createTempDirectory("probe-migrate-ok")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val identityFile = dir.resolve("agent-identity.json")
@@ -49,18 +61,16 @@ class IdentityMigrationTest {
         assertEquals("token-abc", (loaded as IdentityLoadResult.Loaded).identity.credential, "凭证应原样落盘")
 
         val backup = dir.resolve("config.yml.bak.$EXPECTED_STAMP")
-        assertEquals(BRIDGE_CONFIG, String(Files.readAllBytes(backup), Charsets.UTF_8), "备份应是迁移前原文")
+        assertArrayEquals(BRIDGE_CONFIG.toByteArray(), Files.readAllBytes(backup), "备份应是迁移前原文")
 
-        val updated = String(Files.readAllBytes(config), Charsets.UTF_8)
-        assertFalse(BridgeSection.exists(updated), "配置里不应再有 bridge 段")
-        assertTrue(updated.contains("# 采集周期"), "其它注释必须保留")
-        assertTrue(updated.contains("collect-period-ticks: 100"), "其它配置项必须保留")
+        // 校验迁移落盘与内存段移除的结果一致。注释及非桥配置的逐字保留由 BridgeSectionTest 验证。
+        assertArrayEquals(BridgeSection.remove(BRIDGE_CONFIG).toByteArray(), Files.readAllBytes(config))
+        assertBridgeRemoved(config, identityFile, migrated.identity)
     }
 
     /** 幂等：段已移除后重跑为无操作，且不重写身份文件。 */
     @Test
     fun `迁移后重跑为无操作`() {
-        val dir = Files.createTempDirectory("probe-migrate-idempotent")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val identityFile = dir.resolve("agent-identity.json")
@@ -80,7 +90,6 @@ class IdentityMigrationTest {
      */
     @Test
     fun `断点续做结果与一次跑完一致`() {
-        val dir = Files.createTempDirectory("probe-migrate-resume")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val identityFile = dir.resolve("agent-identity.json")
@@ -103,7 +112,7 @@ class IdentityMigrationTest {
         assertFalse(migrated.identityWritten, "已有身份不应被重写")
         assertTrue(migrated.bridgeRemoved, "应补做段移除")
         assertNotNull(migrated.backupFile, "应补做备份")
-        assertFalse(BridgeSection.exists(String(Files.readAllBytes(config), Charsets.UTF_8)), "段应被移除")
+        assertBridgeRemoved(config, identityFile, existing)
         assertEquals(
             existing,
             (IdentityFileStore.read(identityFile) as IdentityLoadResult.Loaded).identity,
@@ -114,7 +123,6 @@ class IdentityMigrationTest {
     /** 三要素任一缺失 → 不迁移：不写身份文件、不改动配置（不猜、不兜底）。 */
     @Test
     fun `三要素缺失不迁移`() {
-        val dir = Files.createTempDirectory("probe-migrate-incomplete")
         val config = dir.resolve("config.yml")
         val incomplete = "bridge:\n  enabled: true\n  url: \"ws://h:1/ws\"\n  instance: \"\"\n  token: \"t\"\n"
         Files.write(config, incomplete.toByteArray(Charsets.UTF_8))
@@ -124,13 +132,12 @@ class IdentityMigrationTest {
 
         assertEquals(IdentityMigration.Outcome.IncompleteFields, outcome)
         assertFalse(Files.exists(identityFile), "缺字段时不得写身份文件")
-        assertEquals(incomplete, String(Files.readAllBytes(config), Charsets.UTF_8), "配置不得改动")
+        assertArrayEquals(incomplete.toByteArray(), Files.readAllBytes(config), "配置不得改动")
     }
 
     /** `bridge.enabled` 非 true → 不迁移（默认模板与显式关闭的部署不被打扰）。 */
     @Test
     fun `未启用不迁移`() {
-        val dir = Files.createTempDirectory("probe-migrate-disabled")
         val config = dir.resolve("config.yml")
         val disabled = "bridge:\n  enabled: false\n  url: \"u\"\n  instance: \"i\"\n  token: \"t\"\n"
         Files.write(config, disabled.toByteArray(Charsets.UTF_8))
@@ -140,13 +147,12 @@ class IdentityMigrationTest {
 
         assertEquals(IdentityMigration.Outcome.NotEnabled, outcome)
         assertFalse(Files.exists(identityFile), "未启用时不得写身份文件")
-        assertEquals(disabled, String(Files.readAllBytes(config), Charsets.UTF_8), "配置不得改动")
+        assertArrayEquals(disabled.toByteArray(), Files.readAllBytes(config), "配置不得改动")
     }
 
     /** 无 bridge 段（含配置文件不存在）→ 无操作。 */
     @Test
     fun `无桥段或配置缺失时无操作`() {
-        val dir = Files.createTempDirectory("probe-migrate-none")
         val config = dir.resolve("config.yml")
         val plain = "collect-period-ticks: 100\n"
         Files.write(config, plain.toByteArray(Charsets.UTF_8))
@@ -160,13 +166,12 @@ class IdentityMigrationTest {
             IdentityMigration.migrate(dir.resolve("missing.yml"), dir.resolve("agent-identity.json"), null, FIXED_TIME),
             "配置不存在时应按无段处理",
         )
-        assertEquals(plain, String(Files.readAllBytes(config), Charsets.UTF_8), "配置不得改动")
+        assertArrayEquals(plain.toByteArray(), Files.readAllBytes(config), "配置不得改动")
     }
 
     /** 同名备份已存在 → 跳过备份且不覆盖既有备份内容。 */
     @Test
     fun `同名备份已存在时跳过`() {
-        val dir = Files.createTempDirectory("probe-migrate-backup")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val backup = dir.resolve("config.yml.bak.$EXPECTED_STAMP")
@@ -177,27 +182,23 @@ class IdentityMigrationTest {
 
         val migrated = outcome as IdentityMigration.Outcome.Migrated
         assertNull(migrated.backupFile, "同名备份已存在时应跳过")
-        assertEquals("既有备份", String(Files.readAllBytes(backup), Charsets.UTF_8), "既有备份不得被覆盖")
-        assertFalse(BridgeSection.exists(String(Files.readAllBytes(config), Charsets.UTF_8)), "段仍应被移除")
+        assertArrayEquals("既有备份".toByteArray(), Files.readAllBytes(backup), "既有备份不得被覆盖")
+        assertTrue(migrated.bridgeRemoved, "段仍应被移除")
+        assertBridgeRemoved(config, identityFile, migrated.identity)
     }
 
     /** 迁移不得把凭证写进日志可见的产物（备份是原文，身份文件是唯一凭据载体）。 */
     @Test
     fun `迁移产物中的凭证只存在于身份文件`() {
-        val dir = Files.createTempDirectory("probe-migrate-secret")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val identityFile = dir.resolve("agent-identity.json")
 
         IdentityMigration.migrate(config, identityFile, null, FIXED_TIME)
 
-        val identityText = String(Files.readAllBytes(identityFile), Charsets.UTF_8)
-        assertTrue(identityText.contains("token-abc"), "身份文件应含凭证（供握手使用）")
-        // 备份保留原文,属于运维自己的留档;此处只断言配置文件本身不再承载凭证
-        assertFalse(
-            BridgeSection.exists(String(Files.readAllBytes(config), Charsets.UTF_8)),
-            "迁移后配置文件不应再承载桥凭据",
-        )
+        val identity = (IdentityFileStore.read(identityFile) as IdentityLoadResult.Loaded).identity
+        assertEquals("token-abc", identity.credential, "身份文件应提供可用于握手的凭证")
+        assertBridgeRemoved(config, identityFile, identity)
     }
 
     /**
@@ -207,7 +208,6 @@ class IdentityMigrationTest {
      */
     @Test
     fun `身份已存在且 bridge 段不一致时保留现状`() {
-        val dir = Files.createTempDirectory("probe-migrate-mismatch")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val identityFile = dir.resolve("agent-identity.json")
@@ -222,14 +222,12 @@ class IdentityMigrationTest {
             createdAt = "2026-10-19T03:12:44Z",
         )
         IdentityFileStore.write(identityFile, existing)
-        val before = String(Files.readAllBytes(config), Charsets.UTF_8)
 
         val outcome = IdentityMigration.migrate(config, identityFile, existing, FIXED_TIME)
 
         assertTrue(outcome is IdentityMigration.Outcome.ResidualMismatch, "应判定为“保留现状”，实际:$outcome")
-        assertEquals(before, String(Files.readAllBytes(config), Charsets.UTF_8), "配置必须一字未改（不得删段）")
-        val backups = dir.toFile().listFiles()?.map { it.name }.orEmpty().filter { it.contains(".bak.") }
-        assertTrue(backups.isEmpty(), "此情形不该产生备份（备份含明文凭据，多一份就多一份泄露面）:$backups")
+        assertArrayEquals(BRIDGE_CONFIG.toByteArray(), Files.readAllBytes(config), "配置必须一字未改（不得删段）")
+        assertEquals(setOf(config, identityFile), Files.newDirectoryStream(dir).use { it.toSet() }, "不得额外产生备份")
         assertEquals(
             existing,
             (IdentityFileStore.read(identityFile) as IdentityLoadResult.Loaded).identity,
@@ -240,7 +238,6 @@ class IdentityMigrationTest {
     /** 备份含明文 token，应与身份文件同口径收紧到仅所有者可读写（POSIX 平台断言）。 */
     @Test
     fun `备份文件收紧到仅所有者可读写`() {
-        val dir = Files.createTempDirectory("probe-migrate-backup-perm")
         val config = dir.resolve("config.yml")
         Files.write(config, BRIDGE_CONFIG.toByteArray(Charsets.UTF_8))
         val identityFile = dir.resolve("agent-identity.json")

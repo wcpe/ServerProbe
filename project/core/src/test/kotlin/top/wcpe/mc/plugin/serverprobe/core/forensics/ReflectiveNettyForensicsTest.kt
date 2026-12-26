@@ -325,19 +325,20 @@ class ReflectiveNettyForensicsTest {
     /** 生产默认关闭取证调试日志，避免连接量大时产生无意义输出。 */
     @Test
     fun `取证调试输出默认关闭`() {
-        val output = ArrayList<String>()
-        val debug = NettyForensicsDebugLogger({ false }, output::add)
+        var emitted = 0
+        val debug = NettyForensicsDebugLogger({ false }) { emitted++ }
 
-        debug.log("Netty 管线处理器顺序：packet-decoder,packet-encoder")
+        debug.log("测试")
 
-        assertTrue(output.isEmpty())
+        assertEquals(0, emitted)
     }
 
     /** 仅在显式 DEBUG 时输出接入与断连前的处理器存活状态，便于定位代理重建管线。 */
     @Test
     fun `代理取证调试输出处理器状态`() {
-        val output = ArrayList<String>()
         val channel = embeddedChannel()
+        val initial = channel.pipeline().names().toList()
+        val snapshots = mutableListOf<List<String>>()
         val registry = ReflectiveNettyForensicsRegistry(
             platformId = "bungee",
             channelGetterPath = listOf("getCh", "getHandle"),
@@ -345,15 +346,20 @@ class ReflectiveNettyForensicsTest {
             encoderHandlerName = "packet-encoder",
             recorder = recorder(),
             maxPayloadBytes = 64,
-            debug = NettyForensicsDebugLogger({ true }, output::add),
+            // 每次诊断回调即时观察管线，区分接入前、接入后和拆除前。
+            debug = NettyForensicsDebugLogger({ true }) { snapshots.add(channel.pipeline().names().toList()) },
         )
         val connection = BungeeConnectionWithGetter(BungeeChannelWrapper(channel))
 
         assertTrue(registry.attach(connection, NettyPacketIdentity(null, "玩家", "203.0.113.77")))
+        val installed = channel.pipeline().names().toList()
+        assertEquals(3, (installed - initial.toSet()).size)
+        assertEquals(listOf(initial, installed), snapshots)
+        snapshots.clear()
         registry.detach(connection)
 
-        assertTrue(output.any { it.contains("接入后") && it.contains("处理器仍存在") })
-        assertTrue(output.any { it.contains("断连前") && it.contains("处理器仍存在") })
+        assertEquals(installed, snapshots.single(), "断连诊断必须在处理器移除前触发")
+        assertEquals(initial, channel.pipeline().names())
     }
 
     /** 动态代理处理器必须把入站、出站及异常各自原样且仅一次传递给下一处理器。 */

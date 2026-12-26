@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.TempDir
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
@@ -13,6 +14,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /** 按 YAML 节点检验接线，用实际门禁脚本和结果校验器测试拒绝路径；不连接 GitHub。 */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ReleaseWorkflowGateTest {
     private val release = workflow("release")
     private val e2e = workflow("e2e")
@@ -126,7 +128,7 @@ class ReleaseWorkflowGateTest {
     }
 
     @Test
-    fun `完整验收的十三个结果中任何一项缺失或未通过都不能发布`(@TempDir dir: File) {
+    fun `完整验收的十三个结果中任何一项缺失或未通过都不能发布`() {
         val verify = run.step("verify")
         assertEquals("always() && steps.fixtures.outcome == 'success'", verify["if"])
         assertEquals("\${{ steps.verify.outcome }}", run.step("proof").node("env")["VERDICT"])
@@ -143,14 +145,18 @@ class ReleaseWorkflowGateTest {
         val scenarios = run.node("env").getValueAsText("ALL_SCENARIOS").split(' ')
         assertEquals(expected.sorted(), scenarios.sorted())
         assertEquals(expected.take(3), run.node("env").getValueAsText("BATCH1_SCENARIOS").split(' '))
-        val files = scenarios.map { dir.resolve("$it.properties").apply { writeText("status=PASS\r\n") } }
-        assertFalse(E2eResultsVerifier.verify(dir, scenarios).failed)
-        for (file in files) {
-            assertTrue(file.delete())
-            assertTrue(E2eResultsVerifier.verify(dir, scenarios).failed, file.name)
-            file.writeText("status=FAIL\n")
-            assertTrue(E2eResultsVerifier.verify(dir, scenarios).failed, file.name)
-            file.writeText("status=PASS\n")
+        val files = scenarios.associate { "$it.properties" to "status=PASS\r\n" }
+        assertFalse(E2eResultsVerifier.verify(files, scenarios).failed)
+        for (scenario in scenarios) {
+            val file = "$scenario.properties"
+            val incomplete = E2eResultsVerifier.verify(files - file, scenarios)
+            assertTrue(incomplete.failed, scenario)
+            assertEquals(listOf(scenario), incomplete.missing)
+
+            val rejected = E2eResultsVerifier.verify(files + (file to "status=FAIL\n"), scenarios)
+            assertTrue(rejected.failed, scenario)
+            assertTrue(rejected.missing.isEmpty())
+            assertEquals("FAIL", rejected.results.getValue(scenario).status)
         }
     }
 
@@ -212,10 +218,11 @@ class ReleaseWorkflowGateTest {
         assertEquals(true, options["prerelease"])
         assertEquals("\${{ needs.snapshot.outputs.commit }}", options["target_commitish"])
     }
+
     private fun workflow(name: String): Map<*, *> {
-        val path = File(System.getProperty("user.dir")).parentFile.resolve(".github/workflows/$name.yml")
+        val path = "/workflows/$name.yml"
         val yaml = Yaml(SafeConstructor(LoaderOptions().apply { isAllowDuplicateKeys = false }))
-        return path.reader().use { yaml.load(it) }
+        return requireNotNull(javaClass.getResourceAsStream(path)) { "缺少工作流资源 $path" }.use { yaml.load(it) }
     }
 
     private fun Map<*, *>.node(key: String) = this[key] as Map<*, *>
@@ -227,9 +234,14 @@ class ReleaseWorkflowGateTest {
         assertEquals("bash", step["shell"])
         val gitBash = File(System.getenv("ProgramFiles"), "Git/bin/bash.exe")
         val process = ProcessBuilder(if (gitBash.isFile) gitBash.path else "bash", "-se")
-            .directory(dir).redirectErrorStream(true).apply { environment().putAll(env) }.start()
-        process.outputStream.bufferedWriter().use { it.write("$setup\n${step["run"]}\n") }
-        assertTrue(process.waitFor(10, TimeUnit.SECONDS), "门禁脚本超时")
-        return process.exitValue()
+            .directory(dir).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .apply { environment().putAll(env) }.start()
+        try {
+            process.outputStream.bufferedWriter().use { it.write("$setup\n${step["run"]}\n") }
+            assertTrue(process.waitFor(10, TimeUnit.SECONDS), "门禁脚本超时")
+            return process.exitValue()
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+        }
     }
 }

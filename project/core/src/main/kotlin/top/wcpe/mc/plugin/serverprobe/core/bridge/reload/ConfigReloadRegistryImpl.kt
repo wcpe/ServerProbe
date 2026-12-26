@@ -60,14 +60,21 @@ class ConfigReloadRegistryImpl : ConfigReloadRegistry, ReloadListenerSource {
     /** 已注册监听器（写少读多：注册在 onEnable、读取在每次派发）。 */
     private val entries = CopyOnWriteArrayList<ListenerEntry>()
 
-    /**
-     * WARN 出口；单测可替换以断言"非法声明确实告警"。
-     *
-     * 沿用 [top.wcpe.mc.plugin.serverprobe.core.bridge.ProviderHealthRegistry] 的注入范式
-     * （`@Volatile internal var`），而不是往构造签名里加参数——注册表由 IoC 实例化，没有构造器接缝。
-     */
+    /** 在告警出口统一格式化，保留声明失败的原因、来源与被拒路径。 */
+    internal sealed class DeclarationWarning {
+        data class InvalidPath(val listenerClass: String, val path: String?) : DeclarationWarning()
+        data class Threw(val listenerClass: String) : DeclarationWarning()
+        data class ReturnedNull(val listenerClass: String) : DeclarationWarning()
+
+        fun message(): String = when (this) {
+            is InvalidPath -> "配置重载声明被丢弃(路径越界或非法):$listenerClass -> '${path ?: "null"}'"
+            is Threw -> "配置重载监听器的 watchedPaths() 抛出异常,按未声明处理:$listenerClass"
+            is ReturnedNull -> "配置重载监听器的 watchedPaths() 返回 null,按未声明处理:$listenerClass"
+        }
+    }
+
     @Volatile
-    internal var warn: (String) -> Unit = ProbeLogger::warn
+    internal var warn: (DeclarationWarning) -> Unit = { ProbeLogger.warn(it.message()) }
 
     /**
      * 注册监听器。
@@ -139,11 +146,11 @@ class ConfigReloadRegistryImpl : ConfigReloadRegistry, ReloadListenerSource {
         val raw = try {
             listener.watchedPaths()
         } catch (_: Throwable) {
-            warn("配置重载监听器的 watchedPaths() 抛出异常,按未声明处理:${listener.javaClass.name}")
+            warn(DeclarationWarning.Threw(listener.javaClass.name))
             return Declaration(emptyList(), 0)
         }
         if (raw == null) {
-            warn("配置重载监听器的 watchedPaths() 返回 null,按未声明处理:${listener.javaClass.name}")
+            warn(DeclarationWarning.ReturnedNull(listener.javaClass.name))
             return Declaration(emptyList(), 0)
         }
         val valid = LinkedHashSet<String>()
@@ -152,10 +159,7 @@ class ConfigReloadRegistryImpl : ConfigReloadRegistry, ReloadListenerSource {
             val normalized = candidate?.let { ReloadPathGuard.normalize(it) }
             if (normalized == null) {
                 illegal++
-                warn(
-                    "配置重载声明被丢弃(路径越界或非法):${listener.javaClass.name} -> " +
-                        "'${(candidate ?: "null").take(MAX_LOGGED_PATH_CHARS)}'",
-                )
+                warn(DeclarationWarning.InvalidPath(listener.javaClass.name, candidate?.take(MAX_LOGGED_PATH_CHARS)))
             } else {
                 valid.add(normalized)
             }

@@ -17,6 +17,7 @@ import top.wcpe.mc.plugin.serverprobe.api.bridge.BusinessProvider
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ActionRequest
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ActionResult
 import top.wcpe.mc.plugin.serverprobe.api.bridge.DomainManifest
+import top.wcpe.mc.plugin.serverprobe.api.bridge.Principal
 
 /**
  * `BusinessHostImpl` 的注册句柄语义。
@@ -153,12 +154,10 @@ class BusinessHostHandleTest {
             host.register(object : BusinessProvider {
                 override fun domain(): String = "sloppy"
                 override fun manifest(): DomainManifest = TestManifests.empty(domain())
-                @Suppress("UNCHECKED_CAST")
-                override fun dispatch(request: ActionRequest): ActionResult =
-                    null as ActionResult
+                override fun dispatch(request: ActionRequest): ActionResult? = null
             })
-            val result = host.dispatch("sloppy", "x", "")
-            assertFalse(result.getSuccess(), "违约返回 null 应降级为失败")
+            val result = host.dispatch(ActionRequest("sloppy", "x", "", "req-null", Principal.unknown()))
+            assertEquals(ActionResult.fail("Provider 未返回结果"), result)
         } finally {
             host.shutdown()
         }
