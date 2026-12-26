@@ -61,7 +61,11 @@
 
 使用 JUnit Jupiter 直接断言对象、事件、异常类型或状态转换。禁止使用字符串包含或正则扫描源码、文档、配置、构建脚本和运行日志来推断行为。禁止安装全局日志处理器或替换标准输出、错误流。真实读写限于被测行为本身，优先用 `@TempDir` 隔离文件。完整约定见[测试与质量规则](../.claude/rules/testing-and-quality.md)。
 
+异步测试等待明确的完成信号。用受控时钟推进过期和熔断窗口，用有界等待防止测试挂起。测试必须释放阻塞的回调并回收自己启动的线程。配置测试显式传入工作目录，禁止改写 `user.dir`。
+
 `./gradlew :build-logic:test` 用 `ProjectBuilder` 验证插件模型，`./gradlew verifyBuildTopology` 验证根工程实际注册的场景与 CI 任务。`./gradlew :build-logic:functionalTest` 在最小临时工程里验证 Gradle 的增量执行结果。三项都随 `check` 和 `build` 执行。
+
+提交前运行 `./gradlew build --warning-mode fail`，与 Linux 和 Windows CI 保持一致。Gradle 发现弃用调用时会让构建失败。用 `--stacktrace` 定位调用方，修改后重跑验证。
 
 ## 5. 防漂移检查清单（每次变更自检）
 
