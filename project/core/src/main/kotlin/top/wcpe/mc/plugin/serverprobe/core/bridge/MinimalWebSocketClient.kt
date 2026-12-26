@@ -48,7 +48,7 @@ import java.util.concurrent.locks.ReentrantLock
 // 手写 WS 协议栈必然要一组小函数（帧头/掩码/读写/握手/跳过载荷），
 // 折成更少的大函数会让每一段都失去独立可测性，得不偿失。
 @Suppress("TooManyFunctions")
-class MinimalWebSocketClient(
+class MinimalWebSocketClient internal constructor(
     private val uri: URI,
     private val connectTimeoutMs: Int,
     private val readTimeoutMs: Int,
@@ -56,7 +56,16 @@ class MinimalWebSocketClient(
     private val writeDeadlineMs: Long = DEFAULT_WRITE_DEADLINE_MS,
     /** 入站单帧硬上限(字节);超限按 [FrameTooLargeException] 处理。 */
     private val maxInboundBytes: Int = DEFAULT_MAX_INBOUND_BYTES,
+    private val nowMs: () -> Long,
 ) : OutboundSink {
+
+    constructor(
+        uri: URI,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        writeDeadlineMs: Long = DEFAULT_WRITE_DEADLINE_MS,
+        maxInboundBytes: Int = DEFAULT_MAX_INBOUND_BYTES,
+    ) : this(uri, connectTimeoutMs, readTimeoutMs, writeDeadlineMs, maxInboundBytes, System::currentTimeMillis)
 
     /** 底层 TCP 套接字;未连接或已关闭时为 null。 */
     @Volatile
@@ -166,7 +175,7 @@ class MinimalWebSocketClient(
             input = inp
             output = out
             // 握手成功即视作"最近一次心跳正常":避免刚连上就被判超时。
-            lastPongAtMs = System.currentTimeMillis()
+            lastPongAtMs = nowMs()
             lastPingSentAtMs = 0L
         } catch (t: Throwable) {
             // 含 Error:无论如何先把 fd 还回去,再把原异常原样抛给上层决定退避策略。
@@ -235,7 +244,7 @@ class MinimalWebSocketClient(
      * @throws java.io.IOException 写失败。
      */
     fun sendPing() {
-        lastPingSentAtMs = System.currentTimeMillis()
+        lastPingSentAtMs = nowMs()
         writeFrame(OPCODE_PING, EMPTY)
     }
 
@@ -287,7 +296,7 @@ class MinimalWebSocketClient(
                     continue
                 }
                 OPCODE_PONG -> {
-                    lastPongAtMs = System.currentTimeMillis()
+                    lastPongAtMs = nowMs()
                     continue
                 }
                 OPCODE_CLOSE -> throw EOFException("收到服务端 close 帧")
@@ -401,7 +410,7 @@ class MinimalWebSocketClient(
     fun checkWriteDeadline(): Boolean {
         val startedAt = writingSinceMs
         if (startedAt <= 0L) return false
-        if (System.currentTimeMillis() - startedAt <= writeDeadlineMs) return false
+        if (nowMs() - startedAt <= writeDeadlineMs) return false
         forceCloseSocket()
         return true
     }
@@ -481,7 +490,7 @@ class MinimalWebSocketClient(
         // 写侧 watchdog 的观测点：两条写路径（阻塞的 [writeFrame] 与非阻塞的
         // [writeFrameWithTimeout]）都经过这里，故在此统一置位/清零。
         // 置位必须包住 flush（真正的阻塞点），否则 watchdog 观测不到对端不读导致的卡死。
-        writingSinceMs = System.currentTimeMillis()
+        writingSinceMs = nowMs()
         try {
             out.writeByte(0x80 or opcode) // FIN=1
             val len = data.size
