@@ -37,7 +37,7 @@ jobs:
     steps:
       - name: 检出触发提交及主干历史
         id: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -89,16 +89,17 @@ jobs:
           echo "${GITHUB_EVENT_NAME}：${GITHUB_REF}，提交 ${sha}，拟发布 ServerProbe v${version}"
 
       - name: 安装 JDK 8、17 与 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: zulu
+          problem-matcher: true
           java-version: |
             8
             17
             21
 
       - name: 配置 Gradle（含缓存）
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: 构建、单元测试、构建逻辑测试、静态检查与字节码门禁
         id: build
@@ -162,7 +163,7 @@ jobs:
 
       - name: 保存候选制品或演练证据
         id: upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.meta.outputs.artifact }}
           path: build/release/
@@ -221,7 +222,7 @@ jobs:
     steps:
       - name: 取回同一份候选制品
         id: download
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ needs.check.outputs.artifact }}
           path: build/release

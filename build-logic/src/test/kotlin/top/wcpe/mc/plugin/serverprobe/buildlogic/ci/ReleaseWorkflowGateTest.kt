@@ -44,7 +44,6 @@ class ReleaseWorkflowGateTest {
         assertEquals("\${{ github.ref_name }}", action.node("with")["tag_name"])
         assertEquals("build/release/release-notes.md", action.node("with")["body_path"])
         assertEquals(true, release.node("on").node("workflow_dispatch").node("inputs").node("version")["required"])
-        assertEquals("actions/upload-artifact@v4", check.step("upload")["uses"])
     }
 
     @Test
@@ -79,6 +78,24 @@ class ReleaseWorkflowGateTest {
         assertNotEquals(0, resolve(manual + mapOf("CANDIDATE_VERSION" to "1.2.3", "DRY_RUN" to "false")))
         assertEquals(0, resolve(manual + ("CANDIDATE_VERSION" to "1.2.3")))
         assertEquals("ORG_GRADLE_PROJECT_version=1.2.3", dir.resolve("env").readLines().last())
+    }
+
+    @Test
+    fun `候选制品整目录归档且验收和发布都解压到约定目录`() {
+        val upload = check.step("upload")
+        assertEquals("actions/upload-artifact@v7", upload["uses"])
+        val options = upload.node("with")
+        assertEquals("\${{ steps.meta.outputs.artifact }}", options["name"])
+        assertEquals("build/release/", options["path"])
+        assertEquals("error", options["if-no-files-found"])
+        assertEquals("true", options["archive"]?.toString() ?: "true")
+        for (job in listOf(run, jobs.node("release"))) {
+            val download = job.step("download")
+            assertEquals("actions/download-artifact@v8", download["uses"])
+            val inputs = download.node("with")
+            assertEquals("build/release", inputs["path"])
+            assertEquals("false", inputs["skip-decompress"]?.toString() ?: "false")
+        }
     }
 
     @Test

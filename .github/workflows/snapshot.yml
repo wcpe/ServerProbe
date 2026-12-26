@@ -38,7 +38,7 @@ jobs:
       artifact: snapshot-${{ github.sha }}-${{ github.run_attempt }}
     steps:
       - name: 检出代码（含完整历史）
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -50,16 +50,17 @@ jobs:
           exit 1
 
       - name: 安装 JDK 8 / 17 / 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: zulu
+          problem-matcher: true
           java-version: |
             8
             17
             21
 
       - name: 配置 Gradle（含缓存）
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: 计算快照标记
         id: meta
@@ -155,7 +156,7 @@ jobs:
 
       - name: 暂存主干快照和发布说明
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: snapshot-${{ github.sha }}-${{ github.run_attempt }}
           path: build/release/
@@ -171,11 +172,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ needs.snapshot.outputs.artifact }}
           path: build/release

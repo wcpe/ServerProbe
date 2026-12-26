@@ -18,12 +18,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出主仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: repo
 
       - name: 检出 Wiki 仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: wcpe/ServerProbe.wiki
           path: wiki

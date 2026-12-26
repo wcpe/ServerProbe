@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: 检出代码（含完整历史）
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # 留空时回落到 workflow_dispatch 界面选定的 ref
           ref: ${{ inputs.ref || github.ref }}
@@ -46,16 +46,17 @@ jobs:
 
       # 探针运行于 JDK 21、编译 toolchain 用 JDK 8（核心 Java 8 字节码），e2e 夹具与部分模块要 17。
       - name: 安装 JDK 8 / 17 / 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: zulu
+          problem-matcher: true
           java-version: |
             8
             17
             21
 
       - name: 配置 Gradle（含缓存）
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: 计算预览标记
         id: meta
@@ -175,7 +176,7 @@ jobs:
 
       - name: 上传预览产物（dry_run 时留作证据）
         if: ${{ inputs.dry_run }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: preview-dry-run-${{ steps.meta.outputs.sha }}
           path: build/release/
