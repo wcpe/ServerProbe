@@ -38,7 +38,7 @@ const DEFAULT_WARMUP_SECONDS = 60
 const DEFAULT_PROFILE_SECONDS = 120
 const DEFAULT_READY_TIMEOUT_SECONDS = 180
 const DEFAULT_OUTPUT = '.tmp/fr51'
-const READY_MARKER = 'ServerProbe 已就绪(服务器启动完成)'
+const FALLBACK_PORTS = { serverPort: FALLBACK_SERVER_PORT, mcpPort: FALLBACK_MCP_PORT }
 
 /**
  * 解析 `--key value` / `--key=value` / `--flag` 形式参数；未知参数直接报错，避免拼错后静默用默认值。
@@ -46,12 +46,11 @@ const READY_MARKER = 'ServerProbe 已就绪(服务器启动完成)'
  * 端口默认值取自 mc-testkit 已铺设的后端运行目录（server.properties 的 server-port 与
  * MCP 模板的 mcp.port），这样同一台机器上的端口来源只有一份，不会和 E2E 拓扑各说一套。
  */
-function parseArgs(argv) {
-  const defaults = defaultPorts()
+function parseArgs(argv, loadPorts = () => FALLBACK_PORTS) {
   const options = {
     serverDir: DEFAULT_SERVER_DIR,
-    serverPort: defaults.serverPort,
-    mcpPort: defaults.mcpPort,
+    serverPort: null,
+    mcpPort: null,
     bots: DEFAULT_BOTS,
     payloadBytes: DEFAULT_PAYLOAD_BYTES,
     intervalMs: DEFAULT_INTERVAL_MS,
@@ -91,6 +90,9 @@ function parseArgs(argv) {
       throw new Error(`无法识别的参数：--${key}`)
     }
   }
+  const defaults = loadPorts(options.serverDir)
+  options.serverPort ??= defaults.serverPort
+  options.mcpPort ??= defaults.mcpPort
   return options
 }
 
@@ -99,20 +101,23 @@ function camel(key) {
 }
 
 /** 从 mc-testkit 运行目录读取端口：server.properties 的 server-port 与探针 config.yml 的 mcp.port。 */
-function defaultPorts() {
-  const serverDir = path.resolve(REPO_ROOT, DEFAULT_SERVER_DIR)
-  const ports = { serverPort: FALLBACK_SERVER_PORT, mcpPort: FALLBACK_MCP_PORT }
-  const properties = path.join(serverDir, 'server.properties')
-  if (fs.existsSync(properties)) {
-    const match = /^server-port=(\d+)$/m.exec(fs.readFileSync(properties, 'utf8'))
-    if (match) ports.serverPort = Number.parseInt(match[1], 10)
+function defaultPorts(serverDir = DEFAULT_SERVER_DIR) {
+  const directory = path.resolve(REPO_ROOT, serverDir)
+  const read = (file) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+  return parsePorts(read(path.join(directory, 'server.properties')), read(path.join(directory, 'plugins', 'ServerProbe', 'config.yml')))
+}
+
+function parsePorts(properties, config) {
+  const { parse } = require('yaml')
+  const server = properties.split('\n').map((line) => line.split('=')).find(([key]) => key.trim() === 'server-port')
+  const port = (value, fallback) => {
+    const number = Number(value)
+    return Number.isInteger(number) && number > 0 && number <= 65535 ? number : fallback
   }
-  const probeConfig = path.join(serverDir, 'plugins', 'ServerProbe', 'config.yml')
-  if (fs.existsSync(probeConfig)) {
-    const match = /^\s*port:\s*(\d+)\s*$/m.exec(fs.readFileSync(probeConfig, 'utf8'))
-    if (match) ports.mcpPort = Number.parseInt(match[1], 10)
+  return {
+    serverPort: port(server?.[1], FALLBACK_SERVER_PORT),
+    mcpPort: port(parse(config)?.mcp?.port, FALLBACK_MCP_PORT)
   }
-  return ports
 }
 
 /** 前置条件校验：缺一项就明确失败，而不是跑到一半才发现没有 jcmd 或没有 bot 依赖。 */
@@ -158,6 +163,7 @@ function fingerprint(options, paperJar) {
     cpu: os.cpus()[0] ? os.cpus()[0].model : 'unknown',
     platform: `${os.platform()} ${os.release()}`,
     jdk: javaVersion(),
+    readySource: 'startup-profile-active',
     serverPort: options.serverPort,
     mcpPort: options.mcpPort,
     bots: options.bots,
@@ -173,23 +179,17 @@ function log(message) {
   console.log(`[FR-51 复测] ${message}`)
 }
 
-/**
- * 当前 JDK 版本行。
- *
- * `java -version` 的 stderr 第一行可能是 "Picked up JAVA_TOOL_OPTIONS: ..." 这类启动提示而不是版本，
- * 所以按 "version" 关键字挑行，挑不到才退回第一行。
- */
+/** JDK 21 的 --version 输出到 stdout，启动环境提示另走 stderr。 */
 function javaVersion() {
   const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java') : 'java'
-  const output = spawnSync(java, ['-version'], { encoding: 'utf8' })
-  const lines = `${output.stderr || ''}${output.stdout || ''}`.trim().split('\n').filter((line) => line.trim() !== '')
-  return lines.find((line) => line.includes('version')) || lines[0] || 'unknown'
+  const output = spawnSync(java, ['--version'], { encoding: 'utf8' })
+  return output.stdout?.trim().split('\n')[0] || 'unknown'
 }
 
 function main() {
   let options
   try {
-    options = parseArgs(process.argv.slice(2))
+    options = parseArgs(process.argv.slice(2), defaultPorts)
   } catch (error) {
     // 参数写错是使用者问题：给一行可读提示而不是栈
     console.error(`[FR-51 复测] ${error.message}`)
@@ -240,10 +240,11 @@ async function runRound(options, step, output, conditions) {
     const pluginsDir = path.join(path.resolve(REPO_ROOT, options.serverDir), 'plugins')
     fs.copyFileSync(step.jar, path.join(pluginsDir, PROBE_JAR_NAME))
     log(`${step.label} 第 ${step.round} 轮：已换入 ${path.basename(step.jar)}`)
-    // 2. 起服并等待就绪标记
+    // 2. 由本轮启动画像的 ACTIVE 阶段判定就绪。
     const startedAt = Date.now()
     server = await launchServer(options, `${prefix}.server.log`)
-    await waitForReady(`${prefix}.server.log`, options.readyTimeoutSeconds * 1000)
+    const startupDir = path.join(pluginsDir, 'ServerProbe', 'data', 'startup')
+    await waitForReady(server, startupDir, startedAt, options.readyTimeoutSeconds * 1000)
     result.metrics.startupToReadyMs = Date.now() - startedAt
     // 3. 起 bot 负载
     flood = launchFlood(options, `${prefix}.flood.log`)
@@ -275,37 +276,71 @@ function launchServer(options, logFile) {
   const paperJar = findPaperJar(serverDir)
   const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java') : 'java'
   const output = fs.openSync(logFile, 'w')
-  const child = spawn(java, ['-Xms2G', '-Xmx2G', '-jar', paperJar, 'nogui'], {
-    cwd: serverDir,
-    stdio: ['pipe', output, output]
-  })
+  let child
+  try {
+    child = spawn(java, ['-Xms2G', '-Xmx2G', '-jar', paperJar, 'nogui'], {
+      cwd: serverDir,
+      stdio: ['pipe', output, output]
+    })
+  } finally {
+    fs.closeSync(output)
+  }
   return new Promise((resolve, reject) => {
     child.once('error', reject)
     child.once('spawn', () => resolve(child))
   })
 }
 
-/** 轮询日志直到出现就绪标记；超时带上日志尾部，便于判断卡在下载还是装配。 */
-async function waitForReady(logFile, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const text = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : ''
-    if (text.includes(READY_MARKER)) return
-    await sleep(1000)
+/** 上一轮写入的画像仍会留在目录里，必须同时确认 JVM 和 ACTIVE 阶段。 */
+function isCurrentStartup(profile, startedAt) {
+  return Number.isSafeInteger(profile?.jvmStartTimeMs) && profile.jvmStartTimeMs >= startedAt &&
+    Array.isArray(profile.phaseTimings) && profile.phaseTimings.some((entry) => entry?.phase === 'ACTIVE')
+}
+
+/** 监听原子替换的文件所在目录。先订阅再检查，既不漏掉快速启动，也不重复扫描日志。 */
+async function waitForReady(server, directory, startedAt, timeoutMs) {
+  fs.mkdirSync(directory, { recursive: true })
+  const latest = path.join(directory, 'latest.json')
+  const watcher = fs.watch(directory)
+  let timer
+  let onExit
+  try {
+    await new Promise((resolve, reject) => {
+      const check = () => {
+        try {
+          const profile = JSON.parse(fs.readFileSync(latest, 'utf8'))
+          if (isCurrentStartup(profile, startedAt)) resolve()
+        } catch (error) {
+          if (error.code !== 'ENOENT') reject(error)
+        }
+      }
+      onExit = () => reject(new Error('ServerProbe 就绪前服务端已退出'))
+      timer = setTimeout(() => reject(new Error(`未收到本轮 ACTIVE 启动画像（${timeoutMs}ms）`)), timeoutMs)
+      watcher.on('error', reject)
+      watcher.on('change', (_, name) => { if (!name || name === 'latest.json') check() })
+      server.once('exit', onExit)
+      if (server.exitCode !== null || server.signalCode !== null) onExit()
+      else check()
+    })
+  } finally {
+    clearTimeout(timer)
+    server.off('exit', onExit)
+    watcher.close()
   }
-  const tail = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').slice(-20).join('\n') : '（无日志）'
-  throw new Error(`等待 ServerProbe 就绪超时（${timeoutMs}ms）。日志尾部：\n${tail}`)
 }
 
 /** 起 floodLoad 负载；参数与 OPERATIONS 文档一致，输出同样落盘。 */
 function launchFlood(options, logFile) {
   const output = fs.openSync(logFile, 'w')
-  const child = spawn(process.execPath, [path.resolve(REPO_ROOT, 'e2e-bot/src/floodLoad.js'),
-    String(options.bots), String(options.payloadBytes), String(options.intervalMs)], {
-    stdio: ['ignore', output, output],
-    env: { ...process.env, FLOOD_HOST: '127.0.0.1', FLOOD_PORT: String(options.serverPort) }
-  })
-  return child
+  try {
+    return spawn(process.execPath, [path.resolve(REPO_ROOT, 'e2e-bot/src/floodLoad.js'),
+      String(options.bots), String(options.payloadBytes), String(options.intervalMs)], {
+      stdio: ['ignore', output, output],
+      env: { ...process.env, FLOOD_HOST: '127.0.0.1', FLOOD_PORT: String(options.serverPort) }
+    })
+  } finally {
+    fs.closeSync(output)
+  }
 }
 
 /** 优雅停服：先发 stop 命令，超时再终止进程树。 */
@@ -350,29 +385,36 @@ function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds))
 }
 
-/** 汇总：逐维度列出基线与候选的每轮值、均值并给出结论；没有改善时写"无退化证明"。 */
-function summarize(results, conditions) {
+/** 根据实际测量值作出判定，生成报告和自动化验证共用同一份结果。 */
+function analyzeStartup(results) {
   const dimension = (result) => result.metrics.startupToReadyMs
   const of = (label) => results.filter((result) => result.label === label && result.ok).map(dimension).filter((value) => value !== undefined)
   const mean = (values) => values.length === 0 ? null : Math.round(values.reduce((sum, value) => sum + value, 0) / values.length)
   const baseline = of('baseline')
   const candidate = of('candidate')
+  const baselineMean = mean(baseline)
+  const candidateMean = mean(candidate)
+  const verdict = baselineMean === null || candidateMean === null
+    ? 'insufficient'
+    : candidateMean <= baselineMean ? 'no-regression' : 'regression'
+  return { baseline, candidate, baselineMean, candidateMean, verdict, failed: results.filter((result) => !result.ok) }
+}
+
+function summarize(results, conditions) {
+  const { baseline, candidate, baselineMean, candidateMean, verdict, failed } = analyzeStartup(results)
   const lines = ['# FR-51 三轮同条件性能复测汇总', '', '## 固定条件', '']
   Object.entries(conditions).forEach(([key, value]) => lines.push(`- ${key}: ${value}`))
   lines.push('', '## 启动到就绪耗时（毫秒）', '', '| 组 | 各轮 | 均值 |', '| --- | --- | ---: |')
-  lines.push(`| 基线 | ${baseline.join(' / ') || '无'} | ${mean(baseline) ?? '无'} |`)
-  lines.push(`| 候选 | ${candidate.join(' / ') || '无'} | ${mean(candidate) ?? '无'} |`)
-  const failed = results.filter((result) => !result.ok)
+  lines.push(`| 基线 | ${baseline.join(' / ') || '无'} | ${baselineMean ?? '无'} |`)
+  lines.push(`| 候选 | ${candidate.join(' / ') || '无'} | ${candidateMean ?? '无'} |`)
   if (failed.length > 0) {
     lines.push('', '## 失败轮次', '')
     failed.forEach((result) => lines.push(`- ${result.label} 第 ${result.round} 轮：${result.reason}`))
   }
-  const baselineMean = mean(baseline)
-  const candidateMean = mean(candidate)
   lines.push('', '## 结论', '')
-  if (baselineMean === null || candidateMean === null) {
+  if (verdict === 'insufficient') {
     lines.push('证据不足：基线与候选都需要至少一轮成功测量。')
-  } else if (candidateMean <= baselineMean) {
+  } else if (verdict === 'no-regression') {
     lines.push(`启动耗时无退化（候选均值 ${candidateMean}ms ≤ 基线均值 ${baselineMean}ms）。`)
   } else {
     lines.push(`启动耗时回归（候选均值 ${candidateMean}ms > 基线均值 ${baselineMean}ms），须画像定位后修复并重跑。`)
@@ -381,7 +423,7 @@ function summarize(results, conditions) {
   return lines.join('\n') + '\n'
 }
 
-module.exports = { parseArgs, checkPrerequisites, fingerprint, camel, defaultPorts, summarize, READY_MARKER }
+module.exports = { parseArgs, checkPrerequisites, fingerprint, camel, defaultPorts, parsePorts, isCurrentStartup, waitForReady, analyzeStartup, summarize }
 
 if (require.main === module) {
   Promise.resolve(main()).catch((error) => {
