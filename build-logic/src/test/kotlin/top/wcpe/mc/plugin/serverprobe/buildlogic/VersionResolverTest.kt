@@ -47,4 +47,17 @@ class VersionResolverTest {
         assertNull(VersionResolver.versionFromStableTag("v1.2.3-rc1"))
         assertNull(VersionResolver.versionFromStableTag("v1.2"))
     }
+
+    @Test
+    fun `探测输出去除换行符并过滤无效标签和提交`() {
+        assertEquals(
+            VersionResolver.Result("1.2.3", VersionResolver.Source.EXACT_TAG, "v1.2.3", "abcdef12"),
+            VersionResolver.fromGitOutput("v1.2.3\r\n", "abcdef12\n"),
+        )
+        assertEquals(
+            VersionResolver.Result("0.0.0-dev.abcdef12", VersionResolver.Source.DEVELOPMENT_COMMIT, commit = "abcdef12"),
+            VersionResolver.fromGitOutput("v1.2.3-rc1", "abcdef12\r\n"),
+        )
+        assertEquals(VersionResolver.Source.DEVELOPMENT_FALLBACK, VersionResolver.fromGitOutput(null, "unknown").source)
+    }
 }
