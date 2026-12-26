@@ -348,7 +348,8 @@ class BusinessStatusRouteTest {
         registry.attach("a-good", FixedProvider("a-good", ProviderHealth.available()))
         registry.attach("b-bad", ThrowingProvider("b-bad"))
         val (route, capture) = routeWithCapture(registry)
-        awaitUntil("b-bad 降级") { registry.viewOf("b-bad").health.status == ProviderHealth.Status.DEGRADED }
+        registry.awaitSweep()
+        assertEquals(ProviderHealth.Status.DEGRADED, registry.viewOf("b-bad").health.status)
 
         val result = route.handle(command())
         route.handle(command())
@@ -444,21 +445,6 @@ class BusinessStatusRouteTest {
     /** 本进程内线程名集合。 */
     private fun threadNames(): Set<String> = Thread.getAllStackTraces().keys.map { it.name }.toSet()
 
-    /** 等到该域被刷新过。 */
-    private fun awaitRefreshed(registry: ProviderHealthRegistry, domain: String) {
-        awaitUntil("域 $domain 被刷新") { registry.viewOf(domain).refreshedAtMs != 0L }
-    }
-
-    /** 有界轮询直到条件成立；超时即用例失败。 */
-    private fun awaitUntil(description: String, timeoutMs: Long = 3_000L, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (runCatching(condition).getOrDefault(false)) return
-            Thread.sleep(POLL_MS)
-        }
-        fail<Unit>("等待超时：$description")
-    }
-
     /** 统计 dispatch / manifest / health 调用次数。 */
     private class CountingProvider(private val name: String) : BusinessProvider {
         val dispatches = AtomicInteger(0)
@@ -509,9 +495,6 @@ class BusinessStatusRouteTest {
     }
 
     private companion object {
-        /** 轮询间隔（毫秒）。 */
-        const val POLL_MS = 10L
-
         /**
          * 测试用 payload 解析器：取 `domain` 字段，缺失/空串返回 null（= 全量）。
          *

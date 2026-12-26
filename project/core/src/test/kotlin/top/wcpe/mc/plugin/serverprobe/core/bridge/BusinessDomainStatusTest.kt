@@ -198,7 +198,7 @@ class BusinessDomainStatusTest {
         explosive.arm()
         // 注册会请求一次健康刷新；等它跑完（该次调用是刷新线程的合法调用，不算查询触发），
         // 再以"查询前基线"为准断言增量——否则会把刷新线程的调用误记成查询的副作用。
-        awaitUntil("economy 被刷新过") { registry.viewOf("economy").refreshedAtMs != 0L }
+        awaitRefreshed(registry, "economy")
         val (route, capture) = routeWithCapture(registry)
         val healthBefore = explosive.healthCalls.get()
         val manifestBefore = explosive.postArmManifestCalls.get()
@@ -296,9 +296,8 @@ class BusinessDomainStatusTest {
         val registry = newRegistry()
         val host = wiredHost(registry)
         host.register(FixedProvider("economy", ProviderHealth.unavailable("插件被禁用")))
-        awaitUntil("economy 降级") {
-            registry.viewOf("economy").health.status == ProviderHealth.Status.UNAVAILABLE
-        }
+        registry.awaitSweep()
+        assertEquals(ProviderHealth.Status.UNAVAILABLE, registry.viewOf("economy").health.status)
         val (route, capture) = routeWithCapture(registry)
 
         route.handle(command())
@@ -314,9 +313,8 @@ class BusinessDomainStatusTest {
         val registry = newRegistry()
         val host = wiredHost(registry)
         host.register(FixedProvider("economy", ProviderHealth.available()))
-        awaitUntil("economy 可用") {
-            registry.viewOf("economy").health.status == ProviderHealth.Status.AVAILABLE
-        }
+        registry.awaitSweep()
+        assertEquals(ProviderHealth.Status.AVAILABLE, registry.viewOf("economy").health.status)
         val (route, capture) = routeWithCapture(registry)
 
         route.handle(command())
@@ -467,15 +465,6 @@ class BusinessDomainStatusTest {
         payload = payload,
     )
 
-    private fun awaitUntil(description: String, timeoutMs: Long = 3_000L, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (runCatching(condition).getOrDefault(false)) return
-            Thread.sleep(POLL_MS)
-        }
-        fail<Unit>("等待超时：$description")
-    }
-
     /** 统计调用次数的最小 Provider。 */
     private class CountingProvider(private val name: String) : BusinessProvider {
         val manifestCalls = AtomicInteger(0)
@@ -578,7 +567,6 @@ class BusinessDomainStatusTest {
     }
 
     private companion object {
-        const val POLL_MS = 10L
         const val NANOS_PER_MS = 1_000_000L
 
         /** spec §6 第 6 条的域数量。 */
