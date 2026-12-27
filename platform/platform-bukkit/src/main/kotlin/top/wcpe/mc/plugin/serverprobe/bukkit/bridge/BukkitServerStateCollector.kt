@@ -1,7 +1,9 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.bridge
 
 import org.bukkit.Bukkit
+import org.bukkit.World
 import org.bukkit.event.HandlerList
+import top.wcpe.mc.plugin.serverprobe.bukkit.folia.WorldRegionStats
 import top.wcpe.mc.plugin.serverprobe.core.bridge.ServerStateSupport
 import top.wcpe.mc.plugin.serverprobe.core.json.Json
 
@@ -31,16 +33,17 @@ object BukkitServerStateCollector {
      *
      * @return 全状态 JSON 字符串(server/worlds/jvm/classloader/scheduler/listeners)。
      */
-    fun collectJson(): String {
+    fun collectJson(folia: Boolean, regionStats: (String) -> WorldRegionStats?): String {
         val state = linkedMapOf<String, Any?>(
             "collectedAt" to System.currentTimeMillis(),
             "server" to section { serverSection() },
-            "worlds" to section { worldsSection() },
+            "worlds" to section { worldsSection(folia, regionStats) },
             "jvm" to section { ServerStateSupport.jvmSnapshot() },
             "classloader" to section { classloaderSection() },
-            "scheduler" to section { schedulerSection() },
             "listeners" to section { listenersSection() },
         )
+        // Folia 没有 Bukkit 的全局任务队列，不能把不适用的计数报告成 0。
+        if (!folia) state["scheduler"] = section { schedulerSection() }
         return Json.encode(state)
     }
 
@@ -74,21 +77,32 @@ object BukkitServerStateCollector {
     }
 
     /** worlds 分区:每个世界 名/环境/区块/实体/方块实体/玩家数/难度(有界裁剪世界数)。 */
-    private fun worldsSection(): Map<String, Any?> {
-        val worlds = Bukkit.getWorlds().map { w ->
-            val loadedChunks = runCatching { w.loadedChunks }.getOrNull()
-            linkedMapOf<String, Any?>(
-                "name" to w.name,
-                "environment" to w.environment.name,
-                "difficulty" to runCatching { w.difficulty.name }.getOrDefault("?"),
-                "loadedChunks" to (loadedChunks?.size ?: -1),
-                "entities" to runCatching { w.entities.size }.getOrDefault(-1),
-                "tileEntities" to (loadedChunks?.sumOf { runCatching { it.tileEntities.size }.getOrDefault(0) } ?: -1),
-                "players" to runCatching { w.players.size }.getOrDefault(-1),
-                "seed" to runCatching { w.seed }.getOrDefault(0L),
-            )
+    private fun worldsSection(folia: Boolean, regionStats: (String) -> WorldRegionStats?): Map<String, Any?> =
+        ServerStateSupport.bounded(Bukkit.getWorlds().map { worldEntry(it, folia, regionStats) })
+
+    /** Folia 全局线程只读世界元数据和已有的 region 汇总，不遍历区块、实体或玩家，也不等待区域线程。 */
+    internal fun worldEntry(w: World, folia: Boolean, regionStats: (String) -> WorldRegionStats?): Map<String, Any?> {
+        val entry = linkedMapOf<String, Any?>(
+            "name" to w.name,
+            "environment" to w.environment.name,
+            "difficulty" to runCatching { w.difficulty.name }.getOrDefault("?"),
+        )
+        if (folia) {
+            val stats = regionStats(w.name)
+            entry["loadedChunks"] = stats?.chunkCount
+            entry["entities"] = stats?.entityCount
+            entry["players"] = stats?.playerCount
+            // RegionStats 不提供方块实体数。与缺少采样的世界一样，保持未知。
+            entry["tileEntities"] = null
+            return entry
         }
-        return ServerStateSupport.bounded(worlds)
+        val loadedChunks = runCatching { w.loadedChunks }.getOrNull()
+        entry["loadedChunks"] = loadedChunks?.size ?: -1
+        entry["entities"] = runCatching { w.entities.size }.getOrDefault(-1)
+        entry["tileEntities"] = loadedChunks?.sumOf { runCatching { it.tileEntities.size }.getOrDefault(0) } ?: -1
+        entry["players"] = runCatching { w.players.size }.getOrDefault(-1)
+        entry["seed"] = runCatching { w.seed }.getOrDefault(0L)
+        return entry
     }
 
     /**
