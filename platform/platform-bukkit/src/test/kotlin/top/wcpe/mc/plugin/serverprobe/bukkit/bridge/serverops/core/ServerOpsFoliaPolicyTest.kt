@@ -2,6 +2,7 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core
 
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertDoesNotThrow
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
@@ -59,5 +60,30 @@ class ServerOpsFoliaPolicyTest {
         assertThrows(ServerOpsFailure::class.java) {
             ServerOpsFoliaPolicy.checkRead(ServerOpsBusinessProvider.ACTION_STATUS)
         }
+    }
+
+    @Test
+    @DisplayName("Folia 清单不公布被拦截的读写动作，普通 Bukkit 保留原有动作")
+    fun foliaManifestReachabilityMatchesDispatchPolicy() {
+        val provider = ServerOpsBusinessProvider()
+        ServerOpsFoliaPolicy.isFolia = { false }
+        val bukkit = provider.manifest().actions.map { it.name }.toSet()
+        ServerOpsFoliaPolicy.isFolia = { true }
+        val folia = provider.manifest().actions.map { it.name }.toSet()
+
+        for (action in listOf(
+            ServerOpsBusinessProvider.ACTION_STATUS,
+            ServerOpsBusinessProvider.ACTION_PLAYERS,
+            ServerOpsBusinessProvider.ACTION_WHITELIST,
+            ServerOpsBusinessProvider.ACTION_WORLD_UPDATE,
+            ServerOpsBusinessProvider.ACTION_PLAYER_ADMIN,
+        )) {
+            assertTrue(action in bukkit, action)
+            assertFalse(action in folia, action)
+        }
+        assertTrue(ServerOpsBusinessProvider.ACTION_CONFIG_CATALOG in folia)
+        assertTrue(ServerOpsBusinessProvider.ACTION_PLUGIN_HEALTH in folia)
+        assertTrue(ServerOpsBusinessProvider.ACTION_CONFIG_SET in folia)
+        assertTrue(ServerOpsBusinessProvider.ACTION_COMMAND_EXECUTE in folia)
     }
 }

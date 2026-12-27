@@ -59,12 +59,25 @@ internal object ServerOpsFoliaPolicy {
     /** 写动作门禁：Folia 且不在放行清单时抛 UNSUPPORTED。 */
     fun checkWrite(action: String) = check(action, ALLOWED_WRITE)
 
+    /**
+     * 能力清单使用的只读可达性判断。
+     *
+     * 仅把 Folia 上确实能够执行的动作上报给面板，避免把必然返回
+     * `UNSUPPORTED` 的动作渲染成可操作项并制造失败调用。
+     */
+    internal fun canRead(action: String): Boolean = isAllowed(action, ALLOWED_READ)
+
+    /** 能力清单使用的写动作可达性判断。 */
+    internal fun canWrite(action: String): Boolean = isAllowed(action, ALLOWED_WRITE)
+
     private fun check(action: String, allowed: Set<String>) {
-        if (!isFolia()) return
-        if (action in allowed) return
+        if (isAllowed(action, allowed)) return
         throw ServerOpsFailure.unsupported(
             "Folia 上暂不支持动作 $action：该动作访问 region 私有状态，" +
                 "需要按实体/区块归属的 region 调度适配，当前仅开放全局状态与文件类动作",
         )
     }
+
+    private fun isAllowed(action: String, allowed: Set<String>): Boolean =
+        !isFolia() || action in allowed
 }
