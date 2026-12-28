@@ -49,7 +49,7 @@ private fun FutureTask<Unit>.awaitHandshake() {
     }
 }
 
-private fun Socket.respondToHandshake(status: String) {
+internal fun Socket.respondToHandshake(status: String) {
     val reader = getInputStream().bufferedReader(Charsets.US_ASCII)
     val key = generateSequence { reader.readLine() }
         .takeWhile { it.isNotEmpty() }

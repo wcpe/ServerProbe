@@ -14,6 +14,7 @@ import top.wcpe.mc.plugin.serverprobe.core.config.BridgeConfigSource
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfigBridgeConfigSource
 import top.wcpe.mc.plugin.serverprobe.core.control.BridgeTarget
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
+import top.wcpe.mc.plugin.serverprobe.core.control.awaitModeDecision
 import top.wcpe.mc.plugin.serverprobe.core.json.Json
 import top.wcpe.mc.plugin.serverprobe.core.store.InstanceId
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
@@ -67,7 +68,7 @@ class BridgeClient {
      * 停机标志：`stop()` 入口置位，引导线程在建资源前后各复查一次。
      *
      * 为什么要它：`stop()` 早退条件曾是“running 还是 false 就直接 return”，而装配已经挪到引导线程——
-     * 于是“启用后 5s 内停机”（正好在 `awaitManagedTarget` 里阻塞）会让 stop 立即返回，
+     * 于是“启用后 5s 内停机”（正好在 `awaitConnectionTarget` 里阻塞）会让 stop 立即返回，
      * 引导线程醒来后照常建池起线程，停机之后仍有四条线程与一条连接在跑，
      * `seqAllocator.shutdown()` / `spill.flush()` / 序号落盘全被跳过（下次启动序号可能重号）。
      */
@@ -142,6 +143,11 @@ class BridgeClient {
      */
     @Inject
     lateinit var modeService: ControlPlaneModeService
+
+    /** 未注入模式服务时直接读取独立配置。单测可控制超时与判定完成的先后顺序。 */
+    internal var modeReadiness: (Long) -> Boolean = { timeoutMs ->
+        !::modeService.isInitialized || modeService.awaitReady(timeoutMs)
+    }
 
     /** 托管目标缓存：判定落地后取一次即缓存；未判定/独立模式为 null。 */
     @Volatile
@@ -308,7 +314,7 @@ class BridgeClient {
     /**
      * 启动插件桥客户端（`@PostEnable`）。
      *
-     * **启用线程只做“起一条引导线程”**：判断与装配包含等模式判定（上限 5s）与失败回滚（多线程 join），
+     * **启用线程只做“起一条引导线程”**：判断与装配包含等模式判定（每次最多 5s）与失败回滚（多线程 join），
      * 放在启用线程上会直接阻塞服务器启动——项目红线是“主线程禁止阻塞 IO/长等待”。
      *
      * **整体绝不抛**：本方法由 IoC 的 `@PostEnable` 反射调用，那里只会记一行
@@ -320,29 +326,31 @@ class BridgeClient {
     fun start() {
         synchronized(bootGuard) {
             // 已在引导中：重复回调不再起第二条线程
-            if (booting) {
+            if (booting || running.get()) {
                 return
             }
             booting = true
             // 重试/重载场景：清掉上一次停机留下的标志，否则本次装配会立即自我放弃
             stopping = false
+            // 订阅接线与桥开关无关。与停机解绑共用同一把锁，避免引导线程晚到又把来源接回去。
+            wireSubscriptions()
+            bootThread = Thread(::runBootstrap, BOOT_THREAD_NAME).apply { isDaemon = true }
+            bootThread?.start()
         }
-        val worker = Thread({
-            try {
-                runCatching { doStart() }.onFailure { e ->
-                    // doStart 失败时已就地回滚（running 复位 + 池/线程清理），因此这里只需把原因打出来；
-                    // 也正因为复位了，之后的 start()（重连/配置重载/人工重试）还能真的再试一次。
-                    ProbeLogger.warn("桥客户端启动失败(${e.javaClass.name}:${e.message}),已回滚本次启动,本次不建立连接")
-                    e.stackTrace.take(START_FAILURE_TRACE_FRAMES).forEach { ProbeLogger.warn("  at $it") }
-                }
-            } finally {
-                // 失败也要复位：否则一次启动失败会把后续重试全部挡在门外
-                synchronized(bootGuard) { booting = false }
+    }
+
+    /** 引导线程独立清理启动标志，失败后允许重新启动。 */
+    private fun runBootstrap() {
+        try {
+            runCatching { doStart() }.onFailure { e ->
+                // doStart 失败时已就地回滚（running 复位 + 池/线程清理），因此这里只需把原因打出来；
+                // 也正因为复位了，之后的 start()（重连/配置重载/人工重试）还能真的再试一次。
+                ProbeLogger.warn("桥客户端启动失败(${e.javaClass.name}:${e.message}),已回滚本次启动,本次不建立连接")
+                e.stackTrace.take(START_FAILURE_TRACE_FRAMES).forEach { ProbeLogger.warn("  at $it") }
             }
-        }, BOOT_THREAD_NAME).apply {
-            isDaemon = true
-            bootThread = this
-            start()
+        } finally {
+            // 失败也要复位：否则一次启动失败会把后续重试全部挡在门外
+            synchronized(bootGuard) { booting = false }
         }
     }
 
@@ -358,24 +366,9 @@ class BridgeClient {
     // 而回滚要对**所有**失败一视同仁地执行——漏掉一类失败就少清一类资源。
     @Suppress("TooGenericExceptionCaught")
     private fun doStart() {
-        // 订阅接线与桥开关无关：`hello.subscriptions` 的唯一取值口必须先指向本进程的注册表，
-        // 否则对端永远看到空数组，而实际仍有订阅（可观测性失效）。
-        wireSubscriptions()
         val settings = configSource
-        // 托管模式：身份文件存在即托管，连接目标以身份文件为准，不看 bridge.enabled / bridge.url。
-        // 存量部署由启动期自动迁移把 bridge 段搬进身份文件，故这里不存在"两边都配"的歧义。
-        val target = awaitManagedTarget()
-        managedTarget = target
-        if (target == null) {
-            if (!settings.enabled()) {
-                ProbeLogger.info("插件桥未开启(bridge.enabled=false),已跳过反向 WS 连接")
-                return
-            }
-            if (settings.url().isEmpty() || settings.token().isEmpty()) {
-                ProbeLogger.warn("插件桥已开启但 bridge.url 或 bridge.token 为空,已跳过(请检查控制面下发的探针配置)")
-                return
-            }
-        }
+        if (!awaitConnectionTarget(settings)) return
+        val target = managedTarget
         // 幂等 + 不重复启动：已有的桥不受理第二次 start（否则会两套线程抢同一条连接）。
         if (running.getAndSet(true)) return
 
@@ -568,12 +561,15 @@ class BridgeClient {
      */
     @PreDestroy
     fun stop() {
-        // 先置停机标志：引导线程可能正阻塞在判定里，它醒来后靠这个标志自我放弃
-        stopping = true
-        // 解绑全局接线：停机后不应再对外声明"当前订阅"（也避免全局状态残留到下一次装配）。
-        BridgeCapabilities.setSubscriptionSource(null)
-        // 等引导线程收手（有界）：避免“停机后仍在装配”
-        runCatching { bootThread?.join(BOOT_STOP_JOIN_MS) }
+        val worker = synchronized(bootGuard) {
+            stopping = true
+            BridgeCapabilities.setSubscriptionSource(null)
+            // 尚未装配时主动唤醒模式判定等待。已开始装配则让它按停机标志回滚，避免中断落盘。
+            if (!running.get()) bootThread?.interrupt()
+            bootThread
+        }
+        // 引导线程退出前也要获取 bootGuard，不能持锁等待。
+        runCatching { worker?.join(BOOT_STOP_JOIN_MS) }
         if (!running.getAndSet(false)) return
         uplinkReady = false
         // ① 停读：不再有新命令进来。
@@ -1019,26 +1015,36 @@ class BridgeClient {
     }
 
     /**
-     * 等模式判定并取连接目标（仅供 [doStart] 在**引导线程**上调用）。
-     *
-     * 判定（读身份文件 / 存量自动迁移）在 [ControlPlaneModeService] 自己的后台线程完成，
-     * 本方法只是有界等它出结论，所以**不会阻塞启用线程**——[start] 已把整段装配下移到引导线程。
-     * 即使这里超时返回 null，[currentManagedTarget] 也会在后续每轮连接尝试里现取，一旦判定落定即自愈。
-     *
-     * @return 托管目标；独立模式、判定超时或单测未注入判定服务时返回 null（按 `bridge.*` 配置连接）。
+     * 只在引导线程等待。判定超时时，配置完整的独立桥仍可先行连接；若本地配置已经迁走，
+     * 保留引导线程等待下一次判定信号，否则连重连循环都不会启动，晚到的身份也就无人接收。
+     * 判定确认为独立模式后仍按本地开关和连接参数决定是否跳过，停机中断等待时直接退出。
      */
-    private fun awaitManagedTarget(): BridgeTarget? {
-        if (!::modeService.isInitialized) return null
-        modeService.awaitReady(BOOTSTRAP_WAIT_MS)
-        return modeService.bridgeTarget()
+    private fun awaitConnectionTarget(settings: BridgeConfigSource): Boolean {
+        val ready = modeReadiness(BOOTSTRAP_WAIT_MS)
+        if (stopping || Thread.currentThread().isInterrupted) return false
+        managedTarget = managedTargetProvider()
+        if (managedTarget != null) return true
+
+        val enabled = settings.enabled()
+        if (enabled && settings.url().isNotEmpty() && settings.token().isNotEmpty()) return true
+        if (!ready) {
+            if (!awaitModeDecision(modeReadiness) { stopping }) return false
+            managedTarget = managedTargetProvider()
+            if (managedTarget != null) return true
+        }
+        if (enabled) {
+            ProbeLogger.warn("插件桥已开启但 bridge.url 或 bridge.token 为空,已跳过(请检查控制面下发的探针配置)")
+        } else {
+            ProbeLogger.info("插件桥未开启(bridge.enabled=false),已跳过反向 WS 连接")
+        }
+        return false
     }
 
     /**
      * 当前托管目标：缓存优先，未缓存则现取一次并缓存。
      *
-     * 为什么不能只算一次：[awaitManagedTarget] 超时返回 null 时，若把 null “定论”下去，
-     * 托管部署（`bridge.*` 已被迁移清空）会整场会话不连控制面——既不上行指标也不收 `config_push`，
-     * 且没有任何重试入口。现取 + 缓存后，判定落地即自愈，且不影响独立模式（provider 永远返回 null）。
+     * [awaitConnectionTarget] 可能在模式判定超时后先按完整的独立配置启动，
+     * 此时后续重连仍需重新检查是否已有托管身份。
      */
     internal fun currentManagedTarget(): BridgeTarget? {
         managedTarget?.let { return it }
@@ -1148,12 +1154,7 @@ class BridgeClient {
         /** 引导线程名：模式判定/装配/失败回滚全在这条 daemon 线程上，启用线程不参与。 */
         const val BOOT_THREAD_NAME = "ServerProbe-BridgeBoot"
 
-        /**
-         * 等待托管模式判定完成的上限（毫秒）。
-         *
-         * 判定只做一次小文件读取（必要时加一次迁移写盘），正常毫秒级完成；设上限只为磁盘极慢时
-         * 不把桥线程永久卡住——超时即按独立模式继续，与引入托管能力前行为一致。
-         */
+        /** 单次等待模式判定的上限（毫秒）。超时后检查是否有可用的独立配置。 */
         private const val BOOTSTRAP_WAIT_MS = 5_000L
 
         /** 指标/状态类上行帧的 event 名（payload 自带协议字段，此处仅供帧分类用）。 */
@@ -1174,7 +1175,7 @@ class BridgeClient {
         /** 启动回滚时逐个线程 join 的上限（毫秒）：回滚跑在主线程，不能在这里耗秒级预算。 */
         private const val START_ROLLBACK_JOIN_MS = 1_000L
 
-        /** `stop()` 等引导线程收手的上限（毫秒）：引导线程最多在判定里阻 5s，故不等满。 */
+        /** `stop()` 等引导线程收手的上限（毫秒）：模式判定等待可中断，装配回滚仍需有界等待。 */
         private const val BOOT_STOP_JOIN_MS = 1_000L
 
         /** 视为认证失败的握手状态码。 */

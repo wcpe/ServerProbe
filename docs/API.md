@@ -470,7 +470,7 @@ economy	7
 
 | 配置键 | 默认 | 作用 |
 | --- | --- | --- |
-| `serverops.write-enabled` | `false` | 写动作总闸。**为 false 时能力清单仍声明当前平台支持的动作,但运行期任何写调用一律拒绝**(`OPERATION_DISABLED`),读动作不受影响。 |
+| `serverops.write-enabled` | `false` | 写动作总闸。关闭时，能力清单仍声明平台支持的动作。探针拒绝写入并返回 `UNSUPPORTED`，读动作不受影响。 |
 | `serverops.command-execute-enabled` | `false` | 额外放开 `command.execute`(以控制台身份执行任意命令)。**只有 `write-enabled=true` 时生效**;单独打开无效。 |
 
 > 两类键都是**禁止远程下发**档(见托管模式):只能由实例本机 `config.yml` 打开,控制面无法远程开启。

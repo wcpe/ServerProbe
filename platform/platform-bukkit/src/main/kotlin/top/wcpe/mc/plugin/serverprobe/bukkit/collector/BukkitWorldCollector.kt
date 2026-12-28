@@ -8,6 +8,7 @@ import taboolib.common.platform.function.submit
 import taboolib.common.platform.service.PlatformExecutor
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.WorldMetrics
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaObservedRegionService
+import top.wcpe.mc.plugin.serverprobe.bukkit.folia.WorldRegionStats
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.registry.ProbeRegistry
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
@@ -47,15 +48,8 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
     @Inject(required = false)
     lateinit var foliaObservedRegionService: FoliaObservedRegionService
 
-    /**
-     * Folia 世界 region 统计的读取接缝。
-     *
-     * 生产路径下指向 [top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaObservedRegionService.worldRegionStats]
-     * （实体/区块/玩家数按 region 汇总,官方 RegionStats 口径）;非 Folia 或服务降级时为 null,
-     * 此时实体数回退为 N/A。开成可注入的函数接缝是为了让纯 JVM 单测能注入固定数据,
-     * 而不必拉起 IOC 与 Folia 反射。
-     */
-    internal var worldRegionStatsProvider: ((String) -> top.wcpe.mc.plugin.serverprobe.bukkit.folia.WorldRegionStats?)? = null
+    /** 每次采集只读取一轮 Folia 世界汇总，避免遍历途中跨轮或部分过期。 */
+    internal var worldRegionStatsProvider: (() -> Map<String, WorldRegionStats>)? = null
 
     /**
      * 最近一次世界采样结果缓存。
@@ -82,7 +76,7 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
         // Folia 下把世界实体/区块统计接到已观测 region 服务的 RegionStats 汇总;
         // service 未注入(非 Folia 或降级)时保持 null,实体数回退 N/A。
         if (::foliaObservedRegionService.isInitialized) {
-            worldRegionStatsProvider = { name -> foliaObservedRegionService.worldRegionStats(name) }
+            worldRegionStatsProvider = foliaObservedRegionService::worldStatsSnapshot
         }
         task = submit(period = ProbeConfig.worldSamplePeriodTicks(), async = false) {
             runCatching { sampleWorlds() }.onFailure { ProbeLogger.error("世界采集失败", it) }
@@ -115,9 +109,10 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
     private fun sampleWorlds() = sampleWorlds(Bukkit.getWorlds(), taboolib.platform.Folia.isFolia, ProbeConfig.worldEntityTypes())
 
     internal fun sampleWorlds(worlds: List<World>, folia: Boolean, withTypes: Boolean) {
+        val stats = if (folia) worldRegionStatsProvider?.invoke().orEmpty() else emptyMap()
         cache = worlds.map { world ->
             if (folia) {
-                val regionStats = worldRegionStatsProvider?.invoke(world.name)
+                val regionStats = stats[world.name]
                 // 全局线程不读取区域私有的区块列表，也不等待区域任务。缺汇总仅本轮降级，真实零值照常发布。
                 WorldMetrics.builder()
                     .name(world.name)

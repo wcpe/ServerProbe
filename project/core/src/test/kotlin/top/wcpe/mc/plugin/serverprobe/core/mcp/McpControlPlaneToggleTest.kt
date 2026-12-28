@@ -8,11 +8,15 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
+import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCapabilities
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommandRegistry
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneRuntime
 import top.wcpe.mc.plugin.serverprobe.core.control.LocalListenerGate
+import top.wcpe.mc.plugin.serverprobe.core.control.ProbeMode
 import top.wcpe.mc.plugin.serverprobe.core.json.JsonObject
+import top.wcpe.mc.plugin.serverprobe.core.testsupport.DelayedModeDecision
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testJsonObject
 import java.net.ServerSocket
@@ -88,6 +92,36 @@ class McpControlPlaneToggleTest {
                 assertBridgeAvailable(bridge, trail)
                 assertSame(workspace, plane.mcpArtifactWorkspaceRegistry.current())
             }
+        }
+    }
+
+    @Test
+    fun `托管模式晚到仍挂载本地已启用的 MCP 桥`(@TempDir dir: Path) {
+        withRuntime(dir, 0) { plane, _ ->
+            ProbeConfig.conf = testConfiguration(mapOf("mcp.enabled" to true))
+            val ready = CountDownLatch(1)
+            val decision = DelayedModeDecision { ready.await(it, TimeUnit.MILLISECONDS) }
+            val service = McpBridgeService().apply {
+                commandRegistry = BridgeCommandRegistry()
+                controlPlane = plane
+                modeService = ControlPlaneModeService()
+                modeReadiness = decision::awaitReady
+            }
+            try {
+                service.start()
+                val worker = decision.awaitRetry()
+                assertFalse(BridgeCapabilities.snapshot().contains(BridgeCapabilities.CAP_MCP_BRIDGE))
+                ControlPlaneRuntime.publish(ProbeMode.MANAGED, null)
+                ready.countDown()
+                worker.join(5_000)
+                assertFalse(worker.isAlive)
+                assertTrue(BridgeCapabilities.snapshot().contains(BridgeCapabilities.CAP_MCP_BRIDGE))
+                assertFalse(plane.running)
+            } finally {
+                ready.countDown()
+                service.stop()
+            }
+            assertFalse(BridgeCapabilities.snapshot().contains(BridgeCapabilities.CAP_MCP_BRIDGE))
         }
     }
 

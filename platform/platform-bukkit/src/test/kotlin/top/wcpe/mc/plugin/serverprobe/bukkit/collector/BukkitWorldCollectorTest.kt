@@ -19,14 +19,19 @@ class BukkitWorldCollectorTest {
     @Test
     fun `缺统计不等区域线程且下轮可恢复，已有零值不触发回退`() {
         val collector = BukkitWorldCollector()
-        collector.worldRegionStatsProvider = { if (it == "空世界") WorldRegionStats(0, 0, 0) else null }
+        var rounds = 0
+        collector.worldRegionStatsProvider = {
+            rounds++
+            mapOf("空世界" to WorldRegionStats(0, 0, 0))
+        }
         assertTimeout(Duration.ofSeconds(2)) { collector.sampleWorlds(worlds, folia = true, withTypes = true) }
+        assertEquals(1, rounds, "同一批世界应使用同一轮统计")
         val values = collector.collect()
         assertEquals(listOf(-1, 0), values.map { it.loadedChunks })
         assertEquals(listOf(-1, 0), values.map { it.entityCount })
         assertEquals(-1, values.first().tileEntityCount)
         assertNull(values.first().entitiesByType)
-        collector.worldRegionStatsProvider = { WorldRegionStats(9, 12, 2) }
+        collector.worldRegionStatsProvider = { listOf("主世界", "空世界").associateWith { WorldRegionStats(9, 12, 2) } }
         collector.sampleWorlds(worlds, folia = true, withTypes = true)
         assertEquals(listOf(12, 12), collector.collect().map { it.loadedChunks })
         assertEquals(listOf(9, 9), collector.collect().map { it.entityCount })

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import top.wcpe.mc.plugin.serverprobe.api.bridge.BridgeCommandResult
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.BukkitServerStateCollector.WorldEntry
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.WorldRegionStats
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommand
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommandHandler
@@ -47,15 +48,16 @@ class BukkitServerStateTest {
         val entry = BukkitServerStateCollector.worldEntry(world, true) { name ->
             assertEquals("test", name)
             WorldRegionStats(entityCount = 8, chunkCount = 35, playerCount = 0)
-        }
-        assertEquals(8, entry["entities"])
-        assertEquals(35, entry["loadedChunks"])
-        assertEquals(0, entry["players"])
-        assertNull(entry["tileEntities"])
-        val unavailable = BukkitServerStateCollector.worldEntry(world, true) { null }
-        for (field in listOf("loadedChunks", "entities", "players", "tileEntities")) {
-            assertNull(unavailable[field])
-        }
+        } as WorldEntry.Folia
+        assertEquals(8, entry.entities)
+        assertEquals(35, entry.loadedChunks)
+        assertEquals(0, entry.players)
+        assertNull(entry.tileEntities)
+        val unavailable = BukkitServerStateCollector.worldEntry(world, true) { null } as WorldEntry.Folia
+        assertNull(unavailable.loadedChunks)
+        assertNull(unavailable.entities)
+        assertNull(unavailable.players)
+        assertNull(unavailable.tileEntities)
         assertTrue(calls.all { it in setOf("getName", "getEnvironment", "getDifficulty") }, calls.toString())
     }
 
@@ -63,11 +65,12 @@ class BukkitServerStateTest {
     fun `普通 Bukkit 的世界仍从原生接口采样`() {
         val entry = BukkitServerStateCollector.worldEntry(testWorld(mutableListOf()), false) {
             error("不应读取 Folia 汇总")
-        }
-        for (field in listOf("loadedChunks", "entities", "players", "tileEntities")) {
-            assertEquals(0, entry[field])
-        }
-        assertEquals(12L, entry["seed"])
+        } as WorldEntry.Bukkit
+        assertEquals(0, entry.loadedChunks)
+        assertEquals(0, entry.entities)
+        assertEquals(0, entry.players)
+        assertEquals(0, entry.tileEntities)
+        assertEquals(12L, entry.seed)
     }
 
     private interface TestWorld : World

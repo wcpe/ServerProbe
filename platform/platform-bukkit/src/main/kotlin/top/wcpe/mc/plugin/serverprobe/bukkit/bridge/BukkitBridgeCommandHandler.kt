@@ -104,11 +104,11 @@ class BukkitBridgeCommandHandler : BridgeCommandHandler {
      * 已在主线程内([dispatch] 经 submit 切回),[BukkitServerStateCollector] 做一次性只读快照(有界、绝不抛),
      * 整段状态 JSON 放入 [BridgeCommandResult.output],由 Worker 透传前端「服务器状态」tab。
      */
-    private fun queryState(): BridgeCommandResult = BridgeCommandResult.ok(
-        BukkitServerStateCollector.collectJson(Folia.isFolia) { world ->
-            if (::foliaRegions.isInitialized) foliaRegions.worldRegionStats(world) else null
-        },
-    )
+    private fun queryState(): BridgeCommandResult {
+        val folia = Folia.isFolia
+        val stats = if (folia && ::foliaRegions.isInitialized) foliaRegions.worldStatsSnapshot() else emptyMap()
+        return BridgeCommandResult.ok(BukkitServerStateCollector.collectJson(folia, stats::get))
+    }
 
     /** 踢出本服在线玩家;不在线视为成功(目标已不在本服)。 */
     private fun kick(name: String, reason: String): BridgeCommandResult {

@@ -15,8 +15,10 @@ import top.wcpe.mc.plugin.serverprobe.core.bridge.MetricPushService
 import top.wcpe.mc.plugin.serverprobe.core.config.ManagedConfigService
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.mcp.McpBridgeService
+import top.wcpe.mc.plugin.serverprobe.core.testsupport.DelayedModeDecision
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -35,6 +37,7 @@ class ServiceStopRaceTest {
     @BeforeEach
     fun setUp() {
         ControlPlaneRuntime.reset()
+        LocalListenerGate.clearBoundForTest()
         // 能力位是进程级单例：上一个用例可能已声明过，先摘干净才能断言“停后不存在”
         BridgeCapabilities.removeCapability(BridgeCapabilities.CAP_MCP_BRIDGE)
         // 配置是全局单例：给一份空配置，避免上一个用例的键泄漏进来
@@ -44,7 +47,66 @@ class ServiceStopRaceTest {
     @AfterEach
     fun tearDown() {
         ControlPlaneRuntime.reset()
+        LocalListenerGate.clearBoundForTest()
         BridgeCapabilities.removeCapability(BridgeCapabilities.CAP_MCP_BRIDGE)
+    }
+
+    /** 两个消费者都已经超时一轮，后到的托管判定仍应注册动作并启动周期上报。 */
+    @Test
+    fun `托管模式晚到仍装配指标推送和配置上报`() {
+        val ready = CountDownLatch(1)
+        val metricDecision = DelayedModeDecision { ready.await(it, TimeUnit.MILLISECONDS) }
+        val configDecision = DelayedModeDecision { ready.await(it, TimeUnit.MILLISECONDS) }
+        val registry = BridgeCommandRegistry()
+        val mode = ControlPlaneModeService()
+        val metrics = MetricPushService().apply {
+            commandRegistry = registry
+            modeService = mode
+            modeReadiness = metricDecision::awaitReady
+        }
+        val config = ManagedConfigService().apply {
+            commandRegistry = registry
+            modeService = mode
+            modeReadiness = configDecision::awaitReady
+        }
+        try {
+            metrics.start()
+            config.start()
+            val workers = listOf(metricDecision.awaitRetry(), configDecision.awaitRetry())
+            assertNull(registry.dispatchCoreAction(command(METRICS_NOW)))
+            assertNull(registry.dispatchCoreAction(command(CONFIG_PUSH)))
+            ControlPlaneRuntime.publish(ProbeMode.MANAGED, null)
+            ready.countDown()
+            workers.forEach { awaitBootstrap(it) }
+            assertNotNull(registry.dispatchCoreAction(command(METRICS_NOW)))
+            assertNotNull(registry.dispatchCoreAction(command(CONFIG_PUSH)))
+            assertTrue(threadAlive(METRIC_PUSH_THREAD))
+            assertTrue(threadAlive(CONFIG_STATE_THREAD))
+        } finally {
+            ready.countDown()
+            metrics.stop()
+            config.stop()
+        }
+        assertFalse(threadAlive(METRIC_PUSH_THREAD))
+        assertFalse(threadAlive(CONFIG_STATE_THREAD))
+    }
+
+    /** 停机时模式服务尚未给出结论，装配线程也必须退出。 */
+    @Test
+    fun `指标推送停机取消未决的托管判定`() {
+        val service = MetricPushService()
+        service.commandRegistry = BridgeCommandRegistry()
+        service.modeService = ControlPlaneModeService()
+        val decision = DelayedModeDecision(service.modeService::awaitReady)
+        service.modeReadiness = decision::awaitReady
+        val worker = try {
+            service.start()
+            decision.awaitRetry()
+        } finally {
+            service.stop()
+        }
+        awaitBootstrap(worker)
+        assertNull(service.commandRegistry.dispatchCoreAction(command(METRICS_NOW)))
     }
 
     // ── 指标推送 ──
@@ -62,7 +124,7 @@ class ServiceStopRaceTest {
 
         try {
             service.start()
-            awaitBootstrap(bootstrap)
+            awaitBootstrap(bootstrap.get(WAIT_MS, TimeUnit.MILLISECONDS))
             assertNotNull(registry.dispatchCoreAction(command(METRICS_NOW)), "托管模式下应当注册 metrics_now")
             assertTrue(threadAlive(METRIC_PUSH_THREAD), "装配完成后应启动推送线程")
         } finally {
@@ -87,7 +149,7 @@ class ServiceStopRaceTest {
         service.stop()
         service.start()
 
-        awaitBootstrap(bootstrap)
+        awaitBootstrap(bootstrap.get(WAIT_MS, TimeUnit.MILLISECONDS))
         assertFalse(threadAlive(METRIC_PUSH_THREAD), "stop 先到后不得起推送线程")
         assertNull(registry.dispatchCoreAction(command(METRICS_NOW)), "stop 先到后不得注册 metrics_now")
     }
@@ -123,7 +185,7 @@ class ServiceStopRaceTest {
         service.stop()
         service.start()
 
-        awaitBootstrap(bootstrap)
+        awaitBootstrap(bootstrap.get(WAIT_MS, TimeUnit.MILLISECONDS))
         assertFalse(threadAlive(CONFIG_STATE_THREAD), "stop 先到后不得起上报线程")
         assertNull(registry.dispatchCoreAction(command(CONFIG_PUSH)), "stop 先到后不得注册 config_push")
     }
@@ -171,8 +233,7 @@ class ServiceStopRaceTest {
     private fun command(action: String): BridgeCommand = BridgeCommand(action, "", "", "req-$action")
 
     /** readiness 在装配开始时触发。等实际装配线程退出后再校验注册或停止的结果。 */
-    private fun awaitBootstrap(bootstrap: CompletableFuture<Thread>) {
-        val thread = bootstrap.get(WAIT_MS, TimeUnit.MILLISECONDS)
+    private fun awaitBootstrap(thread: Thread) {
         thread.join(WAIT_MS)
         assertFalse(thread.isAlive, "装配线程未结束")
     }

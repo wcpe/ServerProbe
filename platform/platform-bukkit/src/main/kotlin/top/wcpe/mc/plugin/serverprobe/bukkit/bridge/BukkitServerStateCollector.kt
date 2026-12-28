@@ -80,29 +80,53 @@ object BukkitServerStateCollector {
     private fun worldsSection(folia: Boolean, regionStats: (String) -> WorldRegionStats?): Map<String, Any?> =
         ServerStateSupport.bounded(Bukkit.getWorlds().map { worldEntry(it, folia, regionStats) })
 
+    /** Folia 的未知计数显式写 null，只有普通 Bukkit 携带 seed。 */
+    internal sealed interface WorldEntry {
+        data class Folia(
+            val name: String,
+            val environment: String,
+            val difficulty: String,
+            val loadedChunks: Int?,
+            val entities: Int?,
+            val players: Int?,
+            val tileEntities: Int? = null,
+        ) : WorldEntry
+
+        data class Bukkit(
+            val name: String,
+            val environment: String,
+            val difficulty: String,
+            val loadedChunks: Int,
+            val entities: Int,
+            val tileEntities: Int,
+            val players: Int,
+            val seed: Long,
+        ) : WorldEntry
+    }
+
     /** Folia 全局线程只读世界元数据和已有的 region 汇总，不遍历区块、实体或玩家，也不等待区域线程。 */
-    internal fun worldEntry(w: World, folia: Boolean, regionStats: (String) -> WorldRegionStats?): Map<String, Any?> {
-        val entry = linkedMapOf<String, Any?>(
-            "name" to w.name,
-            "environment" to w.environment.name,
-            "difficulty" to runCatching { w.difficulty.name }.getOrDefault("?"),
-        )
+    internal fun worldEntry(w: World, folia: Boolean, regionStats: (String) -> WorldRegionStats?): WorldEntry {
+        val name = w.name
+        val environment = w.environment.name
+        val difficulty = runCatching { w.difficulty.name }.getOrDefault("?")
         if (folia) {
-            val stats = regionStats(w.name)
-            entry["loadedChunks"] = stats?.chunkCount
-            entry["entities"] = stats?.entityCount
-            entry["players"] = stats?.playerCount
-            // RegionStats 不提供方块实体数。与缺少采样的世界一样，保持未知。
-            entry["tileEntities"] = null
-            return entry
+            val stats = regionStats(name)
+            return WorldEntry.Folia(
+                name, environment, difficulty,
+                loadedChunks = stats?.chunkCount,
+                entities = stats?.entityCount,
+                players = stats?.playerCount,
+            )
         }
         val loadedChunks = runCatching { w.loadedChunks }.getOrNull()
-        entry["loadedChunks"] = loadedChunks?.size ?: -1
-        entry["entities"] = runCatching { w.entities.size }.getOrDefault(-1)
-        entry["tileEntities"] = loadedChunks?.sumOf { runCatching { it.tileEntities.size }.getOrDefault(0) } ?: -1
-        entry["players"] = runCatching { w.players.size }.getOrDefault(-1)
-        entry["seed"] = runCatching { w.seed }.getOrDefault(0L)
-        return entry
+        return WorldEntry.Bukkit(
+            name, environment, difficulty,
+            loadedChunks = loadedChunks?.size ?: -1,
+            entities = runCatching { w.entities.size }.getOrDefault(-1),
+            tileEntities = loadedChunks?.sumOf { runCatching { it.tileEntities.size }.getOrDefault(0) } ?: -1,
+            players = runCatching { w.players.size }.getOrDefault(-1),
+            seed = runCatching { w.seed }.getOrDefault(0L),
+        )
     }
 
     /**

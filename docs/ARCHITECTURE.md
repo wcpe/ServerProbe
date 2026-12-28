@@ -134,6 +134,8 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 
 `FoliaObservedRegionService` 经 `ThreadedRegionizer.computeForAllRegions`（读锁保护、任意线程安全）枚举全部 region，采集 `RegionStats` 计数（实体/玩家/区块）及存活标识。仅有玩家的 region 需要中心坐标及 `RegionScheduleHandle` 原生 `TickData` 的 1m 窗口报告；报告计算移到枚举读锁之外。实现位于独立子模块 `platform-bukkit-folia`（Java 17 编译，compileOnly `cn.allinmc:folia-server`/`folia-api`）：枚举、TickData、RegionStats 访问走编译期直编的 `threadedregions` 补丁类型（跨映射同名），唯一必须穿过 `net.minecraft` 的「世界句柄与中心区块坐标」由 `FoliaRegionBridge` 在运行时按实际成员解析——同一份字节码兼容 Mojang/Spigot 等任意映射，不再按映射系拆变体。运行时按 `Folia.isFolia` 经 `Class.forName` 装配——按名加载只是平台隔离手段，加载后接口内调用走普通虚方法分派。
 
+实时世界计数与历史曲线分开保存。每轮采样一起发布所有世界的玩家、区块和实体数，每次状态查询只读取一轮。普通采样失败立即撤下旧计数并在下一轮重试，链接错误会停止采样。从采样开始算满三个采样周期（3 秒）仍未更新时，计数同样失效。Folia 的 `query_state` 保留世界元数据，缺测计数返回 `null`，实测为零时返回 `0`。
+
 `FoliaRegionTickBuffer` 只用有玩家的 region 刷新明细。首次观测或中心区块变化时分配递增的 `regionSequence`；仍在枚举中但不再有玩家的 region 距最后观测超过 `folia.observed-region-expire-seconds`（默认 60 秒）后自然过期。合并、拆分或卸载后不再枚举到的 id 则由 `retainAlive` 直接移除，与旧窗口一律自然过期的原设计有别。`ObservedRegionMetrics` 提供世界、原始 id、序号、坐标、玩家、实体、区块和样本计数及 TPS/MSPT avg/p95/p99；p95/p99 为按 `SegmentData.count()` 归位的最差 5%/1% 段均值，非精确分位。`ObservedRegionWorldMetrics` 仅汇总当前已观测 region，不回填全局值。
 
 同一快照由 `/probe tps`、Prometheus、Web 总览和 FR-08 `ServerProbeApi.read()` 读取；全局 TPS/MSPT 使用 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度（不含各 region 的计算负载），逐 region 明细独立成段，region 序列指标绝不回填全局行。映射相关的世界句柄、regionizer 和中心区块坐标由 `FoliaRegionBridge` 运行时解析，详见 [ADR-0033](adr/0033-folia-global-region-and-mapping-agnostic-bridge.md)；实现与真实验收证据见 [FR-12 规格](specs/folia-observed-regions.md) 和 [ADR-23](adr/0023-folia-current-region-identity.md)。
@@ -332,6 +334,8 @@ LocalListenerGate  ── 托管默认关断 metrics/web/mcp，仅本机显式�
 ```
 
 主线程零阻塞：所有判定、装配、应用、推送都在后台/池线程；`config_push` 由桥的命令池执行，自检等待有硬上限。
+
+桥的引导线程首次最多等待 5 秒。判定超时且本地桥已启用、地址和凭据齐全时，仍可先按本地配置连接。缺少这些条件时，引导线程继续等待判定，托管身份就绪后自动连接。确认独立模式且没有可用配置时退出，停机时中断等待。指标上报、配置同步和桥接 MCP 也等待模式判定完成，各自的开关仍然生效。
 
 ### 14.3 失败语义
 

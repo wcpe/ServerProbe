@@ -5,6 +5,7 @@ import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCapabilities
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommandRegistry
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
+import top.wcpe.mc.plugin.serverprobe.core.control.awaitModeDecision
 import top.wcpe.mc.plugin.serverprobe.core.control.ProbeMode
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
@@ -65,7 +66,7 @@ class McpBridgeService {
     private val lifecycleLock = Any()
 
     /** 等模式判定；单测可替换，以便确定性地验证"stop 先到"的时序（生产永远用真实现）。 */
-    internal var modeReadiness: (Long) -> Unit = { timeoutMs -> modeService.awaitReady(timeoutMs) }
+    internal var modeReadiness: (Long) -> Boolean = { timeoutMs -> modeService.awaitReady(timeoutMs) }
 
     /** 启动装配（`@PostEnable`）：只起后台线程，判定与装配均在后台完成。 */
     @PostEnable
@@ -106,7 +107,7 @@ class McpBridgeService {
         if (!ProbeConfig.awaitLoaded()) {
             ProbeLogger.warn("MCP 装配等待配置就绪超时，将按当前可见值判断 mcp.enabled")
         }
-        modeReadiness(BOOTSTRAP_WAIT_MS)
+        if (!awaitModeDecision(modeReadiness) { stopping }) return
         if (modeService.mode() != ProbeMode.MANAGED) {
             ProbeLogger.info("独立模式：MCP 仅保留由 mcp.enabled 控制的本地端点，不经插件桥暴露")
             return
@@ -156,9 +157,6 @@ class McpBridgeService {
 
         /** 装配线程名（便于线上排查）。 */
         private const val THREAD_NAME = "ServerProbe-McpBridge"
-
-        /** 等托管模式判定的上限（毫秒）：与其它托管组件保持同一口径。 */
-        private const val BOOTSTRAP_WAIT_MS = 5_000L
 
         /** `core.mcp` 动作名（协议规格 §3.6 旁路：MCP 经桥）。 */
         private const val ACTION_MCP = "mcp"

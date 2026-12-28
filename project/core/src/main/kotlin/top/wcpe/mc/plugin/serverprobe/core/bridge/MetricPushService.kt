@@ -4,6 +4,7 @@ import top.wcpe.mc.plugin.serverprobe.api.ProbeReadApi
 import top.wcpe.mc.plugin.serverprobe.api.bridge.BridgeCommandResult
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
+import top.wcpe.mc.plugin.serverprobe.core.control.awaitModeDecision
 import top.wcpe.mc.plugin.serverprobe.core.control.ProbeMode
 import top.wcpe.mc.plugin.serverprobe.core.json.Json
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
@@ -80,7 +81,7 @@ class MetricPushService {
     private val startLock = Any()
 
     /** 等模式判定；单测可替换，以便确定性地验证"stop 先到"的时序（生产永远用真实现）。 */
-    internal var modeReadiness: (Long) -> Unit = { timeoutMs -> modeService.awaitReady(timeoutMs) }
+    internal var modeReadiness: (Long) -> Boolean = { timeoutMs -> modeService.awaitReady(timeoutMs) }
 
     /** 推送后台线程；未启动时为 null。 */
     @Volatile
@@ -108,7 +109,7 @@ class MetricPushService {
      * 独立模式下直接返回：指标上行是控制面专属能力，独立模式的桥只做业务转发。
      */
     private fun bootstrap() {
-        modeReadiness(BOOTSTRAP_WAIT_MS)
+        if (!awaitModeDecision(modeReadiness) { stopping }) return
         if (modeService.mode() != ProbeMode.MANAGED) {
             ProbeLogger.info("独立模式：指标不向插件桥上行（上行端点在托管模式下才启用）")
             return
@@ -234,9 +235,6 @@ class MetricPushService {
 
         /** 装配线程名（等模式判定，与推送线程分开以区分线上堆栈）。 */
         private const val BOOT_THREAD_NAME = "ServerProbe-MetricPushBoot"
-
-        /** 等托管模式判定的上限（毫秒）：与其它托管组件保持同一口径。 */
-        private const val BOOTSTRAP_WAIT_MS = 5_000L
 
         /** stop 时等推送线程退出的上限（毫秒）：daemon 线程即使未退出也不会阻碍 JVM 退出。 */
         private const val STOP_JOIN_MS = 1_000L

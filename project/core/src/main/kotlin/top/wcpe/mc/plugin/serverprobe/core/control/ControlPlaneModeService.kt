@@ -67,12 +67,12 @@ class ControlPlaneModeService {
      * 等待模式判定完成（供桥的后台线程调用）。
      *
      * @param timeoutMs 最长等待毫秒数。
-     * @return true 表示判定已完成（无论结论是什么）；false 表示等待超时。
+     * @return true 表示判定已完成（无论结论是什么）；false 表示等待超时或被中断。
      */
     fun awaitReady(timeoutMs: Long): Boolean = try {
         ready.await(timeoutMs, TimeUnit.MILLISECONDS)
     } catch (e: InterruptedException) {
-        // 等待被中断:恢复中断标志,按"未就绪"处理(调用方据此按独立模式继续,不阻塞)
+        // 恢复中断标志，等待方据此区分停机取消和普通超时。
         Thread.currentThread().interrupt()
         false
     }
@@ -125,7 +125,7 @@ class ControlPlaneModeService {
             resetToStandalone()
             ControlPlaneRuntime.markIdentityPresent(identityPresent)
         } finally {
-            // 无论结论如何都必须放行:等待方(桥线程)据此继续,超时则按独立模式走
+            // 无论结论如何都必须放行，等待方据此区分独立模式和判定未完成。
             ready.countDown()
         }
     }
@@ -233,6 +233,21 @@ class ControlPlaneModeService {
         private const val EVENT_IDENTITY_MIGRATED = "identity_migrated"
     }
 }
+
+/**
+ * 托管组件只在确有判定结论后装配。超时表示仍在读身份，不能据此认定为独立模式。
+ * 在各自的后台线程上分段等判定信号，停机或中断时取消，避免长期持有已经卸载的插件。
+ */
+internal fun awaitModeDecision(modeReadiness: (Long) -> Boolean, stopping: () -> Boolean): Boolean {
+    do {
+        val ready = modeReadiness(MODE_WAIT_SLICE_MS)
+        if (stopping() || Thread.currentThread().isInterrupted) return false
+    } while (!ready)
+    return true
+}
+
+/** 未持有装配线程句柄的服务在此间隔内复查停机标志（毫秒）。 */
+private const val MODE_WAIT_SLICE_MS = 250L
 
 /**
  * 托管模式下反向 WS 的连接目标（由身份文件派生）。
