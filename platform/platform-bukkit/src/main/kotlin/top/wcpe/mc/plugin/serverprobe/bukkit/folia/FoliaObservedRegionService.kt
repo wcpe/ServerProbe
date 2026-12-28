@@ -9,6 +9,8 @@ import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
+import java.util.Collections
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -48,9 +50,14 @@ class FoliaObservedRegionService {
     /** region 读取器；由独立子模块提供实现，非 Folia 或装配失败时为 null。 */
     private var reader: FoliaRegionReader? = null
 
-    /** 世界实体/区块/玩家汇总（按世界名）；供世界采集器替代 Folia 下硬编码的 -1。 */
+    /** 采样时间与各世界的计数作为一个整体发布，读者只会看到完整的一轮。 */
+    private data class WorldStatsSample(val startedAtNanos: Long, val byWorld: Map<String, WorldRegionStats>)
+
     @Volatile
-    private var worldStats: Map<String, WorldRegionStats> = emptyMap()
+    private var worldStats: WorldStatsSample? = null
+
+    /** 与原生 tick 报告共用单调时钟，避免系统校时影响采样时效。 */
+    internal var nanoTime: () -> Long = System::nanoTime
 
     /** 启动周期枚举采样（仅 Folia）。 */
     @PostConstruct
@@ -86,6 +93,7 @@ class FoliaObservedRegionService {
     @PreDestroy
     fun stop() {
         stopped.set(true)
+        worldStats = null
         samplerThread?.interrupt()
         samplerThread = null
     }
@@ -97,35 +105,19 @@ class FoliaObservedRegionService {
         ObservedRegionSnapshot(emptyList(), emptyList())
     }
 
-    /**
-     * 返回指定世界的 region 汇总实体/区块/玩家数；无数据时为 null。
-     *
-     * 供 [top.wcpe.mc.plugin.serverprobe.bukkit.collector.BukkitWorldCollector] 在 Folia 下
-     * 替代实体/方块实体的 -1（N/A）占位。
-     */
-    fun worldRegionStats(worldName: String): WorldRegionStats? = worldStats[worldName]
+    /** 每次查询只取一轮实时计数。采样线程卡住时也要过期，不沿用历史曲线的保留窗口。 */
+    internal fun worldStatsSnapshot(): Map<String, WorldRegionStats> {
+        val sample = worldStats ?: return emptyMap()
+        if (stopped.get() || nanoTime() - sample.startedAtNanos >= WORLD_STATS_MAX_AGE_NANOS) return emptyMap()
+        return sample.byWorld
+    }
+
+    /** 返回指定世界的实时汇总。无数据或已过期时为 null。 */
+    fun worldRegionStats(worldName: String): WorldRegionStats? = worldStatsSnapshot()[worldName]
 
     /** 周期采样循环：枚举所有世界 region → 喂入 buffer + 汇总世界统计。 */
     private fun sampleLoop() {
-        while (!stopped.get()) {
-            var circuitBroken = false
-            runCatching { sampleOnce() }.onFailure { error ->
-                if (error is LinkageError) {
-                    // 链接失败（服务端成员漂移/映射错配）是不可自愈的部署事实：
-                    // 熔断退出采样线程，一次性告警，避免每秒刷屏。
-                    circuitBroken = true
-                    ProbeLogger.warn(
-                        "Folia region 采样链路失败（region 指标降级 N/A，不再重试）：${error.javaClass.simpleName}: ${error.message}"
-                    )
-                } else {
-                    ProbeLogger.warn("Folia region 采样失败（已降级继续）：${error.javaClass.simpleName}: ${error.message}")
-                }
-            }
-            if (circuitBroken) {
-                // 熔断后旧汇总已失去时效，必须同步失效，避免世界采集器永久上报历史值。
-                worldStats = emptyMap()
-                return
-            }
+        while (!stopped.get() && sampleOnce()) {
             try {
                 Thread.sleep(SAMPLE_PERIOD_MS)
             } catch (interrupted: InterruptedException) {
@@ -135,11 +127,25 @@ class FoliaObservedRegionService {
         }
     }
 
-    /** 执行一次全量枚举采样。 */
-    private fun sampleOnce() {
-        val access = reader ?: return
+    /** 失败立即撤下旧计数。普通错误下轮重试，链接错误熔断退出。 */
+    private fun sampleOnce(): Boolean {
+        val error = runCatching { worldStats = collectWorldStats() }.exceptionOrNull() ?: return true
+        worldStats = null
+        if (error is LinkageError) {
+            ProbeLogger.warn(
+                "Folia region 采样链路失败（region 指标降级 N/A，不再重试）：${error.javaClass.simpleName}: ${error.message}"
+            )
+            return false
+        }
+        ProbeLogger.warn("Folia region 采样失败（已降级继续）：${error.javaClass.simpleName}: ${error.message}")
+        return true
+    }
+
+    /** 从枚举开始计时，耗时过长的采样即使最终完成也不能看作新数据。 */
+    private fun collectWorldStats(): WorldStatsSample? {
+        val access = reader ?: return null
         val nowMs = System.currentTimeMillis()
-        val nowNanos = System.nanoTime()
+        val nowNanos = nanoTime()
         val aliveIds = HashSet<Long>()
         val worldAggregate = HashMap<String, StatsAccumulator>()
 
@@ -183,7 +189,7 @@ class FoliaObservedRegionService {
         }
 
         buffer.retainAlive(aliveIds)
-        worldStats = worldAggregate.mapValues { it.value.toStats() }
+        return WorldStatsSample(nowNanos, Collections.unmodifiableMap(worldAggregate.mapValues { it.value.toStats() }))
     }
 
     /** 世界实体/区块/玩家汇总的累加器。 */
@@ -206,6 +212,9 @@ class FoliaObservedRegionService {
 
         /** 枚举采样周期（毫秒）。region 统计每 tick 刷新，1s 周期足够捕捉变化且开销可控。 */
         private const val SAMPLE_PERIOD_MS = 1_000L
+
+        /** 容忍短暂调度抖动，满三个采样周期未刷新即视为缺测。 */
+        private val WORLD_STATS_MAX_AGE_NANOS = TimeUnit.MILLISECONDS.toNanos(3 * SAMPLE_PERIOD_MS)
     }
 }
 

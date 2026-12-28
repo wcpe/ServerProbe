@@ -8,18 +8,33 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.ValueSource
+import taboolib.module.configuration.Configuration
 import top.wcpe.mc.plugin.serverprobe.core.config.BridgeConfigSource
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfigBridgeConfigSource
 import top.wcpe.mc.plugin.serverprobe.core.control.BridgeTarget
+import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneIdentity
+import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneRuntime
+import top.wcpe.mc.plugin.serverprobe.core.control.LocalListenerGate
+import top.wcpe.mc.plugin.serverprobe.core.control.ProbeMode
+import top.wcpe.mc.plugin.serverprobe.core.testsupport.DelayedModeDecision
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.channels.ServerSocketChannel
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 桥客户端启动期的两个行为契约。
+ * 桥客户端启动期的行为契约。
  *
  * 1. **启用线程不阻塞**：`@PostEnable` 跑在主线程，旧实现里 `doStart()` 会同步等模式判定（上限 5s），
  *    失败回滚再叠 4s —— 直接违反“主线程禁止阻塞 IO/长等待”的红线。
@@ -28,15 +43,21 @@ import java.util.concurrent.TimeUnit
  */
 class BridgeClientStartupTest {
 
+    private val initialCapabilities = BridgeCapabilities.snapshot()
+
     @BeforeEach
     fun setUp() {
         ProbeConfig.conf = testConfiguration(mapOf("bridge.enabled" to false))
         ControlPlaneRuntime.reset()
+        LocalListenerGate.clearBoundForTest()
     }
 
     @AfterEach
     fun tearDown() {
+        (BridgeCapabilities.snapshot() - initialCapabilities).forEach(BridgeCapabilities::removeCapability)
+        ProbeConfig.conf = testConfiguration()
         ControlPlaneRuntime.reset()
+        LocalListenerGate.clearBoundForTest()
     }
 
     /** 引导阶段还在读取配置时，调用 start 的线程已返回。 */
@@ -57,11 +78,158 @@ class BridgeClientStartupTest {
             val worker = bootstrap.get(5, TimeUnit.SECONDS)
             assertNotSame(Thread.currentThread(), worker)
             assertTrue(worker.isAlive)
+            // 本用例验证启用线程不会阻塞，让测试用的配置读取正常返回后再停机。
+            release.countDown()
+            worker.join(STOP_SETTLE_MS)
+            assertFalse(worker.isAlive)
         } finally {
             release.countDown()
             client.stop()
         }
-        assertFalse(bootstrap.get().isAlive)
+    }
+
+    /** 首次等待超时后才发布身份，必须无需第二次 start 就能向托管地址发送首帧。 */
+    @ParameterizedTest
+    @CsvSource("false, '', ''", "true, '', local", "true, ws://127.0.0.1:9/ws, ''")
+    fun `本地桥关闭或配置不全时仍能等到托管身份`(enabled: Boolean, url: String, token: String) {
+        verifyConnection { client, endpoint ->
+            configureLocalBridge(enabled, url, token)
+            val ready = CountDownLatch(1)
+            val decision = DelayedModeDecision { timeoutMs -> ready.await(timeoutMs, TimeUnit.MILLISECONDS) }
+            client.modeReadiness = decision::awaitReady
+            client.start()
+            assertTrue(decision.awaitRetry().isAlive)
+            assertNull(client.senderStatus(), "判定未完成时不能提前创建发送器")
+            val identity = ControlPlaneIdentity(1, "fixture", endpoint, "managed", "opaque", emptyList(), "")
+            ControlPlaneRuntime.publish(ProbeMode.MANAGED, identity)
+            ready.countDown()
+        }
+    }
+
+    /** 两个目标均可用时，首轮超时不能让托管能力落在本地残留的连接上。 */
+    @Test
+    fun `判定晚到且本地配置完整时只连接托管目标`() {
+        ServerSocketChannel.open().use { legacy ->
+            legacy.socket().bind(InetSocketAddress("127.0.0.1", 0))
+            legacy.configureBlocking(false)
+            verifyConnection { client, endpoint ->
+                configureLocalBridge(true, "ws://127.0.0.1:${legacy.socket().localPort}/ws", "local")
+                val ready = CountDownLatch(1)
+                val decision = DelayedModeDecision { ready.await(it, TimeUnit.MILLISECONDS) }
+                client.modeReadiness = decision::awaitReady
+                client.start()
+                decision.awaitRetry()
+                assertNull(client.senderStatus())
+                val identity = ControlPlaneIdentity(1, "fixture", endpoint, "managed", "opaque", emptyList(), "")
+                ControlPlaneRuntime.publish(ProbeMode.MANAGED, identity)
+                ready.countDown()
+            }
+            legacy.accept().use { assertNull(it, "不能连接本地残留的地址") }
+        }
+    }
+
+    /** 立即或延迟确认为独立模式后，配置完整的独立桥都能正常连接。 */
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `判定独立模式后使用本地配置`(immediate: Boolean) {
+        verifyConnection { client, endpoint ->
+            configureLocalBridge(true, endpoint, "local")
+            val decision = DelayedModeDecision { true }
+            client.modeReadiness = { immediate || decision.awaitReady(it) }
+            client.start()
+        }
+    }
+
+    /** 托管握手不能在配置就绪后再次清空共享视图，独立模式仍需重读本地凭证。 */
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `桥只在独立模式下重读本地连接配置`(managed: Boolean) {
+        val reloads = AtomicInteger()
+        verifyConnection { client, endpoint ->
+            configureLocalBridge(!managed, endpoint, "local")
+            ProbeConfig.conf = object : Configuration by ProbeConfig.conf {
+                override fun reload() {
+                    reloads.incrementAndGet()
+                }
+            }
+            assertTrue(ProbeConfig.awaitLoaded())
+            assertEquals(1, reloads.get())
+            if (managed) {
+                val identity = ControlPlaneIdentity(1, "fixture", endpoint, "managed", "opaque", emptyList(), "")
+                ControlPlaneRuntime.publish(ProbeMode.MANAGED, identity)
+            }
+            client.modeReadiness = { true }
+            client.start()
+        }
+        assertEquals(if (managed) 1 else 2, reloads.get())
+    }
+
+    /** 模式明确后不应继续重试本地关闭的桥。 */
+    @Test
+    fun `超时后确认为独立模式且本地桥关闭时结束引导`() {
+        val client = BridgeClient()
+        val decision = DelayedModeDecision { true }
+        client.modeReadiness = decision::awaitReady
+        try {
+            client.start()
+            val worker = decision.awaitRetry()
+            worker.join(STOP_SETTLE_MS)
+            assertFalse(worker.isAlive)
+            assertNull(client.senderStatus())
+        } finally {
+            client.stop()
+        }
+    }
+
+    /** 第二次等待走真实的判定服务，停机必须在模式未决时直接唤醒并回收引导线程。 */
+    @Test
+    fun `停机取消超时后的模式等待`() {
+        val client = BridgeClient()
+        client.modeService = ControlPlaneModeService()
+        val decision = DelayedModeDecision(client.modeService::awaitReady)
+        client.modeReadiness = decision::awaitReady
+        val worker = try {
+            client.start()
+            decision.awaitRetry()
+        } finally {
+            client.stop()
+        }
+        assertFalse(worker.isAlive)
+        assertNull(client.senderStatus())
+    }
+
+    /** 使用真实配置读取路径，禁用磁盘队列并固定实例标识。 */
+    private fun configureLocalBridge(enabled: Boolean, url: String, token: String) {
+        ProbeConfig.conf = testConfiguration(
+            mapOf(
+                "bridge.enabled" to enabled,
+                "bridge.url" to url,
+                "bridge.token" to token,
+                "bridge.instance" to "standalone",
+                "bridge.line.spill-enabled" to false,
+            ),
+        )
+    }
+
+    /** 仅在回环地址上完成握手，收到首个文本帧后先停桥再关对端，避免进入重连退避。 */
+    private fun verifyConnection(start: (BridgeClient, String) -> Unit) {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5_000
+            val client = BridgeClient()
+            client.commandRegistry = BridgeCommandRegistry()
+            client.modeService = ControlPlaneModeService()
+            var peer: Socket? = null
+            try {
+                start(client, "ws://127.0.0.1:${server.localPort}/ws")
+                peer = server.accept()
+                peer.soTimeout = 5_000
+                peer.respondToHandshake("101 Switching Protocols")
+                assertEquals(0x81, peer.getInputStream().read(), "桥应在握手后发出首帧")
+            } finally {
+                client.stop()
+                peer?.close()
+            }
+        }
     }
 
     /** 判定晚于启动落地时，后续取目标必须能补上（而不是把 null 定论到底）。 */

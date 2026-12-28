@@ -470,7 +470,7 @@ economy	7
 
 | 配置键 | 默认 | 作用 |
 | --- | --- | --- |
-| `serverops.write-enabled` | `false` | 写动作总闸。**为 false 时能力清单照常声明全部动作,但运行期任何写调用一律拒绝**(`OPERATION_DISABLED`),读动作不受影响。 |
+| `serverops.write-enabled` | `false` | 写动作总闸。关闭时，能力清单仍声明平台支持的动作。探针拒绝写入并返回 `UNSUPPORTED`，读动作不受影响。 |
 | `serverops.command-execute-enabled` | `false` | 额外放开 `command.execute`(以控制台身份执行任意命令)。**只有 `write-enabled=true` 时生效**;单独打开无效。 |
 
 > 两类键都是**禁止远程下发**档(见托管模式):只能由实例本机 `config.yml` 打开,控制面无法远程开启。
@@ -517,7 +517,7 @@ economy	7
 
 - 动作在主线程执行;超时后**尚未开始的会取消**,**已开始的**返回 `OPERATION_IN_PROGRESS` 与 `operationId`,后续用 `operation.status` 查最终结果。
 - `metadata` 经业务路由与桥回执端到端透传,面板可据此展示耗时与子步骤。
-- Folia 上依赖 region 私有状态的动作(如 `chunk.heat` 类)显式拒绝,不做跨 region 聚合。
+- Folia 的能力清单会排除需要读取或修改区域私有状态的动作，包括 `players`、`whitelist` 和 `chunk.heat`。即使客户端仍持有旧清单，直接调用这些动作也会收到 `UNSUPPORTED`。
 
 #### 配置在线编辑的落盘保证
 

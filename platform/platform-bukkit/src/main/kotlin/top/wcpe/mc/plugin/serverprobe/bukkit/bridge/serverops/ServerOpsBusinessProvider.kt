@@ -284,11 +284,16 @@ class ServerOpsBusinessProvider : BusinessProvider {
         return ServerOpsMainThread.call("玩家治理") { ServerOpsControl.playerAction(action, player, reason) }
     }
 
-    /*
-     * 能力清单必须进程内稳定：桥在注册期缓存 manifest 指纹，运行期开关变化不能让清单漂移。
-     * 写动作是否可执行仍由 dispatch 前的本机开关实时裁决；清单表达「支持什么」，不是「当前允许什么」。
+    /**
+     * 清单按平台过滤，避免在 Folia 上公布需要访问区域私有状态的动作。
+     * 桥会缓存清单指纹，运行期写入开关仍只在派发时检查。
      */
-    private fun actions(): List<ActionSpec> = allActions()
+    private fun actions(): List<ActionSpec> = allActions().filter { spec ->
+        when (spec.risk) {
+            RiskLevel.READ -> ServerOpsFoliaPolicy.canRead(spec.name)
+            else -> ServerOpsFoliaPolicy.canWrite(spec.name)
+        }
+    }
 
     private fun allActions(): List<ActionSpec> = listOf(
         ActionSpec.read(ACTION_STATUS, "服务器总览：版本、在线、TPS/MSPT、内存、世界、插件"),

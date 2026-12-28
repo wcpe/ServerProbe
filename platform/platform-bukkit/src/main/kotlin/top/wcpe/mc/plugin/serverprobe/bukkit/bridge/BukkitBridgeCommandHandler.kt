@@ -5,6 +5,8 @@ import org.bukkit.Bukkit
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.common.platform.function.submit
+import taboolib.platform.Folia
+import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaObservedRegionService
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommand
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommandHandler
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommandRegistry
@@ -41,17 +43,18 @@ class BukkitBridgeCommandHandler : BridgeCommandHandler {
     @Inject
     lateinit var registry: BridgeCommandRegistry
 
+    @Inject(required = false)
+    lateinit var foliaRegions: FoliaObservedRegionService
+
     /**
-     * 依赖注入完成后做平台门并自注册。
-     *
-     * 仅 Bukkit 端、且插件桥开启时注册:独立使用探针(桥关闭)或代理端不应承接子服治理。
+     * 托管身份在后台加载，可能晚于 IOC。此时只预留快照入口，收到命令时再确认桥已启用。
+     * 旧的玩家治理动作保留原有启动门禁，不随快照一起放开。
      */
     @PostConstruct
     fun register() {
         if (Platform.CURRENT != Platform.BUKKIT) return
-        if (!ProbeConfig.bridgeEnabled()) return
-        registry.register(this)
-        ProbeLogger.info("Bukkit 治理执行器已启用(插件桥治理:踢/封/解封/白名单/在线列表)")
+        registry.register(forBridge(this, ProbeConfig::bridgeEnabled))
+        ProbeLogger.info("Bukkit 服务器状态查询入口已注册")
     }
 
     /**
@@ -101,7 +104,11 @@ class BukkitBridgeCommandHandler : BridgeCommandHandler {
      * 已在主线程内([dispatch] 经 submit 切回),[BukkitServerStateCollector] 做一次性只读快照(有界、绝不抛),
      * 整段状态 JSON 放入 [BridgeCommandResult.output],由 Worker 透传前端「服务器状态」tab。
      */
-    private fun queryState(): BridgeCommandResult = BridgeCommandResult.ok(BukkitServerStateCollector.collectJson())
+    private fun queryState(): BridgeCommandResult {
+        val folia = Folia.isFolia
+        val stats = if (folia && ::foliaRegions.isInitialized) foliaRegions.worldStatsSnapshot() else emptyMap()
+        return BridgeCommandResult.ok(BukkitServerStateCollector.collectJson(folia, stats::get))
+    }
 
     /** 踢出本服在线玩家;不在线视为成功(目标已不在本服)。 */
     private fun kick(name: String, reason: String): BridgeCommandResult {
@@ -160,7 +167,19 @@ class BukkitBridgeCommandHandler : BridgeCommandHandler {
         return BridgeCommandResult.ok("白名单 ${names.size} 名: ${names.joinToString(", ")}")
     }
 
-    private companion object {
+    internal companion object {
+
+        internal fun forBridge(handler: BridgeCommandHandler, enabled: () -> Boolean): BridgeCommandHandler {
+            if (enabled()) return handler
+            return object : BridgeCommandHandler {
+                override fun handle(command: BridgeCommand): BridgeCommandResult =
+                    if (command.action == ACTION_QUERY_STATE && enabled()) {
+                        handler.handle(command)
+                    } else {
+                        BridgeCommandResult.fail("本平台未实现治理执行")
+                    }
+            }
+        }
 
         /** 切回主线程执行的同步等待上限(秒);须小于 Worker 侧 5s 超时,留网络余量。 */
         private const val SYNC_TIMEOUT_SECONDS = 3L

@@ -10,6 +10,7 @@ import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeFrames
 import top.wcpe.mc.plugin.serverprobe.core.bridge.ConfigStateReporter
 import top.wcpe.mc.plugin.serverprobe.core.bridge.UplinkOutcome
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
+import top.wcpe.mc.plugin.serverprobe.core.control.awaitModeDecision
 import top.wcpe.mc.plugin.serverprobe.core.control.ProbeMode
 import top.wcpe.mc.plugin.serverprobe.core.json.Json
 import top.wcpe.mc.plugin.serverprobe.core.orchestrator.MetricOrchestrator
@@ -79,7 +80,7 @@ class ManagedConfigService {
     private val lifecycleLock = Any()
 
     /** 等模式判定；单测可替换，以便确定性地验证"stop 先到"的时序（生产永远用真实现）。 */
-    internal var modeReadiness: (Long) -> Unit = { timeoutMs -> modeService.awaitReady(timeoutMs) }
+    internal var modeReadiness: (Long) -> Boolean = { timeoutMs -> modeService.awaitReady(timeoutMs) }
 
     /** 上报线程运行标志。 */
     private val reporting = AtomicBoolean(false)
@@ -139,7 +140,7 @@ class ManagedConfigService {
 
     /** 等模式判定 → 按模式装配 → 起上报线程（后台线程）。 */
     private fun bootstrap() {
-        modeReadiness(BOOTSTRAP_WAIT_MS)
+        if (!awaitModeDecision(modeReadiness) { stopping }) return
         val mode = modeService.mode()
         // 装配与停止同一把锁：stop 先到时不再注册动作、不再起上报线程（否则停服后还在周期上报）
         synchronized(lifecycleLock) {
@@ -351,14 +352,6 @@ class ManagedConfigService {
 
         /** `config_push` 动作名（协议规格 §3.4.1）。 */
         private const val ACTION_CONFIG_PUSH = "config_push"
-
-        /**
-         * 等待托管模式判定的上限（毫秒）。
-         *
-         * 与桥的等待取值一致：判定只做小文件读取，正常毫秒级完成；设上限只为极端情况下
-         * 不把装配线程永久卡住——超时即按"非托管"处理（等于不启用配置链路，保守且无副作用）。
-         */
-        private const val BOOTSTRAP_WAIT_MS = 5_000L
 
         /** stop 时等上报线程退出的上限（毫秒）：daemon 线程即使未退出也不会阻碍 JVM 退出。 */
         private const val STOP_JOIN_MS = 1_000L
