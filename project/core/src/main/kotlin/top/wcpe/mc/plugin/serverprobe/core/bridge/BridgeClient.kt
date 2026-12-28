@@ -314,7 +314,7 @@ class BridgeClient {
     /**
      * 启动插件桥客户端（`@PostEnable`）。
      *
-     * **启用线程只做“起一条引导线程”**：判断与装配包含等模式判定（每次最多 5s）与失败回滚（多线程 join），
+     * **启用线程只做“起一条引导线程”**：判断与装配包含等模式判定（停机可取消）与失败回滚（多线程 join），
      * 放在启用线程上会直接阻塞服务器启动——项目红线是“主线程禁止阻塞 IO/长等待”。
      *
      * **整体绝不抛**：本方法由 IoC 的 `@PostEnable` 反射调用，那里只会记一行
@@ -811,8 +811,7 @@ class BridgeClient {
      */
     private fun resolveEndpoint(backoff: Long): ConnectionEndpoint? {
         ProbeConfigBridgeConfigSource.refreshFromDisk()
-        // 托管目标**每轮现取**（缓存命中即稳定）：判定可能晚于首次启动完成，
-        // 一次超时不能定论为“本场会话无桥”——托管部署的 bridge.* 已被自动迁移清空。
+        // 托管连接的地址和凭据必须来自同一个已判定的目标。
         val managed = currentManagedTarget()
         val url = managed?.endpoint ?: configSource.url()
         val token = managed?.credential ?: configSource.token()
@@ -1015,37 +1014,26 @@ class BridgeClient {
     }
 
     /**
-     * 只在引导线程等待。判定超时时，配置完整的独立桥仍可先行连接；若本地配置已经迁走，
-     * 保留引导线程等待下一次判定信号，否则连重连循环都不会启动，晚到的身份也就无人接收。
-     * 判定确认为独立模式后仍按本地开关和连接参数决定是否跳过，停机中断等待时直接退出。
+     * 所有托管能力与连接目标必须依据同一次判定。即使本地残留完整配置，也不能在判定
+     * 超时后先连接旧地址，否则稍后启用的托管能力可能被挂到该连接上。
+     * 仅在引导线程等待，停止时由 stop 中断。
      */
     private fun awaitConnectionTarget(settings: BridgeConfigSource): Boolean {
-        val ready = modeReadiness(BOOTSTRAP_WAIT_MS)
-        if (stopping || Thread.currentThread().isInterrupted) return false
+        if (!awaitModeDecision(modeReadiness) { stopping }) return false
         managedTarget = managedTargetProvider()
         if (managedTarget != null) return true
-
-        val enabled = settings.enabled()
-        if (enabled && settings.url().isNotEmpty() && settings.token().isNotEmpty()) return true
-        if (!ready) {
-            if (!awaitModeDecision(modeReadiness) { stopping }) return false
-            managedTarget = managedTargetProvider()
-            if (managedTarget != null) return true
-        }
-        if (enabled) {
-            ProbeLogger.warn("插件桥已开启但 bridge.url 或 bridge.token 为空,已跳过(请检查控制面下发的探针配置)")
-        } else {
+        if (!settings.enabled()) {
             ProbeLogger.info("插件桥未开启(bridge.enabled=false),已跳过反向 WS 连接")
+            return false
         }
-        return false
+        if (settings.url().isEmpty() || settings.token().isEmpty()) {
+            ProbeLogger.warn("插件桥已开启但 bridge.url 或 bridge.token 为空,已跳过(请检查控制面下发的探针配置)")
+            return false
+        }
+        return true
     }
 
-    /**
-     * 当前托管目标：缓存优先，未缓存则现取一次并缓存。
-     *
-     * [awaitConnectionTarget] 可能在模式判定超时后先按完整的独立配置启动，
-     * 此时后续重连仍需重新检查是否已有托管身份。
-     */
+    /** 当前托管目标，未缓存时重新读取，独立模式不缓存空值。 */
     internal fun currentManagedTarget(): BridgeTarget? {
         managedTarget?.let { return it }
         val resolved = runCatching { managedTargetProvider() }.getOrNull() ?: return null
@@ -1153,9 +1141,6 @@ class BridgeClient {
 
         /** 引导线程名：模式判定/装配/失败回滚全在这条 daemon 线程上，启用线程不参与。 */
         const val BOOT_THREAD_NAME = "ServerProbe-BridgeBoot"
-
-        /** 单次等待模式判定的上限（毫秒）。超时后检查是否有可用的独立配置。 */
-        private const val BOOTSTRAP_WAIT_MS = 5_000L
 
         /** 指标/状态类上行帧的 event 名（payload 自带协议字段，此处仅供帧分类用）。 */
         private const val UPLINK_EVENT = "uplink"

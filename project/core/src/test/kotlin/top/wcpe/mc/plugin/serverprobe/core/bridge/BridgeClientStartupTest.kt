@@ -23,8 +23,10 @@ import top.wcpe.mc.plugin.serverprobe.core.control.ProbeMode
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.DelayedModeDecision
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.channels.ServerSocketChannel
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -102,13 +104,36 @@ class BridgeClientStartupTest {
         }
     }
 
-    /** 本地配置齐全时保留原有超时回退，不能因判定慢而拖住可用的独立桥。 */
+    /** 两个目标均可用时，首轮超时不能让托管能力落在本地残留的连接上。 */
+    @Test
+    fun `判定晚到且本地配置完整时只连接托管目标`() {
+        ServerSocketChannel.open().use { legacy ->
+            legacy.socket().bind(InetSocketAddress("127.0.0.1", 0))
+            legacy.configureBlocking(false)
+            verifyConnection { client, endpoint ->
+                configureLocalBridge(true, "ws://127.0.0.1:${legacy.socket().localPort}/ws", "local")
+                val ready = CountDownLatch(1)
+                val decision = DelayedModeDecision { ready.await(it, TimeUnit.MILLISECONDS) }
+                client.modeReadiness = decision::awaitReady
+                client.start()
+                decision.awaitRetry()
+                assertNull(client.senderStatus())
+                val identity = ControlPlaneIdentity(1, "fixture", endpoint, "managed", "opaque", emptyList(), "")
+                ControlPlaneRuntime.publish(ProbeMode.MANAGED, identity)
+                ready.countDown()
+            }
+            legacy.accept().use { assertNull(it, "不能连接本地残留的地址") }
+        }
+    }
+
+    /** 立即或延迟确认为独立模式后，配置完整的独立桥都能正常连接。 */
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
-    fun `独立配置完整时判定完成或超时都能连接`(ready: Boolean) {
+    fun `判定独立模式后使用本地配置`(immediate: Boolean) {
         verifyConnection { client, endpoint ->
             configureLocalBridge(true, endpoint, "local")
-            client.modeReadiness = { ready }
+            val decision = DelayedModeDecision { true }
+            client.modeReadiness = { immediate || decision.awaitReady(it) }
             client.start()
         }
     }
