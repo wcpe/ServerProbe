@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
+import taboolib.module.configuration.Configuration
 import top.wcpe.mc.plugin.serverprobe.core.config.BridgeConfigSource
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfigBridgeConfigSource
@@ -30,6 +31,7 @@ import java.nio.channels.ServerSocketChannel
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 桥客户端启动期的行为契约。
@@ -136,6 +138,30 @@ class BridgeClientStartupTest {
             client.modeReadiness = { immediate || decision.awaitReady(it) }
             client.start()
         }
+    }
+
+    /** 托管握手不能在配置就绪后再次清空共享视图，独立模式仍需重读本地凭证。 */
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `桥只在独立模式下重读本地连接配置`(managed: Boolean) {
+        val reloads = AtomicInteger()
+        verifyConnection { client, endpoint ->
+            configureLocalBridge(!managed, endpoint, "local")
+            ProbeConfig.conf = object : Configuration by ProbeConfig.conf {
+                override fun reload() {
+                    reloads.incrementAndGet()
+                }
+            }
+            assertTrue(ProbeConfig.awaitLoaded())
+            assertEquals(1, reloads.get())
+            if (managed) {
+                val identity = ControlPlaneIdentity(1, "fixture", endpoint, "managed", "opaque", emptyList(), "")
+                ControlPlaneRuntime.publish(ProbeMode.MANAGED, identity)
+            }
+            client.modeReadiness = { true }
+            client.start()
+        }
+        assertEquals(if (managed) 1 else 2, reloads.get())
     }
 
     /** 模式明确后不应继续重试本地关闭的桥。 */

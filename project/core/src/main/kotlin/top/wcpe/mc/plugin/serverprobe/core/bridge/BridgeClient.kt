@@ -803,16 +803,15 @@ class BridgeClient {
     /**
      * 解析本轮连接目标。
      *
-     * 每轮都重读，故 token 轮换（或身份文件更新）后无需重启服务器；未配置时记一次断开并返回 null，
-     * 由调用方退避后重试。
+     * 独立模式每轮重读本地凭据，托管模式使用已判定的身份。未配置时由调用方退避后重试。
      *
      * @param backoff 本次断开记录的退避时长（仅用于状态快照）。
      * @return 连接目标；未配置时返回 null。
      */
     private fun resolveEndpoint(backoff: Long): ConnectionEndpoint? {
-        ProbeConfigBridgeConfigSource.refreshFromDisk()
-        // 托管连接的地址和凭据必须来自同一个已判定的目标。
         val managed = currentManagedTarget()
+        // reload 会先清空共享配置再解析。托管连接不需要本地凭据，避免 MCP 装配读到临时默认值。
+        if (managed == null) ProbeConfigBridgeConfigSource.refreshFromDisk()
         val url = managed?.endpoint ?: configSource.url()
         val token = managed?.credential ?: configSource.token()
         if (url.isEmpty() || token.isEmpty()) {
