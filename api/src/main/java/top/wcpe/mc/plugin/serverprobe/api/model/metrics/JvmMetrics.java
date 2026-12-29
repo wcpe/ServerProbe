@@ -50,6 +50,8 @@ public class JvmMetrics {
     long totalLoadedClassCount;
     /** 当前进程 CPU 占用率(0.0–1.0);为 -1.0 表示当前 JDK 不提供该指标。 */
     double processCpuLoad;
+    /** 最近采样窗口平均占用的逻辑核数。一个满载核为 1.0，首拍或计数器不可用时为 null。 */
+    Double processCpuCores;
     /** 系统整体 CPU 占用率(0.0–1.0);为 -1.0 表示当前 JDK 不提供该指标。 */
     double systemCpuLoad;
     /** JVM 运行时长(毫秒)。 */

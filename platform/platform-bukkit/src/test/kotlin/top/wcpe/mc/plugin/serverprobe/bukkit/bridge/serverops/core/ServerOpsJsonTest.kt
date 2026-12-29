@@ -7,9 +7,23 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ClassloaderEn
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.PluginDetailResult
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.PluginPermissionEntry
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.RuntimeServerSection
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.WhitelistResult
 
 /** serverops 生产编码边界的字面键回归。 */
 class ServerOpsJsonTest {
+
+    @Test
+    fun `面板可区分空名单和只读状态`() {
+        val empty = ServerOpsJson.encode(WhitelistResult(true, emptyList(), true, 0))
+        assertTrue(empty.contains("\"enabled\":true"), empty)
+        assertTrue(empty.contains("\"players\":[]"), empty)
+        assertTrue(empty.contains("\"readOnly\":true"), empty)
+        assertTrue(empty.contains("\"unresolvedCount\":0"), empty)
+        val editable = ServerOpsJson.encode(WhitelistResult(false, listOf("Alex"), false, 2))
+        assertTrue(editable.contains("\"players\":[\"Alex\"]"), editable)
+        assertTrue(editable.contains("\"readOnly\":false"), editable)
+        assertTrue(editable.contains("\"unresolvedCount\":2"), editable)
+    }
 
     @Test
     @DisplayName("带点号子权限与前缀权限在编码后都保留为字面键")

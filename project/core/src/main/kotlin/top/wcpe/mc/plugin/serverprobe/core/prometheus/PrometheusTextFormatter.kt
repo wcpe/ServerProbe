@@ -76,6 +76,7 @@ object PrometheusTextFormatter {
         )
         val sb = StringBuilder(2048)
         val writer = MetricWriter(sb, baseLabels)
+        if (snapshot.timestampMs > 0) writer.gauge("snapshot_timestamp_seconds", snapshot.timestampMs / MILLIS_PER_SECOND)
         appendJvm(writer, snapshot)
         snapshot.server?.let { appendServer(writer, it) }
         snapshot.proxy?.let { appendProxy(writer, it) }
@@ -166,6 +167,7 @@ object PrometheusTextFormatter {
         writer.counter("classes_loaded_total", jvm.totalLoadedClassCount.toDouble())
 
         // CPU 占用率(gauge,0.0–1.0);-1.0 表示当前 JDK 不提供,跳过
+        jvm.processCpuCores?.takeIf { it.isFinite() && it >= 0 }?.let { writer.gauge("process_cpu_cores", it) }
         writer.gaugeIfCpuAvailable("process_cpu_load", jvm.processCpuLoad)
         writer.gaugeIfCpuAvailable("system_cpu_load", jvm.systemCpuLoad)
 

@@ -1,5 +1,6 @@
 package top.wcpe.mc.plugin.serverprobe.core.collector
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -12,6 +13,17 @@ import org.junit.jupiter.api.Test
  * 不对 CPU 占用率、GC 次数等取值波动的指标做具体数值约束。
  */
 class JvmMetricsCollectorTest {
+
+    @Test
+    fun `进程纳秒增量不受单核配额影响，首拍与计数器缺失时重建基线`() {
+        val counts = listOf(100L, 200L, 450L, 450L, null, 800L, 10L, 60L, 70L).iterator()
+        val clock = listOf(0L, 100L, 200L, 300L, 400L, 500L, 600L, 700L, 700L).iterator()
+        val sampler = ProcessCpuSampler(counts::next, clock::next)
+        assertEquals(
+            listOf(null, 1.0, 2.5, 0.0, null, null, null, 0.5, null),
+            List(9) { sampler.sample() },
+        )
+    }
 
     /** collect() 应返回一份各核心字段满足基本不变量的快照。 */
     @Test

@@ -23,7 +23,7 @@ import top.wcpe.mc.plugin.serverprobe.core.json.Json
  * - `msptAvg` / `msptP95` 与 `/metrics` 的 `serverprobe_mspt_seconds` **同口径（秒）**：
  *   规格 §7.2 明确"秒 → 毫秒换算在 Worker 侧进行，保持原逻辑"，故探针侧不做换算。
  * - `uptimeSeconds` 取 JVM 运行时长（对应 `serverprobe_uptime_seconds`）。
- * - `heapUsed` / `heapMax` 为字节；`gcTimeMillis` 为毫秒；`cpuLoad` 为 0~1。
+ * - `heapUsed` / `heapMax` 为字节；`gcTimeMillis` 为毫秒；`processCpuLoad` 与兼容键 `cpuLoad` 为进程占比（0~1）。
  */
 object MetricSnapshotFrame {
 
@@ -74,7 +74,9 @@ object MetricSnapshotFrame {
      * | `serverprobe_players_online`（代理端回退 `proxy_players_online`） | [KEY_PLAYERS_ONLINE] |
      * | `serverprobe_heap_used_bytes` / `serverprobe_heap_max_bytes` | [KEY_HEAP_USED] / [KEY_HEAP_MAX] |
      * | `serverprobe_threads` | [KEY_THREADS] |
-     * | `serverprobe_system_cpu_load` | [KEY_CPU_LOAD] |
+     * | `serverprobe_snapshot_timestamp_seconds` | `timestampMs`（原始采样毫秒，保留重发时的时效） |
+     * | `serverprobe_process_cpu_cores` | `processCpuCores`（核数，由 Worker 结合宿主逻辑核数计算占比） |
+     * | `serverprobe_process_cpu_load` | [KEY_PROCESS_CPU_LOAD] / [KEY_CPU_LOAD] |
      * | `serverprobe_uptime_seconds` | [KEY_UPTIME_SECONDS] |
      * | `serverprobe_world_loaded_chunks` / `_entities` / `_tile_entities`{world=} | [KEY_WORLDS] |
      * | `serverprobe_gc_count_total` / `serverprobe_gc_time_seconds_total` 汇总 | [KEY_GC_COUNT_TOTAL] / [KEY_GC_TIME_MILLIS] |
@@ -87,6 +89,7 @@ object MetricSnapshotFrame {
         if (snapshot == null) {
             return metrics
         }
+        if (snapshot.timestampMs > 0) metrics["timestampMs"] = snapshot.timestampMs
         appendTick(metrics, snapshot)
         appendPlayers(metrics, snapshot)
         appendJvm(metrics, snapshot)
@@ -148,9 +151,11 @@ object MetricSnapshotFrame {
             metrics[KEY_HEAP_MAX] = jvm.heapMaxBytes
         }
         metrics[KEY_THREADS] = jvm.threadCount
-        // -1.0 表示当前 JDK 不提供该指标
-        if (jvm.systemCpuLoad >= 0) {
-            metrics[KEY_CPU_LOAD] = jvm.systemCpuLoad
+        jvm.processCpuCores?.takeIf { it.isFinite() && it >= 0 }?.let { metrics["processCpuCores"] = it }
+        // 保留旧键的 JMX 口径。容器下它可能以配额为分母，不能当作宿主容量占比。
+        if (jvm.processCpuLoad in 0.0..1.0) {
+            metrics[KEY_PROCESS_CPU_LOAD] = jvm.processCpuLoad
+            metrics[KEY_CPU_LOAD] = jvm.processCpuLoad
         }
         metrics[KEY_UPTIME_SECONDS] = jvm.uptimeMs / MILLIS_PER_SECOND
         appendWorlds(metrics, snapshot)
@@ -202,6 +207,7 @@ object MetricSnapshotFrame {
     private const val KEY_HEAP_USED = "heapUsed"
     private const val KEY_HEAP_MAX = "heapMax"
     private const val KEY_THREADS = "threads"
+    private const val KEY_PROCESS_CPU_LOAD = "processCpuLoad"
     private const val KEY_CPU_LOAD = "cpuLoad"
     private const val KEY_UPTIME_SECONDS = "uptimeSeconds"
     private const val KEY_WORLDS = "worlds"

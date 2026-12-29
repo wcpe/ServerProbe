@@ -73,7 +73,7 @@ val snapshot = api.latestSnapshot() ?: return // 尚无任何采样
 | `server` | `ServerMetrics?` | 服务器指标;代理端为 null。 |
 | `proxy` | `ProxyMetrics?` | 代理端指标;服务端为 null(默认 null)。 |
 
-**`JvmMetrics`**(全平台通用):`heapUsedBytes`/`heapCommittedBytes`/`heapMaxBytes`(无上限为 -1)、`nonHeap*` 同款、`memoryPools: List<MemoryPoolMetric>`、`gcYoungCount`/`gcYoungTimeMs`/`gcOldCount`/`gcOldTimeMs`、`gcCollectors: List<GcCollectorMetric>`、`threadCount`/`daemonThreadCount`/`peakThreadCount`/`deadlockedThreadCount`、`loadedClassCount`/`totalLoadedClassCount`、`processCpuLoad`/`systemCpuLoad`(0.0–1.0,**-1.0 表示当前 JDK 不提供**)、`uptimeMs`/`startTimeMs`、`jvmArgs: List<String>`。
+**`JvmMetrics`**(全平台通用):`heapUsedBytes`/`heapCommittedBytes`/`heapMaxBytes`(无上限为 -1)、`nonHeap*` 同款、`memoryPools: List<MemoryPoolMetric>`、`gcYoungCount`/`gcYoungTimeMs`/`gcOldCount`/`gcOldTimeMs`、`gcCollectors: List<GcCollectorMetric>`、`threadCount`/`daemonThreadCount`/`peakThreadCount`/`deadlockedThreadCount`、`loadedClassCount`/`totalLoadedClassCount`、`processCpuCores`（可空，进程在采样窗口平均使用的逻辑核数）、`processCpuLoad`/`systemCpuLoad`(0.0–1.0,**-1.0 表示当前 JDK 不提供**)、`uptimeMs`/`startTimeMs`、`jvmArgs: List<String>`。
 
 **`ServerMetrics`**(仅 Bukkit 端):`tick: TickSample`、`onlinePlayers`、`maxPlayers`、`uptimeMs`、`worlds: List<WorldMetrics>?`(未采集到或历史档不含时为 null)、`pingDistribution: List<PingBucket>?`(在线玩家 ping 分桶,FR2.4,无人/不支持时 null)、`observedRegions: List<ObservedRegionMetrics>?`(Folia 已观测 region 明细,FR-12,非 Folia/无数据时 null)、`observedRegionWorlds: List<ObservedRegionWorldMetrics>?`(按世界汇总,FR-12)。
 
@@ -181,7 +181,7 @@ Authorization: Bearer <token>
 
 覆盖维度(去前缀短名,实际名带 `serverprobe_` 前缀):
 
-- **JVM**:`heap_used_bytes`、`heap_committed_bytes`、`heap_max_bytes`、`nonheap_used_bytes`、`nonheap_committed_bytes`、`nonheap_max_bytes`、`memory_pool_used_bytes`/`memory_pool_max_bytes`(label `pool`)、`gc_count_total`/`gc_time_seconds_total`(label `gc`,counter)、`gc_young_count_total`/`gc_young_time_seconds_total`/`gc_old_count_total`/`gc_old_time_seconds_total`(counter)、`threads`/`threads_daemon`/`threads_peak`/`threads_deadlocked`、`classes_loaded`(gauge)/`classes_loaded_total`(counter)、`process_cpu_load`/`system_cpu_load`、`uptime_seconds`。
+- **JVM**:`heap_used_bytes`、`heap_committed_bytes`、`heap_max_bytes`、`nonheap_used_bytes`、`nonheap_committed_bytes`、`nonheap_max_bytes`、`memory_pool_used_bytes`/`memory_pool_max_bytes`(label `pool`)、`gc_count_total`/`gc_time_seconds_total`(label `gc`,counter)、`gc_young_count_total`/`gc_young_time_seconds_total`/`gc_old_count_total`/`gc_old_time_seconds_total`(counter)、`threads`/`threads_daemon`/`threads_peak`/`threads_deadlocked`、`classes_loaded`(gauge)/`classes_loaded_total`(counter)、`snapshot_timestamp_seconds`、`process_cpu_cores`、`process_cpu_load`/`system_cpu_load`、`uptime_seconds`。
 - **服务器**(仅服务端):`tps`(labels `window` = 1m/5m/15m、`source` = `TickSampleSource` 固定枚举名，含 `FOLIA_GLOBAL_REGION`)、`mspt_seconds`(labels `quantile` = avg/p95/p99、`source` = `TickSampleSource` 固定枚举名，含 `FOLIA_GLOBAL_REGION`)、`players_online`、`players_max`、`server_uptime_seconds`、`world_loaded_chunks`/`world_entities`/`world_tile_entities`(label `world`)。`source` 仅为 TPS/MSPT 时间序列的 tick 来源维度，不是所有指标的公共 label。
 - **启动画像**(FR-25,仅内存存在最近一次启动画像时导出;代理端无画像不导出):`startup_total_seconds`、`startup_plugin_seconds`(label `plugin`,**与 `/probe startup` 的慢插件榜同源同截**:来源经 `SlowPluginRanking` 择优——Incision 精确 > agent 实测 > 日志解析近似——并同样截断到 `startup.top-n` 条)、`startup_world_seconds`(label `world`)。
 - **代理端**(仅代理端):`proxy_players_online`、`proxy_backend_players_online`(label `backend`)。
@@ -210,6 +210,13 @@ Authorization: Bearer <token>
 > 另有 `serverprobe.alert` 权限(非 `/probe` 子命令):游戏内告警通道据此向在线 OP 或持该权限的玩家推送告警(仅 Bukkit 端),见 `config.yml` 的 `alert` 段。
 
 ## 7. 业务桥 API:BusinessHost(FR-35 / FR-38 / FR-40)
+
+桥状态和托管指标由探针自身提供。
+
+- `core.bridge_status` 的 `version` 表示桥协议版本。可选的 `pluginVersion` 是当前运行的插件版本，读取不到时省略。
+- `metric_snapshot.payload.metrics.timestampMs` 记录原始采样时刻（毫秒），对应 `serverprobe_snapshot_timestamp_seconds`（秒）。重发相同快照时不会刷新采样时间。
+- `processCpuCores` 与 `serverprobe_process_cpu_cores` 都是进程消耗的 CPU 时间增量除以单调时钟增量。满载一个逻辑核为 1，首拍或计数器不可用时省略，空闲时为 0。Worker 再除以宿主逻辑核数取得宿主容量占比。
+- 旧字段 `processCpuLoad` 和 `cpuLoad` 保留与 `serverprobe_process_cpu_load` 相同的 JMX 口径（0 至 1）。容器内 JMX 可能按配额计算，更早版本的 `cpuLoad` 也可能是整机负载。缺少新字段时应使用节点本地进程采样，避免复用旧值。
 
 接口:`top.wcpe.mc.plugin.serverprobe.api.bridge.BusinessHost`
 门面:`top.wcpe.mc.plugin.serverprobe.api.ServerProbeAPI.businessHost()`
@@ -488,7 +495,7 @@ economy	7
 | `config.catalog` | 可管理的配置文件清单与生效时机 |
 | `config.read` | 读取某个配置文件的全部键值 |
 | `gamerules` | 各世界游戏规则 |
-| `whitelist` | 白名单开关与名单 |
+| `whitelist` | 白名单开关 `enabled`、已解析姓名数组 `players`、姓名缺失的档案数 `unresolvedCount` 和面板治理入口的只读标志 `readOnly`。读取失败时返回错误。 |
 | `commands` / `help` | 已注册命令(描述/用法/别名/权限/所属插件) / 服务端帮助主题 |
 | `bans` / `ops` | 玩家与 IP 封禁名单 / 管理员(OP)名单 |
 | `chunk.heat` | 区块实体密度:每世界最忙的 N 片区块 |
@@ -517,7 +524,9 @@ economy	7
 
 - 动作在主线程执行;超时后**尚未开始的会取消**,**已开始的**返回 `OPERATION_IN_PROGRESS` 与 `operationId`,后续用 `operation.status` 查最终结果。
 - `metadata` 经业务路由与桥回执端到端透传,面板可据此展示耗时与子步骤。
-- Folia 的能力清单会排除需要读取或修改区域私有状态的动作，包括 `players`、`whitelist` 和 `chunk.heat`。即使客户端仍持有旧清单，直接调用这些动作也会收到 `UNSUPPORTED`。
+- Folia 上的 `whitelist` 由全局区域线程读取，返回 `readOnly=true`。旧治理指令 `whitelist_add` 和 `whitelist_remove` 同样拒绝写入。普通 Bukkit 若只注册了快照处理器，也会返回只读标志。此标志只描述面板治理入口，`serverops` 域的写入仍须通过平台和本机写入开关检查。
+- `unresolvedCount` 统计姓名为空或仅含空白的档案。仅当 `players` 为空且 `unresolvedCount` 为零时可以确认白名单为空。旧版探针可能省略此字段，接收方应允许缺省。旧文本指令 `whitelist_list` 无法表示部分名单，遇到未解析档案时返回失败。
+- Folia 的能力清单会排除需要读取或修改区域私有状态的动作，包括 `players`、`whitelist.update` 和 `chunk.heat`。即使客户端仍持有旧清单，直接调用这些动作也会收到 `UNSUPPORTED`。
 
 #### 配置在线编辑的落盘保证
 

@@ -42,6 +42,7 @@ class BridgeStatusTopicsTest {
     private fun statusRoute(
         registry: TopicSubscriptionRegistry?,
         capture: PayloadCapture,
+        runningVersion: String? = null,
     ): BridgeStatusRoute {
         val settings = LineSettings(spillEnabled = false)
         val sender = FrameSender(settings, null)
@@ -54,11 +55,25 @@ class BridgeStatusTopicsTest {
             sender = sender,
             kernel = kernel,
             topics = topics,
+            runningVersion = runningVersion,
             encode = { payload ->
                 capture.payload = payload
                 "ok"
             },
         ) { BridgeLinkSnapshot() }
+    }
+
+    @Test
+    fun `运行插件版本独立于协议版本且缺测时省略`() {
+        val capture = PayloadCapture()
+        for (version in listOf("0.0.0-dev.1", null, " ")) {
+            val route = statusRoute(null, capture, version)
+            assertTrue(route.handle(statusCommand()).success)
+            val payload = checkNotNull(capture.payload)
+            assertEquals(BridgeStatusRoute.PROTOCOL_VERSION, payload["version"])
+            assertEquals(!version.isNullOrBlank(), "pluginVersion" in payload)
+            if (!version.isNullOrBlank()) assertEquals(version, payload["pluginVersion"])
+        }
     }
 
     /** 取 `topics` 子结构（`count` 与 `expressions`）。 */

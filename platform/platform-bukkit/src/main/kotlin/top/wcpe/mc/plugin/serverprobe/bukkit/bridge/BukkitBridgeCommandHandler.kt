@@ -6,6 +6,8 @@ import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.common.platform.function.submit
 import taboolib.platform.Folia
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFoliaPolicy
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsStatusReader
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaObservedRegionService
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommand
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommandHandler
@@ -84,13 +86,13 @@ class BukkitBridgeCommandHandler : BridgeCommandHandler {
      * @return 执行结果。
      */
     @Suppress("DEPRECATION") // Bukkit getOfflinePlayer(name)/BanList String API 跨版本通用,故意用名称态
-    private fun dispatch(command: BridgeCommand): BridgeCommandResult {
+    internal fun dispatch(command: BridgeCommand): BridgeCommandResult {
         return when (command.action) {
             ACTION_KICK -> kick(command.target, command.reason)
             ACTION_BAN -> ban(command.target, command.reason)
             ACTION_UNBAN -> unban(command.target)
-            ACTION_WHITELIST_ADD -> whitelistAdd(command.target)
-            ACTION_WHITELIST_REMOVE -> whitelistRemove(command.target)
+            ACTION_WHITELIST_ADD, ACTION_WHITELIST_REMOVE ->
+                changeWhitelist(command.target, command.action == ACTION_WHITELIST_ADD)
             ACTION_LIST -> listOnline()
             ACTION_WHITELIST_LIST -> listWhitelist()
             ACTION_QUERY_STATE -> queryState()
@@ -137,18 +139,13 @@ class BukkitBridgeCommandHandler : BridgeCommandHandler {
         return if (ok) BridgeCommandResult.ok("已解封 $name") else BridgeCommandResult.fail("解封命令执行失败:$name")
     }
 
-    /** 加入本服白名单。 */
-    private fun whitelistAdd(name: String): BridgeCommandResult {
-        val target = Bukkit.getOfflinePlayer(name)
-        target.isWhitelisted = true
-        return BridgeCommandResult.ok("已加入白名单:$name")
-    }
-
-    /** 移出本服白名单。 */
-    private fun whitelistRemove(name: String): BridgeCommandResult {
-        val target = Bukkit.getOfflinePlayer(name)
-        target.isWhitelisted = false
-        return BridgeCommandResult.ok("已移出白名单:$name")
+    /** 旧治理指令不经过业务域派发，必须在查找玩家档案前执行平台判定。 */
+    private fun changeWhitelist(name: String, add: Boolean): BridgeCommandResult {
+        if (!ServerOpsFoliaPolicy.canWriteWhitelist()) {
+            return BridgeCommandResult.fail("UNSUPPORTED: Folia 白名单只读")
+        }
+        Bukkit.getOfflinePlayer(name).isWhitelisted = add
+        return BridgeCommandResult.ok(if (add) "已加入白名单:$name" else "已移出白名单:$name")
     }
 
     /**
@@ -163,8 +160,12 @@ class BukkitBridgeCommandHandler : BridgeCommandHandler {
 
     /** 本服白名单名册(逗号分隔)。 */
     private fun listWhitelist(): BridgeCommandResult {
-        val names = Bukkit.getWhitelistedPlayers().mapNotNull { it.name }
-        return BridgeCommandResult.ok("白名单 ${names.size} 名: ${names.joinToString(", ")}")
+        // 旧文本协议只能表示完整名单，不能把部分结果当作全部回传。
+        val result = ServerOpsStatusReader.whitelist(readOnly = true)
+        if (result.unresolvedCount > 0) {
+            return BridgeCommandResult.fail("白名单中有 ${result.unresolvedCount} 个档案无法解析姓名")
+        }
+        return BridgeCommandResult.ok("白名单 ${result.players.size} 名: ${result.players.joinToString(", ")}")
     }
 
     internal companion object {
