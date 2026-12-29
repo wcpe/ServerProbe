@@ -4,12 +4,11 @@ import org.bukkit.Bukkit
 import org.bukkit.World
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
-import taboolib.common.platform.function.submit
-import taboolib.common.platform.service.PlatformExecutor
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.WorldMetrics
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaObservedRegionService
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.WorldRegionStats
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.orchestrator.ReloadableCollectorTask
 import top.wcpe.mc.plugin.serverprobe.core.registry.ProbeRegistry
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
@@ -56,8 +55,10 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
     @Volatile
     private var cache: WorldSample = WorldSample.BukkitMetrics(emptyList())
 
-    /** 主线程限频采样任务句柄;未启动或已停止时为 null。 */
-    private var task: PlatformExecutor.PlatformTask? = null
+    /** 主线程限频采样任务。 */
+    private val task = ReloadableCollectorTask("world.collect", ProbeConfig::worldSamplePeriodTicks, async = false) {
+        runCatching { sampleWorlds() }.onFailure { ProbeLogger.error("世界采集失败", it) }
+    }
 
     /**
      * 依赖注入完成后启动主线程限频采样任务并自注册。
@@ -75,9 +76,7 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
         if (::foliaObservedRegionService.isInitialized) {
             worldRegionStatsProvider = foliaObservedRegionService::worldStatsSnapshot
         }
-        task = submit(period = ProbeConfig.worldSamplePeriodTicks(), async = false) {
-            runCatching { sampleWorlds() }.onFailure { ProbeLogger.error("世界采集失败", it) }
-        }
+        task.start()
         registry.register(this)
         ProbeLogger.info("世界采集器已注册,采样周期=${ProbeConfig.worldSamplePeriodTicks()} ticks")
     }
@@ -87,7 +86,7 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
      */
     @PreDestroy
     fun shutdown() {
-        task?.cancel()
+        task.cancel()
     }
 
     /** 每次读取只使用一份世界名单和一轮区域汇总。 */

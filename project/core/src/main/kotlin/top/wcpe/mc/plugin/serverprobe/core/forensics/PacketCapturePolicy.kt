@@ -7,7 +7,7 @@ import java.util.Base64
 class PacketCapturePolicy(
     private val packetTypeWhitelist: Set<String>,
     private val pluginChannelWhitelist: Set<String>,
-    private val maxPayloadBytes: Int,
+    val maxPayloadBytes: Int,
 ) {
 
     /**

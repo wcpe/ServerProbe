@@ -185,7 +185,7 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 | (可选,M5)世界/配置/事件/命令耗时 | premain agent 插桩 `CraftServer.createWorld` / `YamlConfiguration.loadConfiguration` / `registerEvents` / `register` | 逐世界创建、逐配置加载、逐事件/命令注册(纳秒级) |
 | (可选,M5)多线程折叠栈采样 | premain agent 对 `Server thread` / `Netty Server IO` / `ServerMain` 5ms 抓**完整调用栈**、折叠聚合 | 启动期"无日志卡顿"热点 + 调用层级(火焰图数据源) |
 | (可选,M5)启动火焰图 + 嵌套时间线 | `/probe flamegraph` 由折叠栈/时间线生成自包含 HTML | 多层多线程火焰图 + 区间嵌套时间线 |
-| (可选,M5)HTTP/TCP 外呼监控(运行期常驻) | premain agent 插桩 `HttpURLConnection.getInputStream` + `Socket.connect` | 哪个插件/代码发起对外请求、目标、耗时、响应码、(脱敏)参数 |
+| (可选,M5)HTTP/TCP 外呼监控（仅 debug） | premain agent 插桩 `HttpURLConnection.getInputStream` + `Socket.connect` | 哪个插件/代码发起对外请求、目标、耗时、响应码、(脱敏)参数 |
 | (可选,M4)精确插桩 | `@Surgeon` 在 CONST 阶段注册 `@Lead`/`@Trail` 到 `enablePlugin`；`incision.enabled=true` 时 advice 采集，Incision 生命周期自动卸载 | 逐插件精确启用耗时写入 `StartupProfile`；默认关闭时不记录 |
 
 **盲区(及其补法)**:服务端 bootstrap(DFU/注册表)早于任何插件加载,普通插件不可见,只能整体时长对比。**ServerProbe 自身加载前的盲区**(早于本插件 onEnable 的插件计时、库下载、无日志卡顿)可由**可选的 premain Java Agent**补上(命令行 `-javaagent` 手动启用,见 §13);代价是需手动加启动参数,不加则纯插件模式正常工作。
@@ -318,8 +318,8 @@ bootstrap CL 通道的边界很窄,真机踩过两个坑,记录以备后人:
 
 | 模式 | 判定 | 连接目标 | 本地监听面 | 配置真源 |
 |---|---|---|---|---|
-| 托管 | `plugins/ServerProbe/agent-identity.json` 存在且可解析 | 身份文件的 `endpoint` / `credential` / `instanceId` | **默认全部关断**（metrics/web/mcp）。v0.8.0 后仅 MCP 增加例外：本机显式配置 `mcp.managed-loopback-enabled=true` 且 `mcp.host` 为回环地址才允许额外监听 | 托管缓存 > `config.yml` > 默认值 |
-| 独立 | 无身份文件（或解析失败） | `bridge.*` 配置（若启用） | 由 `metrics/web/mcp.enabled` 决定 | `config.yml` > 默认值 |
+| 托管 | `plugins/ServerProbe/agent-identity.json` 存在且可解析 | 身份文件的 `endpoint` / `credential` / `instanceId` | **默认全部关断**（metrics/web/mcp）。v0.8.0 后仅 MCP 增加例外：本机显式配置 `mcp.managed-loopback-enabled=true` 且 `mcp.host` 为回环地址才允许额外监听 | 托管缓存 > 当前模式覆盖 > 公共配置 > 默认值 |
+| 独立 | 无身份文件（或解析失败） | `bridge.*` 配置（若启用） | 由 `metrics/web/mcp.enabled` 决定 | 当前模式覆盖 > 公共配置 > 默认值 |
 
 存量部署（有 `bridge` 段、无身份文件）在首次启动时**自动迁移**：生成身份文件 + 备份 `config.yml.bak.<时间戳>` + 移除 `bridge` 段，幂等可重跑。
 
@@ -327,7 +327,7 @@ bootstrap CL 通道的边界很窄,真机踩过两个坑,记录以备后人:
 
 ```
 ControlPlaneModeService  ── 后台线程判定模式（读身份文件/迁移），awaitReady 放行等待方
-   ├─ ManagedConfigResolver ── ProbeConfig 全部键的取值来源（托管缓存 > config.yml > 默认值）
+   ├─ ManagedConfigResolver ── ProbeConfig 全部键的取值来源（托管缓存 > 当前模式覆盖 > 公共配置 > 默认值）
    ├─ ManagedConfigService  ── config_push 应用 + config_state 上报（仅托管）
    ├─ MetricPushService     ── metric_snapshot 周期推送 + metrics_now
    ├─ McpBridgeService      ── core.mcp（JSON-RPC over bridge，仅托管且 mcp.enabled）
@@ -340,6 +340,8 @@ LocalListenerGate  ── 托管默认关断 metrics/web/mcp，仅本机显式�
 桥在装配状态路由时通过 TabooLib 读取宿主加载的插件版本，查询只使用内存中的版本值。托管桥和 HTTP 共同导出快照采样时刻及 JVM 进程占用核数。采集器仅保留上次 CPU 时间与单调时钟的读数，首拍和缺测时重建基线。由 Worker 使用宿主逻辑核数归一，避免将容器配额当作宿主容量。Folia 的白名单读取只访问全局名单，沿用 `serverops` 主线程调度入口。面板只读标志和旧治理增删指令复用同一平台写入判定，托管身份晚到时仍保留原有快照入口的写入限制。字段定义见 [桥接口](API.md#7-业务桥-apibusinesshostfr-35--fr-38--fr-40)。
 
 桥连接、指标上报、配置同步和桥接 MCP 在各自的后台线程等待同一次模式判定，停机时可取消。等待超时仍视为未决，不使用残留的本地地址建立连接。确认托管后从同一份身份读取地址和凭据，建连和重连都不会再次重载共享的 `config.yml`，以免其他组件读到重载过程中的空配置。仅独立模式按本地开关启动桥，并在每次连接前重读本地凭据。各功能原有开关仍然生效。
+
+运行模式与托管身份相互独立。`RuntimeConfigHooks` 在后台串行应用文件重载、临时调试开关和托管推送。各组件按有效参数调整已有任务，取消后仍到达的旧回调无法发布新一轮 CPU 窗口。只有本地桥接线路参数改变时才重建连接。端口、凭据、写权限与逐包取证不接受模式覆盖。可调整的参数见[运行模式](wiki/Configuration.md)。
 
 ### 14.3 失败语义
 

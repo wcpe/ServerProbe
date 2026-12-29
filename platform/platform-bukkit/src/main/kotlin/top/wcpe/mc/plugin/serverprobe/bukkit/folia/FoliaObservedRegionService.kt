@@ -68,9 +68,9 @@ class FoliaObservedRegionService {
         if (!Folia.isFolia) {
             return
         }
-        buffer = FoliaRegionTickBuffer(
-            expireAfterMs = ProbeConfig.foliaObservedRegionExpireSeconds() * MILLIS_PER_SECOND
-        )
+        buffer = FoliaRegionTickBuffer {
+            TimeUnit.SECONDS.toMillis(ProbeConfig.foliaObservedRegionExpireSeconds())
+        }
         // 装配读取器：实现类在独立子模块（Java 17 编译，只在 Folia 上加载）。
         // 装配失败不阻断——region 指标是增强信息，取不到不影响探针本体。
         val loaded = FoliaRegionReaderLoader.load()
@@ -208,8 +208,6 @@ class FoliaObservedRegionService {
     }
 
     private companion object {
-        private const val MILLIS_PER_SECOND = 1_000L
-
         /** 枚举采样周期（毫秒）。region 统计每 tick 刷新，1s 周期足够捕捉变化且开销可控。 */
         private const val SAMPLE_PERIOD_MS = 1_000L
 

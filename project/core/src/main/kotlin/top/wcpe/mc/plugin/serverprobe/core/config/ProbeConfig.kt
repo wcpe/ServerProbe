@@ -33,11 +33,20 @@ object ProbeConfig {
      * 由 TabooLib 在加载期经 [Config] 注入,故声明为 `lateinit`;在 [LifeCycle.ENABLE] 及之后访问均已就绪。
      * **仅供 [ManagedConfigResolver] 作为"配置源"读取**;各取值方法不要直接读它,否则会绕过托管面。
      */
+    @Volatile
     @Config("config.yml")
     lateinit var conf: Configuration
 
     /** 配置重载的实现；单测可替换以观测"同一个实例只重载一次"。 */
     internal var reloader: (Configuration) -> Unit = { configuration -> configuration.reload() }
+
+    internal fun isInitialized(): Boolean = ::conf.isInitialized
+
+    /** 已从磁盘完整解析的实例不需要 awaitLoaded 再次清空重载。 */
+    internal fun publish(next: Configuration) = synchronized(reloadLock) {
+        conf = next
+        reloadedConf = next
+    }
 
     /** 重载串行化锁：四个装配组件会并发进来，重载必须收敛到一处。 */
     private val reloadLock = Any()
@@ -81,7 +90,7 @@ object ProbeConfig {
             }
             synchronized(reloadLock) {
                 // 同一个配置实例重载成功过就不再重载：并发的其它调用者拿到锁后直接复用这个结论
-                if (reloadedConf === view) {
+                if (conf !== view || reloadedConf === view) {
                     return true
                 }
                 val ok = runCatching { reloader(view) }
@@ -103,6 +112,7 @@ object ProbeConfig {
      * @return 采集周期 tick 数。
      */
     fun collectPeriodTicks(): Long = ManagedConfigResolver.getLong(KEY_COLLECT_PERIOD_TICKS, DEFAULT_COLLECT_PERIOD_TICKS)
+        .coerceAtLeast(MIN_SAMPLE_TICKS)
 
     /**
      * 近期历史容量(份),默认 360(约覆盖 30 分钟)。
@@ -110,6 +120,7 @@ object ProbeConfig {
      * @return 历史缓冲容量。
      */
     fun historyCapacity(): Int = ManagedConfigResolver.getInt(KEY_HISTORY_CAPACITY, DEFAULT_HISTORY_CAPACITY)
+        .coerceAtMost(MAX_HISTORY_CAPACITY)
 
     /**
      * 慢插件榜展示条数,默认 5。
@@ -135,11 +146,11 @@ object ProbeConfig {
     fun configuredServerName(): String? = ManagedConfigResolver.getString(KEY_SERVER_NAME)?.trim()?.takeIf { it.isNotEmpty() }
 
     /**
-     * 是否开启 DEBUG 日志,默认 false。
+     * 运行模式总开关。缺省为 prod，只有显式 debug 才启动诊断采样。
      *
      * @return 是否开启调试日志。
      */
-    fun debug(): Boolean = ManagedConfigResolver.getBoolean(KEY_DEBUG, DEFAULT_DEBUG)
+    fun debug(): Boolean = RuntimeConfigHooks.debugOverride ?: ManagedConfigResolver.getBoolean(KEY_DEBUG, DEFAULT_DEBUG)
 
     /**
      * 启动画像归档保留份数,默认 30(超出后清理最旧的)。
@@ -190,15 +201,16 @@ object ProbeConfig {
      * @return 世界采样周期 tick 数。
      */
     fun worldSamplePeriodTicks(): Long = ManagedConfigResolver.getLong(KEY_WORLD_SAMPLE_PERIOD_TICKS, DEFAULT_WORLD_SAMPLE_PERIOD_TICKS)
+        .coerceAtLeast(MIN_SAMPLE_TICKS)
 
     /**
-     * 是否统计各世界按类型的实体分布,默认 true。
+     * 调试模式下是否统计各世界按类型的实体分布。
      *
      * 关闭后仅给出实体总数,不再对实体按类型分组(可降低开销)。
      *
      * @return 是否开启按类型实体统计。
      */
-    fun worldEntityTypes(): Boolean = ManagedConfigResolver.getBoolean(KEY_WORLD_ENTITY_TYPES, DEFAULT_WORLD_ENTITY_TYPES)
+    fun worldEntityTypes(): Boolean = ManagedConfigResolver.getBoolean(KEY_WORLD_ENTITY_TYPES, DEFAULT_WORLD_ENTITY_TYPES) && debug()
 
     /**
      * Folia 已观测 region 无新样本后的过期秒数，默认 60，至少为 1。
@@ -209,7 +221,7 @@ object ProbeConfig {
         ManagedConfigResolver.getLong(KEY_FOLIA_OBSERVED_REGION_EXPIRE_SECONDS, DEFAULT_FOLIA_OBSERVED_REGION_EXPIRE_SECONDS)
             .coerceAtLeast(MIN_FOLIA_OBSERVED_REGION_EXPIRE_SECONDS)
 
-    /** 是否开启 SQLite 网络包取证，默认开启。 */
+    /** 是否显式开启 SQLite 网络包取证，默认关闭。 */
     fun networkForensicsEnabled(): Boolean =
         ManagedConfigResolver.getBoolean(KEY_NETWORK_FORENSICS_ENABLED, DEFAULT_NETWORK_FORENSICS_ENABLED)
 
@@ -236,13 +248,13 @@ object ProbeConfig {
             .coerceAtLeast(MIN_NETWORK_FORENSICS_MAX_TOTAL_GIB) * BYTES_PER_GIB
 
     /**
-     * 是否开启 HTTP/TCP 外呼监控(M5,需挂载 agent),默认 true。
+     * 仅 debug 模式且已挂载启动 agent 时允许外呼监控。
      *
      * 关闭后 agent 侧外呼 hook 立即返回不记录(开销可忽略),不再产出外呼日志/明细。
      *
      * @return 是否开启外呼监控。
      */
-    fun httpMonitorEnabled(): Boolean = ManagedConfigResolver.getBoolean(KEY_HTTP_MONITOR_ENABLED, DEFAULT_HTTP_MONITOR_ENABLED)
+    fun httpMonitorEnabled(): Boolean = ManagedConfigResolver.getBoolean(KEY_HTTP_MONITOR_ENABLED, DEFAULT_HTTP_MONITOR_ENABLED) && debug()
 
     /**
      * 外呼是否实时打印到控制台/插件日志,默认 true。关闭后仍写文件/进 `/probe http`,只是不刷控制台。
@@ -283,6 +295,7 @@ object ProbeConfig {
      */
     fun httpMonitorDrainPeriodTicks(): Long =
         ManagedConfigResolver.getLong(KEY_HTTP_MONITOR_DRAIN_PERIOD_TICKS, DEFAULT_HTTP_MONITOR_DRAIN_PERIOD_TICKS)
+        .coerceAtLeast(MIN_SAMPLE_TICKS)
 
     /**
      * 是否开启 Prometheus `/metrics`端点,默认 false(关闭)。
@@ -713,13 +726,13 @@ object ProbeConfig {
             .coerceAtLeast(MIN_ALERT_WEBHOOK_TIMEOUT_MS)
 
     /**
-     * 是否开启运行期 CPU 采样归因(M3,P2)，默认开启。
+     * 仅 debug 模式自动采集 CPU。旧配置中的 true 仍受 debug 总开关约束。
      *
      * 关闭时 [top.wcpe.mc.plugin.serverprobe.core.cpu.CpuAttributionSampler] 不启动采样任务。
      *
      * @return 是否开启运行期 CPU 归因。
      */
-    fun cpuEnabled(): Boolean = ManagedConfigResolver.getBoolean(KEY_CPU_ENABLED, DEFAULT_CPU_ENABLED)
+    fun cpuEnabled(): Boolean = ManagedConfigResolver.getBoolean(KEY_CPU_ENABLED, DEFAULT_CPU_ENABLED) && debug()
 
     /**
      * 是否开启 Incision 方法级精确归因,默认 false。
@@ -736,6 +749,7 @@ object ProbeConfig {
      * @return 采样周期 tick 数。
      */
     fun cpuSamplePeriodTicks(): Long = ManagedConfigResolver.getLong(KEY_CPU_SAMPLE_PERIOD_TICKS, DEFAULT_CPU_SAMPLE_PERIOD_TICKS)
+        .coerceAtLeast(MIN_SAMPLE_TICKS)
 
     /**
      * CPU 归因聚合窗口(轮),默认 60(约 1 分钟 @ 1 秒采样周期)。
@@ -746,6 +760,7 @@ object ProbeConfig {
      * @return 窗口轮数。
      */
     fun cpuWindowRounds(): Int = ManagedConfigResolver.getInt(KEY_CPU_WINDOW_ROUNDS, DEFAULT_CPU_WINDOW_ROUNDS)
+        .coerceIn(1, MAX_CPU_WINDOW_ROUNDS)
 
     /**
      * 是否开启 Web 面板(M3,P2),默认 false(关闭)。
@@ -882,7 +897,10 @@ object ProbeConfig {
         ProbeLogger.info("配置加载完成,调试日志=${ProbeLogger.debugEnabled}")
     }
 
-    /** 配置键名:采集周期(ticks)。 */
+    /** 周期采集不得快于每秒一次。 */
+    private const val MIN_SAMPLE_TICKS = 20L
+    private const val MAX_CPU_WINDOW_ROUNDS = 3_600
+    internal const val MAX_HISTORY_CAPACITY = 20_000
     private const val KEY_COLLECT_PERIOD_TICKS = "collect-period-ticks"
 
     /** 配置键名:近期历史容量(份)。 */
@@ -1335,7 +1353,7 @@ object ProbeConfig {
     /** 每 GiB 的字节数。 */
     private const val BYTES_PER_GIB = 1_024L * 1_024L * 1_024L
 
-    /** 默认外呼监控开关:开启。 */
+    /** debug 模式下的外呼监控许可。 */
     private const val DEFAULT_HTTP_MONITOR_ENABLED = true
 
     /** 默认外呼控制台日志开关:开启。 */
@@ -1619,7 +1637,7 @@ object ProbeConfig {
     /** 默认告警总开关:关闭(需显式开启)。 */
     private const val DEFAULT_ALERT_ENABLED = false
 
-    /** 默认 CPU 归因总开关:开启。
+    /** 调试模式的 CPU 归因许可，prod 始终关闭周期抓栈。
      *
      * 有已注册插件时，异步线程批量读取每个线程的有限栈帧并归并到插件。
      */

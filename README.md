@@ -34,6 +34,10 @@
 
 同一个 jar 可直接用于 Bukkit/Spigot/Paper/Folia、BungeeCord 或 Velocity 3.1.1–4.x。代理端只采集网络与子服健康，不采集世界、TPS 或 MSPT。
 
+## 运行模式
+
+默认 `debug: false` 使用 prod，不做周期性 CPU 抓栈。控制台执行 `/probe cpu sample` 采一次，或用 `/probe debug on` 临时连续采集，完成后执行 `/probe debug off`。修改本机 `config.yml` 后用 `/probe reload` 热重载。详见[模式覆盖与重载范围](docs/wiki/Configuration.md)。
+
 ## 常用命令
 
 | 命令 | 用途 |

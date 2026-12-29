@@ -66,6 +66,7 @@ class AgentDataReaderTest {
     /** 未挂载时 readHttpCallsSince 应返回空列表且游标不前进,不抛异常。 */
     @Test
     fun `readHttpCallsSince 未挂载返回空`() {
+        assertFalse(AgentDataReader.hasStartupAgent())
         val (calls, maxSeq) = AgentDataReader.readHttpCallsSince(5L)
         assertTrue(calls.isEmpty(), "未挂载时外呼记录应为空")
         assertEquals(5L, maxSeq, "未挂载时游标应原样返回")

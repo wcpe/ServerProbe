@@ -103,6 +103,21 @@ class FoliaRegionTickBufferTest {
     }
 
     @Test
+    fun `热改保留期不重置活跃序列，缩短后一次清理全部过期区域`() {
+        var retention = 1_000L
+        var reads = 0
+        val buffer = FoliaRegionTickBuffer { reads++; retention }
+        buffer.offer(input(internalId = 11L, playerCount = 1), 1_000L)
+        buffer.offer(input(internalId = 22L, playerCount = 1), 1_000L)
+        val initial = buffer.snapshot(2_000L).regions
+        retention = 3_000L
+        assertEquals(initial, buffer.snapshot(3_000L).regions)
+        retention = 1_000L
+        assertTrue(buffer.snapshot(3_000L).regions.isEmpty())
+        assertEquals(3, reads)
+    }
+
+    @Test
     fun `停止刷新后按保留期过期`() {
         val buffer = FoliaRegionTickBuffer(expireAfterMs = 1_000)
         buffer.offer(input(internalId = 11L, playerCount = 1), 1_000L)

@@ -253,7 +253,7 @@ class BridgeKernel(
          */
         fun parseCommand(raw: String): BridgeCommand? {
             val frame = Json.parse(raw)
-            return toCommand(frame)
+            return toCommand(frame, raw)
         }
 
         /**
@@ -265,7 +265,7 @@ class BridgeKernel(
          * @param frame 已解析的下行帧。
          * @return 命令载体；非 `command` 帧返回 null。
          */
-        fun toCommand(frame: JsonObject): BridgeCommand? {
+        fun toCommand(frame: JsonObject, raw: String? = null): BridgeCommand? {
             if (frame.getString("type") != TYPE_COMMAND) return null
             return BridgeCommand(
                 action = frame.getString("action"),
@@ -273,7 +273,7 @@ class BridgeKernel(
                 reason = frame.getString("reason"),
                 requestId = frame.getString("requestId"),
                 domain = frame.getString("domain"),
-                payload = payloadText(frame),
+                payload = payloadText(frame, raw),
                 principal = parsePrincipal(frame.getObject(FIELD_PRINCIPAL)),
             )
         }
@@ -287,9 +287,15 @@ class BridgeKernel(
          * @param frame 已解析的下行帧。
          * @return 载荷文本;两者都缺失时为空串。
          */
-        fun payloadText(frame: JsonObject): String {
+        fun payloadText(frame: JsonObject, raw: String? = null): String {
             val text = frame.getString(FIELD_PAYLOAD_JSON)
             if (text.isNotEmpty()) return text
+            // config_push 的 values 使用字面点分键。ConfigurationSection.get("cpu.enabled")
+            // 会误按路径查找，导致重编码时值变成 null。仅低频配置帧从原始 JSON 取完整载荷。
+            if (raw != null && frame.getString("action") == "config_push") {
+                val payload = JsonText.parseObject(raw)[FIELD_PAYLOAD] as? Map<*, *> ?: return ""
+                return JsonText.encode(payload)
+            }
             val nested = frame.getObject(FIELD_PAYLOAD) ?: return ""
             // 嵌套对象经统一 JSON 适配器还原为文本:不落盘、不跨库,故不依赖运行期 JSON 后端。
             return runCatching { JsonText.encode(nested.toMap()) }.getOrDefault("")

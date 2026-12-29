@@ -132,7 +132,9 @@ object ProbeCommand {
             sender.sendLang("command-help-world")
             sender.sendLang("command-help-ping")
             sender.sendLang("command-help-proxy")
-            sender.sendLang("command-help-cpu")
+            sender.sendLang("command-help-cpu-sample")
+            sender.sendLang("command-help-debug")
+            sender.sendLang("command-help-reload")
             sender.sendLang("command-help-flamegraph")
             sender.sendLang("command-help-http")
             sender.sendLang("command-help-mcp")
@@ -274,18 +276,14 @@ object ProbeCommand {
      * `/probe cpu`:运行期各插件 CPU 采样归因 Top-N。
      *
      * 取 [CpuAttributionSampler.snapshot](窗口内各插件样本计数 + 占比)。
-     * 未启用采样(`cpu.enabled=false`,默认)时提示启用方式;已启用但窗口内无样本时提示暂无。
+     * 只读最近窗口或手动采样结果，只有 sample 子命令才会触发一次后台抓栈。
      */
     @CommandBody(permission = "serverprobe.command.cpu")
     val cpu = subCommand {
         execute<ProxyCommandSender> { sender, _, _ ->
-            if (!ProbeConfig.cpuEnabled()) {
-                sender.sendLang("command-cpu-disabled")
-                return@execute
-            }
             val metrics = cpuSampler.snapshot(ProbeConfig.startupTopN())
             if (metrics.isEmpty()) {
-                sender.sendLang("command-cpu-empty")
+                sender.sendLang(if (cpuSampler.isSampling()) "command-cpu-empty" else "command-cpu-idle")
                 return@execute
             }
             sender.sendLang("command-cpu-title")
@@ -293,6 +291,24 @@ object ProbeCommand {
                 sender.sendLang("command-cpu-line", m.plugin, m.sampleCount, ProbeFormat.percentOrNull(m.percent / 100.0) ?: "0%")
             }
         }
+        literal("sample") {
+            execute<ProxyCommandSender> { sender, _, _ -> RuntimeConfigCommand.run(sender, "sample", cpuSampler) }
+        }
+    }
+
+    @CommandBody(permission = "serverprobe.command.debug")
+    val debug = subCommand {
+        execute<ProxyCommandSender> { sender, _, _ -> RuntimeConfigCommand.run(sender, "status", cpuSampler) }
+        listOf("on", "off", "status").forEach { action ->
+            literal(action) {
+                execute<ProxyCommandSender> { sender, _, _ -> RuntimeConfigCommand.run(sender, action, cpuSampler) }
+            }
+        }
+    }
+
+    @CommandBody(permission = "serverprobe.command.reload")
+    val reload = subCommand {
+        execute<ProxyCommandSender> { sender, _, _ -> RuntimeConfigCommand.run(sender, "reload", cpuSampler) }
     }
 
     /**

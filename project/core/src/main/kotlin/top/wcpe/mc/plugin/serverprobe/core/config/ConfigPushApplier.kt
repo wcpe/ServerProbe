@@ -51,7 +51,7 @@ internal class ConfigPushApplier(
      * @return 处理结果(用于回 `config_applied`)。
      */
     @Synchronized
-    fun apply(payload: ConfigPushPayload): ConfigPushOutcome {
+    fun apply(payload: ConfigPushPayload, refresh: () -> Unit = {}): ConfigPushOutcome {
         val currentVersion = ManagedConfigState.configVersion()
         if (payload.configVersion <= currentVersion) {
             return reject(payload, REASON_STALE, "目标版本 ${payload.configVersion} 不大于当前版本 $currentVersion,不降级")
@@ -69,17 +69,22 @@ internal class ConfigPushApplier(
         if (rejection != null) {
             return reject(payload, rejection.reason, rejection.message)
         }
-        return applyChecked(payload, merged)
+        return applyChecked(payload, merged, refresh)
     }
 
     /** 应用 + 自检 + 落盘/回退。 */
-    private fun applyChecked(payload: ConfigPushPayload, merged: Map<String, Any?>): ConfigPushOutcome {
+    private fun applyChecked(payload: ConfigPushPayload, merged: Map<String, Any?>, refresh: () -> Unit): ConfigPushOutcome {
         // 先留好"应用前"的两代快照:自检失败要能**整对**还原,不是只把 current 换回去
         val before = ManagedConfigStore.generations()
         ManagedConfigStore.replace(merged, payload.removals)
         val check = runSelfCheck()
         if (!check.passed) {
             return rollback(payload, before, check)
+        }
+        try {
+            refresh()
+        } catch (_: IllegalStateException) {
+            return rollback(payload, before, check, "组件重载失败，已恢复上一版配置")
         }
         val appliedAtMillis = clockMillis()
         val appliedAt = IsoInstant.format(appliedAtMillis)
@@ -104,9 +109,13 @@ internal class ConfigPushApplier(
      *
      * **缓存不写**——写下去等于把一份已知不可用的配置固化成下次启动的真源,比不回退更糟。
      */
-    private fun rollback(payload: ConfigPushPayload, before: ManagedConfigStore.Generations, check: SelfCheckResult): ConfigPushOutcome {
+    private fun rollback(
+        payload: ConfigPushPayload,
+        before: ManagedConfigStore.Generations,
+        check: SelfCheckResult,
+        error: String = "自检失败:${check.failureText()}",
+    ): ConfigPushOutcome {
         ManagedConfigStore.restore(before)
-        val error = "自检失败:${check.failureText()}"
         ManagedConfigState.recordError(error)
         ProbeLogger.warn("配置自检失败,已回退上一版(configVersion=${payload.configVersion}):$error")
         return ConfigPushOutcome(

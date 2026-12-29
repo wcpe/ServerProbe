@@ -4,6 +4,7 @@ import top.wcpe.mc.plugin.serverprobe.api.ProbeReadApi
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.MetricSnapshot
 import top.wcpe.mc.plugin.serverprobe.core.bridge.ServerStateSupport
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.config.RuntimeConfigHooks
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
 import top.wcpe.mc.plugin.serverprobe.core.control.LocalListenerGate
 import top.wcpe.mc.plugin.serverprobe.core.control.LocalListenerLauncher
@@ -22,9 +23,7 @@ import java.util.concurrent.TimeUnit
  * 默认关闭的 MCP 控制面生命周期；仅启用后才创建监听 socket。
  *
  * ## 托管模式下零监听（协议规格 §3.6）
- * 托管模式下本控制面**一律不起服**，运行期开启命令同样被拒——判断依据是运行模式，不是 `mcp.enabled`：
- * 该键虽属 FORBIDDEN 档，但本地 `config.yml` 里遗留的 `true` 不会被迁移清掉，故必须由
- * [LocalListenerGate] 按模式强制关断。独立模式行为与引入托管能力前完全一致。
+ * 托管模式只在本地显式开启回环监听时放行。启动、热重载和手动开启均经过 [LocalListenerGate]。
  *
  * ## 启动期异步、运行期同步
  * - `@PostEnable` 的 [start] 只起后台线程**等托管模式判定**（主线程零阻塞），判定后才决定是否 bind；
@@ -61,6 +60,9 @@ class McpControlPlane {
 
     @Volatile
     private var httpServer: McpHttpServer? = null
+    private var bound: McpSettings? = null
+    private var configuredEnabled: Boolean? = null
+    private var manualEnabled: Boolean? = null
     private var bridgeActive = false
     private var stopping = false
     private var auditTrail: McpAuditTrail? = null
@@ -70,6 +72,9 @@ class McpControlPlane {
 
     @PostEnable
     fun start() {
+        RuntimeConfigHooks.register(RELOAD_KEY) {
+            if (modeService.awaitReady(0L)) reconfigure()
+        }
         // 配置读取与“是否监听”的判定一律放到后台线程：
         // 1) 主线程零阻塞（项目红线）；
         // 2) `mcp.enabled` 属禁止远程档，值只能来自本地 config.yml，而 IOC 装配线程可能跑在
@@ -83,11 +88,25 @@ class McpControlPlane {
         if (!ProbeConfig.awaitLoaded()) {
             ProbeLogger.warn("MCP 控制面等待配置就绪超时，将按当前可见值判断 mcp.enabled")
         }
-        if (!runCatching { settings().enabled }.getOrDefault(false)) {
-            ProbeLogger.info("MCP 控制面未开启(mcp.enabled=false)，已跳过")
+        reconfigure()
+    }
+
+    /** 开关值发生变化才覆盖控制台的临时指令。轮换密钥或端口只替换监听器，保留审计与工件工作区。 */
+    @Synchronized
+    fun reconfigure() {
+        if (stopping) return
+        val config = settings()
+        if (configuredEnabled != config.enabled) manualEnabled = null
+        configuredEnabled = config.enabled
+        if (!(manualEnabled ?: config.enabled) || !LocalListenerGate.allows(LocalListenerGate.Surface.MCP)) {
+            if (running) closeListener()
             return
         }
-        enable()
+        val next = config.copy(enabled = true)
+        if (bound == next) return
+        if (running) closeListener(rebinding = true)
+        val outcome = bind(next)
+        check(outcome.success) { outcome.message }
     }
 
     @PreDestroy
@@ -97,7 +116,8 @@ class McpControlPlane {
             if (stopping) return
             stopping = true
             bridgeActive = false
-            wasRunning = disable()
+            RuntimeConfigHooks.unregister(RELOAD_KEY)
+            wasRunning = closeListener()
             drainingAudit
         }
         // 最终停服才有界等待；即使此前已关闭端点，也要收尾尚未完成的提交，且不能占着控制面锁。
@@ -118,12 +138,19 @@ class McpControlPlane {
     @Synchronized
     fun enable(): McpToggleOutcome {
         if (stopping) return McpToggleOutcome(false, "MCP 控制面已停止")
-        // 托管模式下零监听：判断依据是运行模式而非配置值，本地遗留的 mcp.enabled=true 不作数。
-        // 这是全类唯一的 bind 入口，故启动期与运行期命令两条路径都被这一道闸门覆盖。
+        val config = settings()
+        val outcome = bind(config.copy(enabled = true))
+        if (outcome.success) {
+            configuredEnabled = config.enabled
+            manualEnabled = true
+        }
+        return outcome
+    }
+
+    private fun bind(settings: McpSettings): McpToggleOutcome {
         if (!LocalListenerGate.allows(LocalListenerGate.Surface.MCP)) {
             return McpToggleOutcome(false, "托管模式下不启动本地监听端口（零监听端口承诺），MCP 控制面已跳过。")
         }
-        val settings = settings(enabled = true)
         if (running) return McpToggleOutcome(true, "MCP 控制面已在运行中，无需重复开启。")
         McpSafetyWarnings.messages(settings).forEach(ProbeLogger::warn)
         // 失败时必须清理：startServer 可能已创建并注册工件工作区，留下幽灵注册会让扩展工具误判为已启用。
@@ -136,7 +163,7 @@ class McpControlPlane {
                 }
             },
             onFailure = { error ->
-                stopServer()
+                closeListener()
                 ProbeLogger.warn("MCP 控制面启动失败(${settings.host}:${settings.port})：${error.javaClass.simpleName}")
                 McpToggleOutcome(false, "MCP 控制面启动失败(${settings.host}:${settings.port})：${error.javaClass.simpleName}")
             },
@@ -146,18 +173,16 @@ class McpControlPlane {
     /**
      * 运行期关闭 MCP 控制面（控制台命令触发）。
      *
-     * 无条件走 [stopServer]（其内部全空安全）：启动中途失败可能留下已注册但未监听的工作区，
+     * 无条件走 [closeListener]（其内部全空安全）：启动中途失败可能留下已注册但未监听的工作区，
      * 旧实现的 `httpServer != null`守卫会跳过这类残留，故不再按句柄判断。
      *
      * @return 本次是否确实执行了停止（此前未运行返回 false）。
      */
     @Synchronized
     fun disable(): Boolean {
-        // 先注销回撤登记：本方法就是回撤动作本身，避免完场后还留着悬空引用
-        LocalListenerGate.unregisterBound(LocalListenerGate.Surface.MCP)
-        if (httpServer == null && (bridgeActive || artifacts == null)) return false
-        stopServer()
-        return true
+        manualEnabled = false
+        configuredEnabled = runCatching { ProbeConfig.mcpEnabled() }.getOrNull()
+        return closeListener()
     }
 
     /** MCP 控制面当前是否正在监听。 */
@@ -172,12 +197,15 @@ class McpControlPlane {
         ).also { server ->
             server.start()
             httpServer = server
+            bound = settings
         }
         // 登记回撤动作：若托管模式在 bind 之后才落定，由闸门在 publish 时把它关掉。
         // 返回 false 表示回撤已经发生（本次登记晚于回撤）——必须当场关掉，不得起清理线程/谎报“已启动”。
-        val kept = LocalListenerGate.registerBound(LocalListenerGate.Surface.MCP) { disable() }
+        val kept = LocalListenerGate.registerBound(LocalListenerGate.Surface.MCP) {
+            synchronized(this) { if (bound === settings) closeListener() }
+        }
         if (!kept) {
-            disable()
+            closeListener()
             return
         }
         artifactCleanup = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -243,12 +271,16 @@ class McpControlPlane {
         if (httpServer == null) releaseRuntime()
     }
 
-    private fun stopServer() {
+    private fun closeListener(rebinding: Boolean = false): Boolean {
+        LocalListenerGate.unregisterBound(LocalListenerGate.Surface.MCP)
+        if (httpServer == null && (bridgeActive || artifacts == null)) return false
         httpServer?.stop()
         httpServer = null
+        bound = null
         artifactCleanup?.shutdownNow()
         artifactCleanup = null
-        if (!bridgeActive) releaseRuntime()
+        if (!bridgeActive && !rebinding) releaseRuntime()
+        return true
     }
 
     private fun releaseRuntime() {
@@ -266,9 +298,8 @@ class McpControlPlane {
         TimeUnit.HOURS.toMillis(ProbeConfig.mcpArtifactRetentionHours().coerceAtMost(MAX_ARTIFACT_RETENTION_HOURS)),
     )
 
-    /** 组装控制面设置；[enabled] 供运行期开关显式覆盖 `mcp.enabled`（该字段仅语义用途，不参与监听决策）。 */
-    private fun settings(enabled: Boolean = ProbeConfig.mcpEnabled()): McpSettings = McpSettings(
-        enabled, ProbeConfig.mcpHost(), ProbeConfig.mcpPort(), ProbeConfig.mcpSecret(),
+    private fun settings(): McpSettings = McpSettings(
+        ProbeConfig.mcpEnabled(), ProbeConfig.mcpHost(), ProbeConfig.mcpPort(), ProbeConfig.mcpSecret(),
     )
 
     /** 供 NativeMcpToolProvider 组合 server_status 与 diagnostic_bundle；测试经内部可见性直测合并逻辑。 */
@@ -352,6 +383,7 @@ class McpControlPlane {
     }
 
     private companion object {
+        const val RELOAD_KEY = "mcp-http"
         const val BYTES_PER_GIB = 1024L * 1024 * 1024
         const val MAX_ARTIFACT_GIB = 1024L
         const val MAX_ARTIFACT_RETENTION_HOURS = 24L * 365

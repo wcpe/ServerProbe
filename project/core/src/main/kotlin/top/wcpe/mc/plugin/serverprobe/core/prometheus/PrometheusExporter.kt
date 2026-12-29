@@ -5,20 +5,18 @@ import top.wcpe.mc.plugin.serverprobe.api.ProbeReadApi
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
 import top.wcpe.mc.plugin.serverprobe.core.control.LocalListenerGate
-import top.wcpe.mc.plugin.serverprobe.core.control.LocalListenerLauncher
 import top.wcpe.mc.plugin.serverprobe.core.cpu.CpuAttributionSampler
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketTrafficService
+import top.wcpe.mc.plugin.serverprobe.core.net.HttpBinding
 import top.wcpe.mc.plugin.serverprobe.core.net.HttpListenerFactory
 import top.wcpe.mc.plugin.serverprobe.core.net.JdkHttpListenerFactory
-import top.wcpe.mc.plugin.serverprobe.core.net.LocalHttpListener
+import top.wcpe.mc.plugin.serverprobe.core.net.ReloadableHttpListener
 import top.wcpe.mc.plugin.serverprobe.core.net.httpWorkers
 import top.wcpe.mc.plugin.serverprobe.core.startup.StartupProfileHolder
-import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostEnable
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
-import java.net.InetSocketAddress
 
 /**
  * Prometheus `/metrics`导出端点(导出通道之一)。
@@ -82,122 +80,44 @@ class PrometheusExporter {
      */
     internal var listenerFactory: HttpListenerFactory = JdkHttpListenerFactory { httpWorkers("ServerProbe-Metrics") }
 
-    /** 运行中的监听句柄;未开启、托管模式或起服失败时为 null。 */
-    @Volatile
-    private var server: LocalHttpListener? = null
+    private val listener = ReloadableHttpListener(
+        LocalListenerGate.Surface.METRICS,
+        "Prometheus /metrics 端点",
+        settings = {
+            if (!ProbeConfig.metricsEnabled()) null else HttpBinding(
+                ProbeConfig.metricsHost(), ProbeConfig.metricsPort(), ProbeConfig.metricsToken(), ProbeConfig.metricsAllowedIps(),
+            )
+        },
+        configure = ::configure,
+    )
 
-    /** 是否已进入停止流程:防止"stop 先到、bind 后到"时泄漏一个不该存在的监听。 */
-    @Volatile
-    private var stopping = false
-
-    /** bind/stop 的串行化锁。 */
-    private val bindLock = Any()
-
-    /**
-     * 启动 `/metrics`端点。
-     *
-     * 配置开关关闭则直接跳过;否则起后台线程**等托管模式判定**,只有独立模式才真正 bind。
-     * 主线程只做"读开关 + 起线程",既不阻塞也不做 IO。
-     */
     @PostEnable
-    fun start() {
-        stopping = false
-        // 配置读取与判定放到后台线程：主线程零阻塞，且避免“配置尚未注入时读到默认 false 而误跳过端点”。
-        // 托管模式下必须零监听：先等模式判定，再在后台线程里决定是否 bind。
-        LocalListenerLauncher(LocalListenerGate.Surface.METRICS, awaitDecision = { modeService.awaitReady(it) })
-            .launch {
-                if (!ProbeConfig.awaitLoaded()) {
-                    ProbeLogger.warn("Prometheus 端点等待配置就绪超时，将按当前可见值判断 metrics.enabled")
-                }
-                if (!runCatching { ProbeConfig.metricsEnabled() }.getOrDefault(false)) {
-                    ProbeLogger.info("Prometheus /metrics 端点未开启(metrics.enabled=false),已跳过")
-                    return@launch
-                }
-                bindIfStandalone()
-            }
-    }
+    fun start() = listener.start(modeService::awaitReady, ::reconfigure)
 
-    /**
-     * 停止 `/metrics`端点。
-     *
-     * 在容器关闭时由 `@PreDestroy` 回调触发,释放底层监听与线程池。
-     */
     @PreDestroy
-    fun stop() {
-        stopping = true
-        LocalListenerGate.unregisterBound(LocalListenerGate.Surface.METRICS)
-        synchronized(bindLock) { stopQuietly() }
-        ProbeLogger.info("Prometheus /metrics 端点已停止")
-    }
+    fun stop() = listener.stop()
 
-    /**
-     * bind 的唯一入口:先过托管闸门,再按配置起服。
-     *
-     * 独立模式行为与改造前一致(同样的 host/port、同样的 daemon 线程池、同样的 WARN 降级);
-     * 托管模式在此直接返回,**绝不创建监听器**。内部可见以便单测断言"未 bind"。
-     */
-    internal fun bindIfStandalone() {
-        // 判断依据是运行模式而非配置值:本地遗留的 metrics.enabled=true 不作数
-        if (!LocalListenerGate.allows(LocalListenerGate.Surface.METRICS)) {
-            return
-        }
-        val host = ProbeConfig.metricsHost()
-        val port = ProbeConfig.metricsPort()
-        synchronized(bindLock) {
-            // stop 已先到:不再 bind,避免留下无人关闭的监听
-            if (stopping) {
-                return
-            }
-            // 幂等保护:重复回调时先停旧实例,避免句柄/端口泄漏
-            stopQuietly()
-            try {
-                server = listenerFactory.bind(InetSocketAddress(host, port), 0) { httpServer -> configure(httpServer) }
-                // 登记回撤动作：若托管模式在 bind 之后才落定，由闸门在 publish 时把它关掉。
-                // 返回 false 表示回撤已经发生（本次登记晚于回撤）——必须当场关掉，不得谎报“已启动”。
-                val kept = LocalListenerGate.registerBound(LocalListenerGate.Surface.METRICS) {
-                    synchronized(bindLock) { stopQuietly() }
-                }
-                if (!kept) {
-                    stopQuietly()
-                    return
-                }
-                // 安全:日志只记地址端口与路径,绝不输出 token
-                ProbeLogger.info("Prometheus /metrics 端点已启动,监听 $host:$port$METRICS_PATH")
-            } catch (e: Exception) {
-                // 起服失败静默降级:探针绝不成为事故源,不影响插件其余功能
-                ProbeLogger.warn("Prometheus /metrics 端点启动失败($host:$port),已降级跳过:${e.message}(若端口被占用或系统保留,请改 metrics.port 后重试)")
-            }
-        }
-    }
+    fun reconfigure() = listener.reconfigure(listenerFactory)
+
+    internal fun bindIfStandalone() = reconfigure()
 
     /**
      * 挂载 `/metrics` 处理器(在 `HttpServer.create` 之后、`start` 之前执行)。
      *
      * @param httpServer JDK HTTP 服务实例。
      */
-    private fun configure(httpServer: HttpServer) {
+    private fun configure(httpServer: HttpServer, binding: HttpBinding) {
         httpServer.createContext(
             METRICS_PATH,
             MetricsHttpHandler(
                 readApi,
-                ProbeConfig.metricsToken(),
-                ProbeConfig.metricsAllowedIps(),
+                binding.token,
+                binding.allowedIps,
                 cpuSampler,
                 traffic,
                 startupProfileProvider = { startupProfileHolder?.get() },
             )
         )
-    }
-
-    /**
-     * 安静地停止当前监听(若有),供 [bindIfStandalone] 幂等保护与 [stop] 复用。
-     *
-     * 停服异常被吞并(此时本就在关闭路径,无需再向外抛)。
-     */
-    private fun stopQuietly() {
-        val current = server ?: return
-        runCatching { current.stop() }
-        server = null
     }
 
     private companion object {

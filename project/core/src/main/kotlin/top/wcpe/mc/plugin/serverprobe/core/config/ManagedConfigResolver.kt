@@ -9,11 +9,11 @@ import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneRuntime
  *
  * ## 取值顺序(规格 §3.3)
  * ```
- * 托管模式:[ManagedConfigStore] 当前生效值 → 上一次的值 → config.yml → 代码默认值
- * 独立模式:config.yml → 代码默认值
+ * 托管模式:[ManagedConfigStore] 当前生效值 → 上一次的值 → 当前模式的覆盖项 → config.yml → 代码默认值
+ * 独立模式:当前模式的覆盖项 → config.yml → 代码默认值
  * ```
  *
- * ## 独立模式逐字节一致(硬门槛)
+ * ## 未配置模式覆盖时的兼容性
  * 独立模式下每个取值方法**只**转调 `config.yml` 的同名读取方法并透传同一个默认值,
  * 不新增任何转换、兜底或日志——[getLong] 就是 `conf.getLong(key, default)` 本身。
  * 这是"独立模式零回归"的实现基础,改动本类时必须守住。
@@ -28,6 +28,21 @@ import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneRuntime
  * 绝不抛异常——探针读取配置不应成为事故源。
  */
 object ManagedConfigResolver {
+
+    // 仅性能和采集参数允许按模式覆盖，开启 debug 不得改变凭据、监听、取证或写权限。
+    internal val profileKeys = setOf(
+        "collect-period-ticks", "world.sample-period-ticks", "world.entity-types",
+        "cpu.enabled", "cpu.sample-period-ticks", "cpu.window-rounds",
+        "http-monitor.enabled", "http-monitor.drain-period-ticks", "http-monitor.log-to-console",
+        "http-monitor.file-enabled", "history-file.enabled", "history-capacity", "aggregation.window",
+        "folia.observed-region-expire-seconds",
+    )
+
+    private fun localKey(config: taboolib.module.configuration.Configuration, key: String): String {
+        if (key !in profileKeys) return key
+        val path = if (ProbeConfig.debug()) "profiles.debug.$key" else "profiles.prod.$key"
+        return if (config.contains(path)) path else key
+    }
 
     /**
      * 当前是否托管模式。
@@ -44,7 +59,7 @@ object ManagedConfigResolver {
      * @return 生效值。
      */
     fun getLong(key: String, default: Long): Long =
-        resolve(key) { ConfigValueCoercion.asLong(it) } ?: ProbeConfig.conf.getLong(key, default)
+        resolve(key) { ConfigValueCoercion.asLong(it) } ?: ProbeConfig.conf.let { it.getLong(localKey(it, key), default) }
 
     /**
      * 取整型配置。
@@ -54,7 +69,7 @@ object ManagedConfigResolver {
      * @return 生效值。
      */
     fun getInt(key: String, default: Int): Int =
-        resolve(key) { ConfigValueCoercion.asInt(it) } ?: ProbeConfig.conf.getInt(key, default)
+        resolve(key) { ConfigValueCoercion.asInt(it) } ?: ProbeConfig.conf.let { it.getInt(localKey(it, key), default) }
 
     /**
      * 取布尔型配置。
@@ -64,7 +79,7 @@ object ManagedConfigResolver {
      * @return 生效值。
      */
     fun getBoolean(key: String, default: Boolean): Boolean =
-        resolve(key) { it as? Boolean } ?: ProbeConfig.conf.getBoolean(key, default)
+        resolve(key) { it as? Boolean } ?: ProbeConfig.conf.let { it.getBoolean(localKey(it, key), default) }
 
     /**
      * 取浮点型配置。
@@ -205,6 +220,6 @@ object ManagedConfigResolver {
             ManagedConfigStore.valueOf(generations.previous, key)?.let { return it }
         }
         // 跨键约束当前只用于数值比较(history-capacity),而整型读取无法区分"键缺失"与"值为 0",故先判存在
-        return runCatching { if (ProbeConfig.conf.contains(key)) ProbeConfig.conf.get(key) else null }.getOrNull()
+        return runCatching { ProbeConfig.conf.let { it.get(localKey(it, key)) } }.getOrNull()
     }
 }

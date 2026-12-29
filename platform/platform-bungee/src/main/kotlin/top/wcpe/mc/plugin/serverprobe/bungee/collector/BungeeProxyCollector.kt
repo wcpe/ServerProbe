@@ -4,14 +4,13 @@ import net.md_5.bungee.api.ProxyServer
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.common.platform.function.server
-import taboolib.common.platform.function.submit
-import taboolib.common.platform.service.PlatformExecutor
 import top.wcpe.mc.plugin.serverprobe.api.collector.ProxyMetricsCollector
 import top.wcpe.mc.plugin.serverprobe.api.model.player.BackendServer
 import top.wcpe.mc.plugin.serverprobe.api.model.player.PlayerPing
 import top.wcpe.mc.plugin.serverprobe.api.model.player.PlayerRoute
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.ProxyMetrics
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.orchestrator.ReloadableCollectorTask
 import top.wcpe.mc.plugin.serverprobe.core.registry.ProbeRegistry
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
@@ -50,8 +49,11 @@ class BungeeProxyCollector : ProxyMetricsCollector {
     /** 子服名对应的最近结果和在途请求。 */
     private val pingCache = BungeeServerPingInvoker()
 
-    /** 后台周期 ping 任务句柄;未启动或已停止时为 null。 */
-    private var pingTask: PlatformExecutor.PlatformTask? = null
+    /** 异步发起后端探活，结果经回调更新。 */
+    private val pingTask = ReloadableCollectorTask("bungee.ping", ProbeConfig::collectPeriodTicks) {
+        runCatching { pingAllBackends() }
+            .onFailure { ProbeLogger.error("代理端子服 ping 任务异常", it) }
+    }
 
     /**
      * 依赖注入完成后自注册,并启动后台周期 ping 任务。
@@ -63,7 +65,7 @@ class BungeeProxyCollector : ProxyMetricsCollector {
     fun register() {
         if (Platform.CURRENT != Platform.BUNGEE) return
         registry.register(this)
-        startPingTask()
+        pingTask.start()
         ProbeLogger.info("代理端采集器已注册(含子服 ping/路由/每玩家 ping)")
     }
 
@@ -73,22 +75,8 @@ class BungeeProxyCollector : ProxyMetricsCollector {
     @PreDestroy
     fun shutdown() {
         pingCache.shutdown()
-        pingTask?.cancel()
-    }
-
-    /**
-     * 启动后台周期 ping 任务:每 [ProbeConfig.collectPeriodTicks] 个 tick 在异步线程
-     * 对全部子服发起一次 `ServerInfo.ping()`,把最近结果写入 [pingCache]。
-     *
-     * 子服 ping 是网络往返(可能数秒),绝不能在采集/主线程同步等待,故独立后台任务;
-     * 单次 ping 失败(超时/不可达)记录为不可达、pingMs=-1,不影响其它子服与整个任务。
-     */
-    private fun startPingTask() {
-        pingTask = submit(period = ProbeConfig.collectPeriodTicks(), async = true) {
-            runCatching { pingAllBackends() }
-                .onFailure { ProbeLogger.error("代理端子服 ping 任务异常", it) }
-        }
-        ProbeLogger.info("已启动代理端子服 ping 周期任务")
+        pingTask.cancel()
+        registry.unregister(this)
     }
 
     /**

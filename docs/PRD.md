@@ -43,7 +43,7 @@
 | 编号 | 需求 | 优先级 | 状态 |
 |---|---|---|---|
 | FR-01 | 启动性能剖析：端到端总时长、逐插件/逐世界/生命周期分段耗时、启动画像落盘与上次对比、慢启动告警；可选 premain agent 补加载前盲区（精确耗时/栈采样/火焰图/外呼监控） | P1 | 已交付@v0.2.0 |
-| FR-02 | 运维指标采集：JVM、服务器 TPS/MSPT、世界、网络 ping 分布、代理端子服健康、插件运行期 CPU 归因 | P1 | 已交付@v0.2.0 |
+| FR-02 | 运维指标采集：JVM、服务器 TPS/MSPT、世界、网络 ping 分布、代理端子服健康。插件 CPU 归因默认不周期抓栈，支持调试模式和控制台单次采样 | P1 | 已交付@v0.2.0 |
 | FR-03 | 存储与聚合：内存环形缓冲、本地文件异步落盘（JSON/JSONL）、TPS 滑窗 / MSPT 分位 / GC 差分聚合 | P1 | 已交付@v0.2.0 |
 | FR-04 | 数据呈现四通道：游戏内命令 `/probe`、Prometheus `/metrics`、Web 面板、历史文件对比 | P1 | 已交付@v0.2.0 |
 | FR-05 | 告警：阈值 + 防抖 + 日志 / 游戏内 / Webhook 三通道 | P2 | 已交付@v0.2.0 |
@@ -58,7 +58,7 @@
 | FR-14 | 外部 MCP 深度诊断控制：内嵌 Arthas Core（默认关闭、明确授权控制面） | P2 | 已交付@v0.3.0 |
 | FR-15 | MCP 插件维度诊断入口：列出全部已加载插件（名称/版本/ClassLoader/状态），按插件查看类清单、线程栈、CPU 热点，无需手敲类名 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机） |
 | FR-16 | MCP 日志流式检索：tail 读取 `logs/latest.log`，支持关键字过滤与分页，只读 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机） |
-| FR-17 | MCP 区块/实体明细：`server_status` 按世界输出区块分布、实体类型分布与总数；Folia 仅实体/方块实体字段按既有 N/A 口径降级，global tick 仍使用 `FOLIA_GLOBAL_REGION` | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows 真机；Folia 实体字段降级待验） |
+| FR-17 | MCP 区块/实体明细：`server_status` 按世界输出区块分布与实体总数，debug 下可启用实体类型分布；Folia 仅实体/方块实体字段按既有 N/A 口径降级，global tick 仍使用 `FOLIA_GLOBAL_REGION` | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows 真机；Folia 实体字段降级待验） |
 | FR-18 | MCP 二进制产物安全回传：新增 `artifact_read_binary`（Base64 编码二进制分块读取），heapdump/profiler 产物可下载 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机） |
 | FR-19 | MCP 补丁前自动备份：`redefine`/`retransform` 前自动备份原始字节码，可回滚/对比 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机，含非法名拒绝） |
 | FR-20 | MCP 在线玩家诊断明细：按玩家名查询在线玩家的位置/血量/背包摘要/所在区块与事件链路聚合；默认开启（随 MCP 开关），鉴权+审计+不落库 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机，离线降级） |
@@ -84,7 +84,7 @@
 | FR-40 | 已注册插件与业务域可视化数据面（feat，需 spec）：提供「本服务端探针注册了哪些业务域、各自健康状态、manifest 摘要、最近调用」的完整查询面，供 JM 渲染插件面板。现有 `BusinessStatusRoute` 只有 domain 级状态；本项补齐：`DomainStatus` 增加 `manifestDigest`（规格指纹，避免每次全量传输）、`lastDispatchAt`、`dispatchCount`/`failureCount`、`degradedReason`。目的：JM 业务插件面板能直观显示「这台服装了哪些业务插件、哪些可用、哪些降级」，无需业务台参与。验收：查询不触发 Provider 初始化（只读注册表快照）；域数量 0~N 都能正确返回；`manifestDigest` 变化能被检出。 | P1 | 已交付@v0.8.0 |
 | FR-41 | 可靠事件传输层序号（feat，需 spec）：`BusinessEventSink.emitReliable` 增加带 `seq` 的重载；探针保证**同一 `domain` 内 `seq` 单调递增**并透传到帧（`dedupKey` 独立于 `seq`，前者去重后者定位）。可丢事件不占用 `seq` 序列。目的：下游可用 `seq` 检测事件缺口并触发对账；与快照位点可比。**边界**：`seq` 是传输层编号，探针不规定业务 payload 内容。验收：同 domain 内 `seq` 严格递增无跳号（除明确 gap）；重启后序号策略明确（续接或重置并在帧中标注）；JM/业务台能凭单一 `seq` 判断「快照之后是否漏事件」。 | P1 | 已交付@v0.8.0 |
 | FR-42 | 外部控制面身份文件与托管模式状态机（feat，厂商中立）：`agent-identity.json` 原子读写（tmp+fsync+rename）、半写防御（解析失败=视为不存在，不崩）、启动三态判定（托管 / 自动迁移 / 独立模式）、**自动迁移**（检测「有 bridge 段但无身份文件」→ 生成身份文件 + 备份 `config.yml.bak.<时间>` + 移除 bridge 段 + 上报迁移事件，**幂等可重跑**）、文件权限收紧。**厂商中立硬约束**：`provider` 是**数据**不是代码分支；`credential` 对探针**不透明**（不解析 JWT claims）；`project:core` 与 `api` 模块中不得出现任何控制面厂商标识（评审约定，不做源码扫描门禁）。厂商特有逻辑（如需）只允许落在独立 integration 模块。**验收**：有身份文件→用托管缓存秒起、不等控制面；无身份文件+有 bridge 段→自动迁移一次；截断的身份文件→降级独立模式+WARN；迁移中途 kill→重跑结果一致；**Paper 1.8/1.21 × Windows/Linux 真机** | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过；**Windows 侧真机项未覆盖，待补**） |
-| FR-43 | 配置源抽象与托管键分级（feat + ref，依赖 FR-42）：`ProbeConfig` 的 66 个配置键从「直读 TabooLib `Configuration`」改为「经配置源解析」；配置源优先级 = 托管缓存（有身份文件时）> `config.yml`；配置键**三档分级**（安全档直接应用 / 危险档校验取值范围后应用 / 禁止远程档整包拒绝）；托管值热切换（内存原子替换，不重启）。**验收**：托管模式下改任一安全档键→运行期生效无需重启；危险档越界值→拒绝并回执明确原因（如 `interval < 5s`）；禁止档键出现在下发载荷→整包拒绝；**无身份文件时行为与改造前逐字节一致**（回归断言） | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过） |
+| FR-43 | 配置源抽象与托管键分级（feat + ref，依赖 FR-42）：`ProbeConfig` 的 66 个配置键从「直读 TabooLib `Configuration`」改为「经配置源解析」；配置优先级为托管有效值 > 当前模式覆盖 > `config.yml` 公共项 > 默认值；配置键**三档分级**（安全档直接应用 / 危险档校验取值范围后应用 / 禁止远程档整包拒绝）；托管值热切换（内存原子替换，不重启）。**验收**：托管模式下改任一安全档键→运行期生效无需重启；危险档越界值→拒绝并回执明确原因（如 `interval < 5s`）；禁止档键出现在下发载荷→整包拒绝；**无身份文件时行为与改造前逐字节一致**（回归断言） | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过） |
 | FR-44 | 托管配置下发、热应用、自检与回退（feat，依赖 FR-43）：解析 `config_push` 帧→三档校验→应用→**自检**（采集器在跑 / 指标可产 / 桥可发帧）→回 `config_applied`（含 `effective` 快照与 `error`）→失败**自动回退上一版**；原子更新托管缓存；版本号单调，拒绝旧版覆盖新版。**验收**：v7 自检通过→回执 `applied` 带生效快照；构造自检失败→回执 `failed` 且自动回退 v6、缓存未污染；乱序下发旧版→拒绝不降级；应用期间主线程零阻塞；**60 台规模必须小批灰度验证** | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过；**60 台规模灰度未做，留待后续版本补**） |
 | FR-45 | 托管状态上报（feat，依赖 FR-42/43）：定期上行 `config_state`——当前配置版本、生效值快照（脱敏）、托管缓存年龄、最后错误、能力位。**语义分野**：网络不可达→用缓存继续跑并标 `degraded`；控制面明确拒绝（401/403）→标 `unauthorized`、**不降级到文件配置**（避免与「已被托管」的认知产生分裂）。**验收**：供对端判定漂移；缓存年龄超阈值带 `degraded`；token 被拒时状态准确且不静默降级 | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过；401/403 拒绝凭据已真机验证（`managed-auth-reject`）：归入 AUTH_FAILED、不降级为文件配置、恢复后自动重连） |
 | FR-46 | 指标经 WS 推送与零监听端口（feat，依赖契约冻结）：新增 `metric_snapshot` 上行帧（周期推送）+ `metrics_now` 下行命令（按需立即推）；托管模式下**关闭指标 HTTP 监听**（独立模式保留 `/metrics`，供非托管场景与兜底）；`hello` 声明 `metric_push` 能力位。**已知取舍**：托管模式下 WS 是指标推送的唯一通道，桥断时必须显示「指标不可用」而非静默给旧值。**验收**：托管模式默认**无任何监听端口**（`ss`/`netstat` 核验；后续新增的本机回环 MCP 例外见 FR-47）；推送结果与原 `/metrics` 解析**逐字段一致**；实时按需刷新延迟不劣于现状；独立模式不再推指标、能力位也不再声明 `metric_push`（推送属托管能力），其余行为不变（回归）；**Paper 1.8/1.21 + Bungee + Velocity 真机** | P1 | 已交付@v0.8.0（Paper 1.8.8/1.20.1/1.21.1 + BungeeCord + Velocity 真机 E2E 通过） |
@@ -135,8 +135,9 @@
 
 | 验收项 | 判据 | 维度 | 状态 |
 |---|---|---|---|
-| 启动剖析（FR-01） | `/probe startup` 输出总时长、慢插件 Top-N、各世界耗时、与上次对比；挂 `-javaagent` 后精确耗时升级、`/probe flamegraph` 导出自包含 HTML、`/probe http` 回看外呼 | 真机 | ✅ 已确认（v0.2.0） |
-| 指标采集（FR-02） | `/probe health/tps/gc/world/ping/proxy/cpu` 输出真实数据；TPS/MSPT 在 Paper/低版本/Folia 各路径降级正确；Folia 全局字段使用 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度（不含各 region 的计算负载），链路失败才按 null/N/A 降级 | 真机 | ✅ 已确认（v0.2.0） |
+| 启动剖析（FR-01） | `/probe startup` 输出总时长、慢插件 Top-N、各世界耗时、与上次对比；挂 `-javaagent` 后精确耗时升级、`/probe flamegraph` 导出自包含 HTML，debug 模式启用外呼监控后可用 `/probe http` 回看 | 真机 | ✅ 已确认（v0.2.0） |
+| 指标采集（FR-02） | `/probe health/tps/gc/world/ping/proxy` 输出真实数据，`/probe cpu` 展示手动或 debug 采样结果；TPS/MSPT 在 Paper/低版本/Folia 各路径降级正确；Folia 全局字段使用 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度（不含各 region 的计算负载），链路失败才按 null/N/A 降级 | 真机 | ✅ 已确认（v0.2.0） |
+| 运行模式（FR-02、FR-04、FR-43、FR-44） | prod 缺省不周期抓栈，手动请求仅抓一次。调试启停、文件重载与托管下发可更新采集任务，重复应用不叠加，失败时恢复已有配置 | 单测与隔离服 | 见[运行模式](wiki/Configuration.md) |
 | 存储聚合（FR-03） | 启动画像 JSON + 指标历史 JSONL 落盘、滚动与清理正确；TPS 滑窗 / MSPT 分位 / GC 差分聚合正确 | 单测 + 真机 | ✅ 已确认（v0.2.0） |
 | 数据呈现（FR-04） | 四通道可用；Prometheus token + IP 鉴权、端口占用优雅降级；Web 面板三页鉴权 + 绑定地址 | 真机 | ✅ 已确认（v0.2.0） |
 | 告警（FR-05） | 阈值触发、防抖（持续 N 周期）、恢复状态机、三通道输出 | 单测 + 真机 | ✅ 已确认（v0.2.0） |

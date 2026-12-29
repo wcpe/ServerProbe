@@ -49,7 +49,7 @@
 
 ## 插件运行期 CPU 归因（FR-02，默认关闭）
 
-`ThreadMXBean` 周期采样全部线程栈，按插件 ClassLoader 归并，输出各插件样本计数与占比。默认关闭（`cpu.enabled=false`）。
+`ThreadMXBean` 周期采样全部线程栈，按插件 ClassLoader 归并，输出各插件样本计数与占比。prod 下只在控制台执行 `/probe cpu sample` 时抓一次。debug 下默认周期采集，可用 `cpu.enabled: false` 单独停用。参见[运行模式](Configuration.md)。
 
 > 各插件 CPU 火焰图不自研，建议并用 [spark](https://spark.lucko.me)。
 

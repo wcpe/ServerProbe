@@ -1,5 +1,6 @@
 package top.wcpe.mc.plugin.serverprobe.core.config
 
+import taboolib.module.configuration.Configuration
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 
 /**
@@ -11,16 +12,16 @@ import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
  *
  * **命名务必区分**：[BridgeConfigSource.reload] 返回的是「配置重载功能」的设置对象
  * （[ReloadSettings]，桥处理 `config_reload` 指令时用），与「从磁盘重读配置」无关；
- * 后者是本类的 [refreshFromDisk]，它不是接口方法，只在重连前被调用。
+ * 后者是本类的 [readEndpoint]，它不是接口方法，只在重连前被调用。
  *
  * 本对象无状态（每次都现读 [ProbeConfig]），故以 `object` 实现，不纳入 IOC 容器。
  */
 object ProbeConfigBridgeConfigSource : BridgeConfigSource {
 
-    /** 桥总开关；仅启动期语义，运行期改配置不会停连。 */
+    /** 桥总开关；独立模式下由本地重载切换。 */
     override fun enabled(): Boolean = ProbeConfig.bridgeEnabled()
 
-    /** Worker 反向 WS 地址；每轮重连前会经 [refreshFromDisk] 刷新。 */
+    /** Worker 反向 WS 地址；每轮重连前会经 [readEndpoint] 刷新。 */
     override fun url(): String = ProbeConfig.bridgeUrl()
 
     /** 实例级 token；**绝不写入日志**。 */
@@ -105,19 +106,18 @@ object ProbeConfigBridgeConfigSource : BridgeConfigSource {
         authFailedDegradedBackoffMs = ProbeConfig.bridgeReconnectAuthFailedDegradedBackoffMs(),
     )
 
-    /**
-     * 从磁盘重读 config.yml，供桥在重连前刷新 url/token。
-     *
-     * 整体不抛：文件缺失/损坏/解析失败时保留内存旧值并返回 false（桥继续用旧配置重连）。
-     * [ProbeConfig.conf] 是 `lateinit`，未注入时访问会抛 `UninitializedPropertyAccessException`，
-     * 同样由 runCatching 兜住，不会冒到重连循环。
-     *
-     * 日志只记异常类型、不记异常内容，避免把文件路径或配置值（可能含 token）带进日志。
-     *
-     * @return 重读是否成功；false 表示沿用内存旧快照。
-     */
-    fun refreshFromDisk(): Boolean =
-        runCatching { ProbeConfig.conf.reload() }
-            .onFailure { ProbeLogger.warn("config.yml 重读失败，沿用内存旧配置：${it.javaClass.simpleName}") }
-            .isSuccess
+    /** 仅重读独立模式连接凭据，不发布其它未经验证的文件变更。 */
+    internal fun readEndpoint(): Pair<String, String>? = runCatching {
+        val config = ProbeConfig.conf
+        val file = config.file
+        if (file == null) {
+            // 未关联文件的自定义配置源由其自身提供刷新实现。
+            config.reload()
+            return null
+        }
+        val fresh = file.bufferedReader().use { Configuration.loadFromReader(it) }
+        fresh.getString("bridge.url").orEmpty().trim() to fresh.getString("bridge.token").orEmpty().trim()
+    }.onFailure {
+        ProbeLogger.warn("独立桥凭据读取失败，沿用已加载配置（${it.javaClass.simpleName}）")
+    }.getOrNull()
 }

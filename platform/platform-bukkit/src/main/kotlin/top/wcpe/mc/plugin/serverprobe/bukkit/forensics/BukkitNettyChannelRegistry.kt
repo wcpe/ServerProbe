@@ -21,7 +21,6 @@ import java.util.concurrent.atomic.AtomicLong
 /** 接入 Bukkit 玩家 Netty Channel 的双向取证：仅定位 NMS 连接使用反射。 */
 internal class BukkitNettyChannelRegistry(
     private val recorder: BukkitPacketForensicsRecorder,
-    private val maxPayloadBytes: Int,
     private val payloadCaptureActive: () -> Boolean = { true },
 ) {
 
@@ -104,7 +103,7 @@ internal class BukkitNettyChannelRegistry(
             // 取证存储关闭时明细不会入队，逐包 SHA-256/hex/载荷拷贝全是丢弃的计算；
             // 降级为长度+回退类型判别所需的轻量读取，流量聚合语义不变。
             if (payloadCaptureActive()) {
-                BukkitNettyByteBufReader.read(message, direction, maxPayloadBytes)
+                BukkitNettyByteBufReader.read(message, direction, recorder.maxPayloadBytes)
             } else {
                 BukkitNettyByteBufReader.readLightweight(message, direction)
             }
@@ -209,8 +208,8 @@ internal object BukkitPlayerChannelLocator {
             }
             if (node.depth >= MAX_GRAPH_DEPTH || visited.size >= MAX_VISITED_NODES) continue
             for (field in fields(node.value.javaClass)) {
-                val child = runCatching { field.isAccessible = true; field.get(node.value) }.getOrNull() ?: continue
-                if (visited.add(child)) queue.add(Node(child, node, field))
+                val child = runCatching { field.isAccessible = true; field.get(node.value) }.getOrNull()
+                if (child != null && visited.add(child)) queue.add(Node(child, node, field))
                 if (visited.size >= MAX_VISITED_NODES) break
             }
         }

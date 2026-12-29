@@ -140,6 +140,25 @@ class AlertEngineTest {
         assertTrue(channel.events.isEmpty(), "无规则不应产出事件")
     }
 
+    @Test
+    fun `重载相同规则保留防抖进度，关闭再开启从头计算`() {
+        val rules = listOf(tpsRule(threshold = 15.0, sustainCycles = 2))
+        val low = serverSnapshot(tps1m = 10.0)
+        engine.configureForTest(registry, rules)
+        engine.evaluate(low)
+        engine.configureForTest(registry, rules.map { it.copy() })
+        engine.evaluate(low)
+        assertEquals(1, channel.events.size)
+        engine.configureForTest(registry, emptyList())
+        engine.evaluate(serverSnapshot(tps1m = 20.0))
+        engine.configureForTest(registry, rules)
+        engine.evaluate(low)
+        assertEquals(1, channel.events.size)
+        engine.evaluate(low)
+        assertEquals(2, channel.events.size)
+        assertTrue(channel.events.all { it.firing })
+    }
+
     // —— 测试夹具 ——
 
     /** 捕获 publish 的 fake 通道。 */

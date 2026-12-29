@@ -1,9 +1,9 @@
 package top.wcpe.mc.plugin.serverprobe.core.cpu
 
 import taboolib.common.platform.function.submit
-import taboolib.common.platform.service.PlatformExecutor
 import top.wcpe.mc.plugin.serverprobe.api.model.diagnostics.PluginCpuMetric
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.config.RuntimeConfigHooks
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostEnable
@@ -11,108 +11,112 @@ import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
 import java.lang.management.ManagementFactory
 import java.lang.management.ThreadMXBean
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.TimeUnit
 
 /**
- * 运行期 CPU 采样归因(M3,P2)。
- *
- * 周期在异步线程批量采集各线程栈顶的有限帧数，把每个栈帧的类名
- * 经 [PluginClassLoaderRegistry] 归并到插件,得到"各插件样本计数"作为运行期 CPU 占用近似。
- * 这是**轻量采样归因**(spark 模式、无 agent),不替代 spark 火焰图,仅回答"哪个插件运行期
- * 更吃线程"。
- *
- * 聚合口径:维护最近 [ProbeConfig.cpuWindowRounds] 轮的环形计数,输出窗口内各插件累计
- * 样本数与占比([PluginCpuMetric])。
- *
- * 生命周期:作为 IOC [Service],[start] 在 [PostEnable](所有 Bean 就绪)启动周期任务,
- * [stop] 在 [PreDestroy] 取消。默认开启，关闭时不调度。没有已注册插件时跳过本轮 JVM 采样。
- *
- * 线程安全:采样任务在单线程执行,计数用 [ConcurrentHashMap] + [AtomicLong] 兜底并发读。
+ * 按线程栈中归属各插件的帧数估算样本占比。只有调试模式开启 CPU 归因时才安排周期抓栈。
+ * 生产模式允许手动异步抓取一轮，[snapshot] 始终只读，命令和指标抓取不会隐式采样。
  */
 @Service
 class CpuAttributionSampler {
 
-    /** 插件 ClassLoader 注册表,用于栈帧归并。 */
     @Inject
     lateinit var registry: PluginClassLoaderRegistry
 
-    /** 推迟到有可归因插件时才访问 JVM，测试可替换以检查实际采样范围。 */
     internal var threadBeanProvider: () -> ThreadMXBean = ManagementFactory::getThreadMXBean
+    internal var nanoTime: () -> Long = System::nanoTime
 
-    /** 定时采样任务句柄;未启动或已停止时为 null。 */
-    private var task: PlatformExecutor.PlatformTask? = null
+    /** 周期为零时仅投递一次。返回取消操作，便于在没有平台运行时的测试中控制排队和取消。 */
+    internal var scheduleAsync: (Long, () -> Unit) -> Runnable = { period, action ->
+        val task = submit(async = true, period = period) { action() }
+        Runnable { task.cancel() }
+    }
 
-    /** 插件名 → 窗口内累计样本数。 */
-    private val pluginCounts = ConcurrentHashMap<String, AtomicLong>()
-
-    /** 窗口内累计总样本数。 */
-    private val totalSamples = AtomicLong(0)
-
-    /** 环形窗口:每轮各插件本轮样本数(用于滑动淘汰最旧一轮)。 */
-    private val windowRounds = ArrayDeque<Map<String, Long>>()
-
-    /** 是否已启动(避免重复启停)。 */
+    @Volatile
+    private var current: Window? = null
     private var started = false
+    private var periodic: Runnable? = null
+    private var pending: Runnable? = null
+    private var collecting = false
+    private var lastManual: Long? = null
 
-    /**
-     * 在所有 Bean 就绪后启动周期采样，配置关闭时直接跳过。
-     */
     @PostEnable
+    @Synchronized
     fun start() {
         if (started) return
+        RuntimeConfigHooks.register(HOOK, ::reconfigure)
         started = true
-        if (!ProbeConfig.cpuEnabled()) {
-            ProbeLogger.info("运行期 CPU 归因未启用(cpu.enabled=false),跳过采样")
-            return
-        }
-        val window = ProbeConfig.cpuWindowRounds()
-        val period = ProbeConfig.cpuSamplePeriodTicks()
-        task = submit(period = period, async = true) {
-            runCatching { sample() }
-                .onFailure { ProbeLogger.error("CPU 采样失败", it) }
-        }
-        ProbeLogger.info("已启动运行期 CPU 采样(周期 ${period} ticks,窗口 $window 轮)")
+        reconfigure()
     }
 
-    /**
-     * 停止采样任务。
-     */
+    /** 同一配置重复下发时保留现有窗口。变更后旧任务即使已开始，也只能写入已撤下的窗口。 */
+    @Synchronized
+    fun reconfigure() {
+        if (!started) return
+        val period = if (ProbeConfig.cpuEnabled()) ProbeConfig.cpuSamplePeriodTicks() else 0L
+        val rounds = if (period > 0L) ProbeConfig.cpuWindowRounds() else 1
+        val scheduled = period == 0L || periodic != null
+        if (current?.period == period && current?.capacity == rounds && scheduled) return
+        cancelTasks()
+        val window = Window(period, rounds)
+        current = window
+        if (period > 0L) periodic = scheduleAsync(period) { collect(window, manual = false) }
+    }
+
+    /** 是否已调度周期采样，手动抓取不改变该状态。 */
+    @Synchronized
+    fun isSampling(): Boolean = periodic != null
+
+    /** 全服共享一秒冷却。无注册插件、已在途、尚未启动或已停机时不提交。 */
+    @Synchronized
+    fun sampleOnce(): Boolean {
+        val window = current ?: return false
+        if (pending != null || collecting || registry.isEmpty()) return false
+        val now = nanoTime()
+        if (lastManual?.let { now - it < MANUAL_COOLDOWN_NS } == true) return false
+        pending = runCatching { scheduleAsync(0L) { collect(window, manual = true) } }.getOrNull() ?: return false
+        lastManual = now
+        return true
+    }
+
     @PreDestroy
+    @Synchronized
     fun stop() {
-        task?.cancel()
+        if (!started) return
+        started = false
+        RuntimeConfigHooks.unregister(HOOK)
+        cancelTasks()
     }
 
-    /**
-     * 采集当前窗口聚合结果。
-     *
-     * @param limit 返回的 Top-N 条数。
-     * @return 各插件样本计数与占比(按样本数降序);无任何样本时为空列表。
-     */
-    fun snapshot(limit: Int): List<PluginCpuMetric> {
-        val total = totalSamples.get()
-        if (total <= 0) return emptyList()
-        return pluginCounts.entries
-            .sortedByDescending { it.value.get() }
-            .take(limit.coerceAtLeast(1))
-            .map { (plugin, count) ->
-                val n = count.get()
-                PluginCpuMetric.builder()
-                    .plugin(plugin)
-                    .sampleCount(n)
-                    .percent(round1(n * 100.0 / total))
-                    .build()
-            }
+    private fun cancelTasks() {
+        current = null
+        periodic?.run()
+        periodic = null
+        pending?.run()
+        pending = null
     }
 
-    /**
-     * 执行一轮采样，逐帧归并计数并滑动淘汰窗口最旧一轮。
-     *
-     * 单轮失败由上层 runCatching 兜底，不影响后续轮。
-     */
-    private fun sample() {
-        // 代理端当前没有注册器。逐轮判断，允许后续注册或注销插件。
-        if (registry.isEmpty()) return
+    /** 读取最近完成的窗口。prod 下窗口只有最近一次手动采样。 */
+    fun snapshot(limit: Int): List<PluginCpuMetric> = current?.result?.take(limit.coerceAtLeast(1)).orEmpty()
+
+    /** 锁内只做任务认领，绝不持锁抓栈或等待另一个采样结束。 */
+    private fun collect(window: Window, manual: Boolean) {
+        synchronized(this) {
+            if (window !== current) return
+            if (manual) pending = null
+            if (pending != null || collecting) return
+            collecting = true
+        }
+        try {
+            runCatching { window.record(sample()) }.onFailure { ProbeLogger.error("CPU 采样失败", it) }
+        } finally {
+            synchronized(this) { collecting = false }
+        }
+    }
+
+    private fun sample(): Map<String, Long> {
+        // 代理端目前没有注册器。逐轮判断，允许后续注册或注销插件。
+        if (registry.isEmpty()) return emptyMap()
         val bean = threadBeanProvider()
         // Java 8 已支持在 JVM 端限制批量采样深度，避免先生成完整栈再截断。
         val threadInfos = bean.getThreadInfo(bean.allThreadIds, MAX_FRAMES_PER_THREAD)
@@ -121,45 +125,46 @@ class CpuAttributionSampler {
             // 取 ID 与取栈之间已经退出的线程，对应槽位为 null。
             val frames = info?.stackTrace ?: continue
             for (frame in frames) {
-                val owner = registry.ownerOf(frame.className)
-                if (owner != null) {
-                    round.merge(owner, 1L, Long::plus)
-                }
+                val owner = registry.ownerOf(frame.className) ?: continue
+                round.merge(owner, 1L, Long::plus)
             }
         }
-        if (round.isEmpty()) return
+        return round
+    }
 
-        // 窗口滑动:本轮入窗,超窗淘汰最旧一轮;淘汰必须**同步回退分母**(totalSamples),
-        // 否则分母是全生命周期累计、分子是窗口内计数,占比随运行时间单调衰减(见 Issue #16)
-        synchronized(windowRounds) {
-            windowRounds.addLast(round)
-            if (windowRounds.size > ProbeConfig.cpuWindowRounds()) {
-                val oldest = windowRounds.removeFirst()
-                oldest.forEach { (plugin, n) ->
-                    pluginCounts.getOrPut(plugin) { AtomicLong(0) }.addAndGet(-n)
+    /** 每个窗口只有一个异步写者，读者只看发布后的完整列表。 */
+    private class Window(val period: Long, val capacity: Int) {
+        private val rounds = ArrayDeque<Map<String, Long>>()
+        private val counts = HashMap<String, Long>()
+
+        @Volatile
+        var result: List<PluginCpuMetric> = emptyList()
+            private set
+
+        fun record(round: Map<String, Long>) {
+            rounds.addLast(round)
+            if (rounds.size > capacity) {
+                rounds.removeFirst().forEach { (plugin, n) ->
+                    val remaining = counts.getValue(plugin) - n
+                    if (remaining > 0) counts[plugin] = remaining else counts.remove(plugin)
                 }
-                totalSamples.addAndGet(-oldest.values.sum())
             }
-            var roundTotal = 0L
-            round.forEach { (plugin, n) ->
-                pluginCounts.getOrPut(plugin) { AtomicLong(0) }.addAndGet(n)
-                roundTotal += n
+            round.forEach { (plugin, n) -> counts.merge(plugin, n, Long::plus) }
+            // 从现有计数求和，淘汰时分子分母保持一致（Issue #16）。
+            val total = counts.values.sum()
+            result = counts.entries.sortedByDescending { it.value }.map { (plugin, n) ->
+                PluginCpuMetric.builder()
+                    .plugin(plugin)
+                    .sampleCount(n)
+                    .percent(Math.round(n * 1000.0 / total) / 10.0)
+                    .build()
             }
-            totalSamples.addAndGet(roundTotal)
         }
     }
 
-    /**
-     * 保留一位小数的百分比(用于展示)。
-     *
-     * @param value 原始百分比(0.0–100.0)。
-     * @return 四舍五入到一位小数的百分比。
-     */
-    private fun round1(value: Double): Double = Math.round(value * 10.0) / 10.0
-
     private companion object {
-
-        /** 每线程最多参与归并的栈帧数(控制单轮开销)。 */
-        private const val MAX_FRAMES_PER_THREAD = 40
+        const val HOOK = "CPU"
+        const val MAX_FRAMES_PER_THREAD = 40
+        val MANUAL_COOLDOWN_NS = TimeUnit.SECONDS.toNanos(1)
     }
 }

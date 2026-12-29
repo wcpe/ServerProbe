@@ -28,27 +28,17 @@ import java.net.URL
  * - **安全(规范第 14 条)**:日志中**绝不**输出 webhook URL 与任何请求体,失败仅记类型与错误概述,
  *   防止把回调地址(可能含 token)泄露到日志。
  *
- * 生命周期:作为 IOC [Service] 由容器实例化并注入 [registry];[register] 在依赖注入完成后
- * ([PostConstruct])仅当 `alert.channels.webhook.enabled`为 true 且 URL 非空时自注册。
+ * 通道只注册一次，任务提交与执行时均核对配置，避免重载后向旧地址发送。
  */
 @Service
 class WebhookAlertChannel : AlertChannel {
 
-    /** 告警通道注册中心,用于在初始化完成后自注册。 */
     @Inject
     lateinit var registry: AlertChannelRegistry
 
-    /**
-     * 依赖注入完成后按配置自注册。
-     *
-     * 仅当 Webhook 子开关开启且 URL 非空才注册——避免无效注册后每次广播都空跑校验。
-     */
     @PostConstruct
     fun register() {
-        if (!ProbeConfig.alertWebhookEnabled() || ProbeConfig.alertWebhookUrl().isEmpty()) return
         registry.register(this)
-        // 安全:仅提示已启用,不打印 URL
-        ProbeLogger.info("Webhook 告警通道已启用")
     }
 
     /**
@@ -57,12 +47,14 @@ class WebhookAlertChannel : AlertChannel {
      * @param event 告警事件(触发或恢复)。
      */
     override fun publish(event: AlertEvent) {
+        if (!ProbeConfig.alertWebhookEnabled()) return
         val url = ProbeConfig.alertWebhookUrl()
         if (url.isEmpty()) return
         val payload = toJson(event)
         val timeoutMs = ProbeConfig.alertWebhookTimeoutMs()
         // 网络 IO 转异步,绝不阻塞编排线程
         submit(async = true) {
+            if (!ProbeConfig.alertEnabled() || !ProbeConfig.alertWebhookEnabled() || ProbeConfig.alertWebhookUrl() != url) return@submit
             runCatching { post(url, payload, timeoutMs) }
                 // 安全:不输出 URL,仅记错误概述
                 .onFailure { ProbeLogger.warn("Webhook 告警投递失败:${it.message}") }

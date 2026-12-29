@@ -1,8 +1,7 @@
 package top.wcpe.mc.plugin.serverprobe.core.forensics
 
-import taboolib.common.platform.function.submit
-import taboolib.common.platform.service.PlatformExecutor
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.orchestrator.ReloadableCollectorTask
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.PostEnable
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
@@ -27,7 +26,9 @@ class PacketTrafficService {
     @Volatile
     private var report = EMPTY_REPORT
 
-    private var task: PlatformExecutor.PlatformTask? = null
+    private val task = ReloadableCollectorTask("traffic.collect", ProbeConfig::collectPeriodTicks) {
+        runCatching(::refresh).onFailure { ProbeLogger.warn("刷新网络流量聚合失败:${it.message}") }
+    }
 
     /** 注册平台采集源；重复注册由集合自动去重。 */
     fun register(source: PacketTrafficSource) {
@@ -45,17 +46,13 @@ class PacketTrafficService {
     /** 统一在异步采集周期中提取各平台数据，网络 EventLoop 不参与排序或渲染。 */
     @PostEnable
     fun start() {
-        task?.cancel()
-        task = submit(period = ProbeConfig.collectPeriodTicks(), async = true) {
-            runCatching(::refresh).onFailure { ProbeLogger.warn("刷新网络流量聚合失败:${it.message}") }
-        }
+        task.start()
     }
 
     /** 停止任务并移除所有来源引用。 */
     @PreDestroy
     fun stop() {
-        task?.cancel()
-        task = null
+        task.cancel()
         sources.clear()
         report = EMPTY_REPORT
     }

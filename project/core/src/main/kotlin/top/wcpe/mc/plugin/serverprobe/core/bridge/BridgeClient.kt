@@ -12,6 +12,7 @@ import top.wcpe.mc.plugin.serverprobe.core.bridge.topic.TopicFilter
 import top.wcpe.mc.plugin.serverprobe.core.bridge.topic.TopicSubscriptionRegistry
 import top.wcpe.mc.plugin.serverprobe.core.config.BridgeConfigSource
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfigBridgeConfigSource
+import top.wcpe.mc.plugin.serverprobe.core.config.RuntimeConfigHooks
 import top.wcpe.mc.plugin.serverprobe.core.control.BridgeTarget
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
 import top.wcpe.mc.plugin.serverprobe.core.control.awaitModeDecision
@@ -322,8 +323,13 @@ class BridgeClient {
      * 而服务器照常启动，排障成本极高（E2E 曾因此整场失败而日志无有效线索）。
      * 因此引导线程里自己兜住并打印类名与堆栈前几帧，把“静默失败”变成“可诊断的降级”。
      */
+    @Volatile
+    private var destroyed = false
+
     @PostEnable
     fun start() {
+        destroyed = false
+        RuntimeConfigHooks.restartBridge = ::restartAfterReload
         synchronized(bootGuard) {
             // 已在引导中：重复回调不再起第二条线程
             if (booting || running.get()) {
@@ -524,7 +530,7 @@ class BridgeClient {
                 )
             }
         }
-        readThread = null
+        if (readThread?.isAlive != true) readThread = null
         senderThread = null
         heartbeatThread = null
         spillThread = null
@@ -561,6 +567,38 @@ class BridgeClient {
      */
     @PreDestroy
     fun stop() {
+        destroyed = true
+        RuntimeConfigHooks.restartBridge = null
+        shutdownConnection()
+    }
+
+    /** 配置命令已在后台串行执行，复用完整的排空和停机顺序，绝不从桥命令池内等待自身。 */
+    private fun restartAfterReload() {
+        if (destroyed) return
+        check(!booting) { "插件桥仍在启动" }
+        if (currentManagedTarget() == null && configSource.enabled()) {
+            require(configSource.url().isNotBlank() && configSource.token().isNotBlank())
+        }
+        shutdownConnection()
+        check(readThread?.isAlive != true) { "旧桥读线程尚未退出" }
+        synchronized(bootGuard) {
+            if (destroyed) return
+            stopping = false
+            booting = true
+            bootThread = Thread.currentThread()
+            wireSubscriptions()
+        }
+        try {
+            doStart()
+        } finally {
+            synchronized(bootGuard) {
+                booting = false
+                bootThread = null
+            }
+        }
+    }
+
+    private fun shutdownConnection() {
         val worker = synchronized(bootGuard) {
             stopping = true
             BridgeCapabilities.setSubscriptionSource(null)
@@ -575,6 +613,7 @@ class BridgeClient {
         // ① 停读：不再有新命令进来。
         runCatching { client?.close() }
         client = null
+        readThread?.interrupt()
         runCatching { readThread?.join(JOIN_TIMEOUT_MS) }
         // ② 业务池优雅停 + 等终止：在途命令还需要发回执。
         //    重载/health 用 shutdownNow（理由见 KDoc）。
@@ -603,7 +642,7 @@ class BridgeClient {
         seqAllocator.shutdown()
         runCatching { heartbeatThread?.interrupt() }
         runCatching { heartbeatThread?.join(JOIN_TIMEOUT_MS) }
-        readThread = null
+        if (readThread?.isAlive != true) readThread = null
         senderThread = null
         spillThread = null
         heartbeatThread = null
@@ -625,7 +664,7 @@ class BridgeClient {
         val frame = OutboundFrame(
             type = OutboundFrame.TYPE_EVENT,
             event = eventType,
-            payload = playerEventJson(eventType, fields),
+            payload = BridgeEventFrames.playerEventJson(resolveInstance(), eventType, fields),
             priority = OutboundFrame.Priority.BEST_EFFORT_EVENT,
         )
         sender?.submit(frame)
@@ -653,7 +692,7 @@ class BridgeClient {
             type = OutboundFrame.TYPE_EVENT,
             event = "${domain}_change",
             domain = domain,
-            payload = businessEventJson(domain, dedupKey, topic, fields),
+            payload = BridgeEventFrames.businessEventJson(resolveInstance(), domain, dedupKey, topic, fields),
             priority = OutboundFrame.Priority.RELIABLE_EVENT,
             topic = topic,
         )
@@ -810,10 +849,13 @@ class BridgeClient {
      */
     private fun resolveEndpoint(backoff: Long): ConnectionEndpoint? {
         val managed = currentManagedTarget()
-        // reload 会先清空共享配置再解析。托管连接不需要本地凭据，避免 MCP 装配读到临时默认值。
-        if (managed == null) ProbeConfigBridgeConfigSource.refreshFromDisk()
+        // 独立桥只读本轮连接所需的两项，重连不得清空共享配置或绕过热重载改变运行模式。
+        val local = if (managed == null && configSource === ProbeConfigBridgeConfigSource) {
+            ProbeConfigBridgeConfigSource.readEndpoint()
+        } else null
         val url = managed?.endpoint ?: configSource.url()
-        val token = managed?.credential ?: configSource.token()
+        // 凭据可独立轮换。只有经过正式重载的目标才可以接收它。
+        val token = managed?.credential ?: local?.takeIf { it.first == url }?.second ?: configSource.token()
         if (url.isEmpty() || token.isEmpty()) {
             link.markDisconnected(BridgeLinkState.REASON_CONFIG_EMPTY, "连接目标或凭据未配置", backoff)
             return null
@@ -1062,43 +1104,6 @@ class BridgeClient {
                 ),
             ),
         )
-    }
-
-    /** 构造玩家事件帧。 */
-    private fun playerEventJson(event: String, fields: Map<String, String>): String = Json.encode(
-        linkedMapOf(
-            "type" to OutboundFrame.TYPE_EVENT,
-            "event" to event,
-            "instance" to resolveInstance(),
-            "timestamp" to System.currentTimeMillis(),
-            "data" to fields.filterValues { it.isNotEmpty() },
-        ),
-    )
-
-    /**
-     * 构造业务事件帧（带 domain/dedupKey/可选 topic）。
-     *
-     * @param topic 与帧上的 `OutboundFrame.topic` **必须同源**——由调用方一次算出后两处写入，
-     *   不允许本方法自行推导（滤镜读帧字段、对端读 payload，不一致时过滤行为无法解释）。
-     */
-    private fun businessEventJson(
-        domain: String,
-        dedupKey: String,
-        topic: String?,
-        fields: Map<String, String>,
-    ): String {
-        val payload = linkedMapOf<String, Any?>(
-            "type" to OutboundFrame.TYPE_EVENT,
-            "event" to "${domain}_change",
-            "instance" to resolveInstance(),
-            "timestamp" to System.currentTimeMillis(),
-            "domain" to domain,
-            "dedupKey" to dedupKey,
-        )
-        // 缺失 topic = 非主题事件（与规格 §3.1 一致）。
-        if (topic != null) payload["topic"] = topic
-        payload["data"] = fields.filterValues { it.isNotEmpty() }
-        return Json.encode(payload)
     }
 
     /** 推断平台名（不把平台 API 引到 core）。 */

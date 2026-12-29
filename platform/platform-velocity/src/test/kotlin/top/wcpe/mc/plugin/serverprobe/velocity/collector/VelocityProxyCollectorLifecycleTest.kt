@@ -29,6 +29,7 @@ class VelocityProxyCollectorLifecycleTest {
 
         lifecycle.start(task)
         lifecycle.close()
+        lifecycle.publish { cache["late"] = "late ping" }
 
         assertTrue(task.cancelled)
         assertTrue(cache.isEmpty())

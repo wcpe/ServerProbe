@@ -50,6 +50,7 @@ class ProbeConfigStandaloneTest {
         callAllGetters()
 
         val actual = recorder.reads
+            .filterNot { it.method == "contains" && it.key.startsWith("profiles.") }
             .filterNot { it.key.startsWith(ALERT_RULE_PREFIX) }
             .map { it.signature() }
             .toSet()
@@ -63,7 +64,7 @@ class ProbeConfigStandaloneTest {
     fun `每个定档键都被实际读取`() {
         callAllGetters()
 
-        val read = recorder.reads.map { it.key }
+        val read = recorder.reads.filterNot { it.method == "contains" && it.key.startsWith("profiles.") }.map { it.key }
             .filterNot { it.startsWith(ALERT_RULE_PREFIX) }
             // 本机高危键（serverops 写能力、托管回环 MCP）不在 66 键定档表内，
             // 但它们确有取值方法——对齐口径时一并剔除。
@@ -89,7 +90,7 @@ class ProbeConfigStandaloneTest {
         assertEquals(10, ProbeConfig.agentStackMaxSamples())
         assertEquals(200, ProbeConfig.historyFileMaxTotalMb())
         assertEquals(600L, ProbeConfig.worldSamplePeriodTicks())
-        assertTrue(ProbeConfig.worldEntityTypes())
+        assertFalse(ProbeConfig.worldEntityTypes())
         assertEquals(60L, ProbeConfig.foliaObservedRegionExpireSeconds())
         // 逐包取证默认关闭：事故现场临时取证用途，用 /probe forensics on 开启。
         assertFalse(ProbeConfig.networkForensicsEnabled())
@@ -98,7 +99,7 @@ class ProbeConfigStandaloneTest {
         assertEquals(64 * 1_024, ProbeConfig.networkForensicsMaxPayloadBytes())
         assertEquals(7, ProbeConfig.networkForensicsRetentionDays())
         assertEquals(1L * 1_024 * 1_024 * 1_024, ProbeConfig.networkForensicsMaxTotalBytes())
-        assertTrue(ProbeConfig.httpMonitorEnabled())
+        assertFalse(ProbeConfig.httpMonitorEnabled())
         assertTrue(ProbeConfig.httpMonitorLogToConsole())
         assertFalse(ProbeConfig.httpMonitorLogHeaders())
         assertTrue(ProbeConfig.httpMonitorFileEnabled())
@@ -135,7 +136,7 @@ class ProbeConfigStandaloneTest {
         assertFalse(ProbeConfig.alertWebhookEnabled())
         assertEquals("", ProbeConfig.alertWebhookUrl())
         assertEquals(3_000, ProbeConfig.alertWebhookTimeoutMs())
-        assertTrue(ProbeConfig.cpuEnabled())
+        assertFalse(ProbeConfig.cpuEnabled())
         assertFalse(ProbeConfig.incisionEnabled())
         assertEquals(20L, ProbeConfig.cpuSamplePeriodTicks())
         assertEquals(60, ProbeConfig.cpuWindowRounds())

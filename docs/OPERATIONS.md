@@ -63,9 +63,9 @@
 - 关掉之后逐包写入停止，但数据仍在库里；重启后即使仍默认关闭，也可用 Web 面板（需 `web.enabled=true` 且非托管模式）或只读 API 按时间范围查询。只读状态仍保留一个低频维护线程，只做过期清理与 checkpoint，不再接收新包。
 - **流量聚合指标（PPS / 带宽 / 包类型 Top-N）是纯内存的，与此开关无关，始终可用**——日常看流量用它，不需要开取证。
 | `alert.enabled` | `false` | 告警引擎开关(默认关闭) |
-| `http-monitor.enabled` | `true` | HTTP/TCP 外呼监控(需挂载 agent 方生效) |
+| `http-monitor.enabled` | `true` | 仅 debug 下允许的 HTTP/TCP 外呼监控（需挂载 agent） |
 | `incision.enabled` | `false` | Bukkit/Paper `enablePlugin` 方法级精确归因；启用后需重启，失败自动降级 |
-| `debug` | `false` | 是否输出 DEBUG 级调试日志 |
+| `debug` | `false` | 运行模式，见[热重载指南](wiki/Configuration.md) |
 | `server-name` | `""` | 实例名;留空自动生成稳定实例 ID |
 
 ### 1.1 可选:启用启动期 agent
@@ -164,7 +164,7 @@ incision:
 **④ 日志位置与 debug 开关**
 
 - 探针日志走服务端控制台 / 日志文件,级别 ERROR / WARN / INFO / DEBUG。
-- 将 `config.yml` 的 `debug: true` 打开后重启,可输出 DEBUG 级调试日志用于排查;问题定位后建议改回 `false` 避免刷屏。
+- 控制台可用 `/probe debug on` 临时开启诊断，完成后用 `/probe debug off`。修改文件后用 `/probe reload` 生效。
 
 **⑤ Folia 下的预期降级(非故障)**
 
@@ -192,7 +192,7 @@ incision:
 1. 确认探针侧已开启 `/metrics`(`metrics.enabled=true`,默认仅本机 + token 可选,见 §1 与 config 注释)。
 2. Grafana → Dashboards → New → Import,选择仓库内 `grafana/dashboard.json`。
 3. 选择你的 Prometheus 数据源(面板经 `datasource` 变量切换),`serverId` 变量可筛选实例。
-4. 面板总览:TPS / MSPT p95 / 在线 / 堆占用率 → JVM(内存 / GC 速率 / 线程与死锁)→ TPS / MSPT / 世界与 ping 分布 → 运行期 CPU 归因(`cpu.enabled=true` 后有数据)→ 启动画像(FR-25,v0.6.0 起;代理端无此维度)→ 代理端与网络取证。
+4. 面板总览:TPS / MSPT p95 / 在线 / 堆占用率 → JVM(内存 / GC 速率 / 线程与死锁)→ TPS / MSPT / 世界与 ping 分布 → 运行期 CPU 归因(debug 开启或手动采样后有数据)→ 启动画像(FR-25,v0.6.0 起;代理端无此维度)→ 代理端与网络取证。
 
 **导入告警规则(可选,对接 Alertmanager)**
 

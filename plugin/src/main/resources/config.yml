@@ -1,5 +1,5 @@
 # ServerProbe 服务器探针配置
-# 修改后需重启服务器或重载配置方可生效。
+# 修改后在控制台执行 /probe reload。启动插桩和 JVM 参数在下次启动生效。
 
 # 指标采集周期(单位:tick;20 tick = 1 秒)。默认 100(约 5 秒)。
 collect-period-ticks: 100
@@ -37,32 +37,47 @@ history-file:
 # 启动画像栈样本保留条数:启动期 agent 采集的折叠栈样本按线程均匀抽稀,单份画像控制在 KB 级。0 = 不限(画像可能很大)。默认 10。
 agent-stack-max-samples: 10
 
-# 是否输出 DEBUG 级调试日志。默认 false(关闭)。
+# 工作模式。false 或缺省为 prod，true 为 debug。运行时修改后在控制台执行 /probe reload。
+# /probe debug on|off 临时切换，/probe debug status 查看。重载或重启清除临时覆盖。
+# prod 保留 TPS、MSPT、JVM、世界总数、流量、历史、告警和已配置的管理桥。
+# 仅 debug 自动执行 CPU 抓栈、HTTP/TCP 监控和实体分类。两种模式都可以 /probe cpu sample 单次采样。
+# debug 不授权 MCP、监听端口、逐包取证、请求头或写操作，它们各自的开关独立生效。
 debug: false
+
+# 可选分模式覆盖。优先级为托管下发 > 当前模式 > 顶层配置 > 默认值。
+# 下面示例可按需取消注释。未写的键沿用顶层。允许的键见 docs/wiki/Configuration.md。
+# profiles:
+#   prod:
+#     collect-period-ticks: 100
+#   debug:
+#     collect-period-ticks: 40
+#     cpu:
+#       sample-period-ticks: 20
+#       window-rounds: 60
 
 # 世界/实体采集。
 # 世界采集需遍历所有世界与已加载区块,开销较高,故独立限频、采样后缓存。
 world:
   # 世界指标采样周期(单位:tick;20 tick = 1 秒)。默认 600(约 30 秒)。
   sample-period-ticks: 600
-  # 是否统计各世界按类型的实体分布。关闭后仅给出实体总数。默认 true。
+  # debug 模式下是否统计实体类型。prod 仅取总量，Folia 始终使用已有的区域统计。
   entity-types: true
 
-# Folia 已观测 region 指标。仅记录真实 tick 中含在线玩家的 region；全局 TPS/MSPT 仍为 N/A。
+# Folia 已观测 region 指标。仅记录真实 tick 中含在线玩家的 region；全局 TPS/MSPT 取自 global region。
 folia:
   # region 连续多久没有新的真实 tick 样本就从结果中移除(单位:秒)。默认 60，最小 1。
   observed-region-expire-seconds: 60
 
-# 网络流量与数据包取证。元数据默认记录；完整载荷只在包类型与插件消息频道白名单均命中时保存。
+# 网络流量与数据包取证。默认仅聚合流量，逐包明细需要单独开启，完整载荷只在包类型与插件消息频道白名单均命中时保存。
 network-forensics:
-  # 是否在启动时就开启本地 SQLite 数据包取证。默认 false。
+  # 是否开启本地 SQLite 数据包取证。默认 false，开关可热重载。
   #
   # 为什么默认关：逐包明细是**事故现场临时取证**用途，不是常开监控。实测 500 玩家规模下
   # 每秒约 1.5 万行、每天 500 GB，数分钟就能写满 1 GiB 上限；且其中约 88% 是实体移动/转头
   # 这类高频状态广播，载荷默认又不存，复盘价值很低。常开只会持续打满机械盘 IO。
   #
   # 推荐用法：怀疑刷包/攻击时在控制台执行 `/probe forensics on`，抓够样本后 `/probe forensics off`。
-  # 本开关只决定“启动时是否自动开启”，运行期开关不受它限制；流量聚合指标（PPS/带宽/Top-N）
+  # 仅配置值改变时覆盖 /probe forensics 临时状态，流量聚合指标（PPS/带宽/Top-N）
   # 是纯内存的，与本开关无关，始终可用。驱动加载失败时仅取证降级，流量聚合继续工作。
   enabled: false
   # 允许保存完整载荷的规范化包类型列表。默认空，表示只保存元数据与哈希。
@@ -86,7 +101,7 @@ network-forensics:
 # 目标、耗时、响应码、(脱敏的)参数",实时打印日志、落盘 data/http/,并可经 /probe http 回看。
 # 安全:URL 查询串与请求头中的 Authorization/Cookie/token 等敏感项由 agent 侧打码为 ***;请求体不在捕获范围。
 http-monitor:
-  # 是否开启外呼监控。默认 true(关闭后 agent hook 立即返回不记录,开销可忽略)。
+  # debug 模式是否允许外呼监控，需启动时显式挂载 agent。prod 始终关闭。
   enabled: true
   # 是否把每条外呼实时打印到控制台/插件日志。默认 true(外呼频繁刷屏时可关闭,仍会落盘与进 /probe http)。
   log-to-console: true
@@ -105,14 +120,14 @@ http-monitor:
 
 # 运行期 CPU 采样归因(M3,P2):周期采样线程栈,按插件 ClassLoader 归并,
 # 得到"哪个插件运行期更吃线程"的近似占比(/probe cpu 查看,Prometheus 导出)。
-# 默认开启。异步抓栈仍可能触发 JVM 安全点。无已注册插件时跳过抓栈，每个线程最多读取 40 帧。
+# prod 没有周期抓栈任务。debug 期间异步抓栈仍可能触发 JVM 安全点，每线程最多 40 帧。
 # 注:运行期 CPU 火焰图不自研,建议并用 spark。
 cpu:
-  # 是否开启运行期 CPU 归因。默认 true(开启)。
+  # 仅在 debug 模式自动采样。false 可在 debug 下单独关闭，不影响控制台单次采样。
   enabled: true
-  # 采样周期(单位:tick;20 tick = 1 秒)。默认 20(约 1 秒)。
+  # 采样周期，最小 20 ticks（约 1 秒）。
   sample-period-ticks: 20
-  # 聚合窗口(轮,每采样周期一轮)。默认 60(约 1 分钟)。
+  # 聚合窗口为 1 到 3600 轮，默认 60 轮。
   window-rounds: 60
 
 # Incision 方法级精确归因:织入 SimplePluginManager.enablePlugin 获取逐插件精确耗时。

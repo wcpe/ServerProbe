@@ -193,7 +193,7 @@ Authorization: Bearer <token>
 
 实现:`top.wcpe.mc.plugin.serverprobe.command.ProbeCommand`
 
-主命令 `/probe`,权限 `serverprobe.command`(无权限提示"你没有权限使用该命令")。全部子命令**只读**,取值来自 `ProbeReadApi` 的内存快照/聚合,无阻塞 IO。无参 `/probe` 输出帮助(列出全部子命令)。
+主命令 `/probe` 需要 `serverprobe.command`，无参时显示帮助。查看 CPU 样本只读取内存。手动采样、调试模式和配置重载还要求控制台或 RCON 身份，均不写回配置文件。
 
 | 子命令 | 作用 | 权限 | 备注 |
 | --- | --- | --- | --- |
@@ -202,10 +202,13 @@ Authorization: Bearer <token>
 | `tps` | TPS(1/5/15 分钟)与 MSPT(avg/p95/p99),并附近 N 份快照的聚合补充行(FR-03)。 | `serverprobe.command.tps` | 字段 null(采样熔断/不可用)显示 N/A;Folia 全局值取 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度（不含各 region 的计算负载）并附已观测 region 明细；Folia p95/p99 为最差段均值近似；代理端无此指标。聚合窗口取 `aggregation.window`(默认 12)。 |
 | `gc` | GC(young/old 的 count/timeMs)+ 堆/非堆/各内存池。 | `serverprobe.command.gc` | JVM 指标全平台通用,代理端同样可用。 |
 | `world` | 各世界:已加载区块数、实体数、方块实体数(FR-02)。 | `serverprobe.command.world` | 代理端无此指标;worlds 未采样时提示采集中;Folia 受限项(-1)显示 N/A。 |
-| `proxy` | 代理端总在线 + 各子服在线明细、子服 RTT/可达性、玩家路由与每玩家 ping。 | `serverprobe.command.proxy` | 仅代理端有数据;在服务端提示"此为服务端,请在 BungeeCord 执行"。 |
+| `cpu` | 查看最新的插件 CPU 归因样本 | `serverprobe.command.cpu` | 不触发抓栈 |
+| `cpu sample` | 后台抓取一次 | `serverprobe.command.cpu` | 仅控制台或 RCON。全服共用一秒冷却，已有任务或没有可归因插件时拒绝 |
+| `debug [on/off/status]` | 临时切换模式，省略参数时显示状态 | `serverprobe.command.debug` | 仅控制台或 RCON |
+| `reload` | 重读 `config.yml` 并清除临时模式 | `serverprobe.command.reload` | 仅控制台或 RCON。参见[配置优先级与重载范围](wiki/Configuration.md) |
 | `proxy` | 代理端总在线、各子服在线与 ping/可达性、玩家路由、每玩家 ping(FR2.5)。 | `serverprobe.command.proxy` | 仅代理端有数据;在服务端提示"此为服务端,请在 BungeeCord 执行"。子服 ping 由后台周期任务异步采集并缓存(`collectPeriodTicks` 周期,单次超时 3s),`collect` 只读缓存不阻塞主线程;尚未测到时 `pingMs=-1`、`reachable=false`。BungeeCord 与 Velocity 两端均有实现。 |
 | `flamegraph` | 由最近启动画像导出自包含 HTML(火焰图 + 时间线),输出到 `data/flamegraph/`。 | `serverprobe.command.flamegraph` | **需挂载启动 agent**(`-javaagent:plugins/ServerProbe.jar`);未挂载时提示启用方式。 |
-| `http` | 回看最近的对外网络外呼(插件/方法/URL/响应码/耗时/触发处),倒序展示。 | `serverprobe.command.http` | **需挂载启动 agent**且外呼监控开启方有数据;展示条数固定 20(`HTTP_DISPLAY_LIMIT`)。缓冲为空时按 agent 是否挂载给出不同提示。 |
+| `http` | 回看最近的对外网络外呼(插件/方法/URL/响应码/耗时/触发处),倒序展示。 | `serverprobe.command.http` | 需挂载启动 agent，在 debug 模式开启外呼监控后才采集;展示条数固定 20(`HTTP_DISPLAY_LIMIT`)。缓冲为空时按 agent 是否挂载给出不同提示。 |
 
 > 另有 `serverprobe.alert` 权限(非 `/probe` 子命令):游戏内告警通道据此向在线 OP 或持该权限的玩家推送告警(仅 Bukkit 端),见 `config.yml` 的 `alert` 段。
 

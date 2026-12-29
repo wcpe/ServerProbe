@@ -4,6 +4,7 @@ import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeActionHandler
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCapabilities
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommandRegistry
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.config.RuntimeConfigHooks
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
 import top.wcpe.mc.plugin.serverprobe.core.control.awaitModeDecision
 import top.wcpe.mc.plugin.serverprobe.core.control.ProbeMode
@@ -74,6 +75,7 @@ class McpBridgeService {
         if (!started.compareAndSet(false, true)) {
             return
         }
+        RuntimeConfigHooks.register(RELOAD_KEY, ::reconfigure)
         Thread({ bootstrap() }, THREAD_NAME).apply {
             isDaemon = true
             start()
@@ -88,8 +90,13 @@ class McpBridgeService {
      */
     @PreDestroy
     fun stop() {
+        stopping = true
+        RuntimeConfigHooks.unregister(RELOAD_KEY)
+        unmount()
+    }
+
+    private fun unmount() {
         synchronized(lifecycleLock) {
-            stopping = true
             if (!mounting) {
                 return
             }
@@ -108,29 +115,28 @@ class McpBridgeService {
             ProbeLogger.warn("MCP 装配等待配置就绪超时，将按当前可见值判断 mcp.enabled")
         }
         if (!awaitModeDecision(modeReadiness) { stopping }) return
-        if (modeService.mode() != ProbeMode.MANAGED) {
-            ProbeLogger.info("独立模式：MCP 仅保留由 mcp.enabled 控制的本地端点，不经插件桥暴露")
-            return
-        }
-        // 开关语义不变：`mcp.enabled` 决定“是否启用 MCP 控制面”，**传输方式**才按模式决定
-        // （独立模式=本地 HTTP 端点；托管模式=插件桥）。两者都不能远程开：该键属禁止档。
-        if (!runCatching { ProbeConfig.mcpEnabled() }.getOrDefault(false)) {
-            ProbeLogger.info("托管模式下 MCP 未启用(mcp.enabled=false)：桥不暴露工具面（本地亦不监听）")
-            return
-        }
-        if (stopping) return
-        // 装配期间停服或注册失败时也归还桥对共享运行期的占用，不影响并存的本地端点。
-        val attached = runCatching {
-            val endpoint = McpBridgeEndpoint(controlPlane.bridgeDispatcher())
-            mount { command -> endpoint.handle(command) }
-        }.onFailure { error ->
+        runCatching { reconfigure() }.onFailure { error ->
             if (!stopping) ProbeLogger.warn("MCP 桥挂载失败：${error.javaClass.simpleName}")
-        }.getOrDefault(false)
-        if (!attached) {
-            controlPlane.releaseBridge()
+        }
+    }
+
+    /** 启动与热重载共用。托管时启闭桥动作，独立模式不得通过桥访问工具。 */
+    @Synchronized
+    fun reconfigure() {
+        if (stopping) return
+        if (modeService.mode() != ProbeMode.MANAGED || !ProbeConfig.mcpEnabled()) {
+            unmount()
             return
         }
-        ProbeLogger.info("托管模式下 MCP 工具面已挂到插件桥（动作 $ACTION_MCP），本地不监听任何端口")
+        if (mounting) return
+        var attached = false
+        try {
+            val endpoint = McpBridgeEndpoint(controlPlane.bridgeDispatcher())
+            attached = mount { command -> endpoint.handle(command) }
+        } finally {
+            if (!attached) controlPlane.releaseBridge()
+        }
+        if (attached) ProbeLogger.info("托管模式下 MCP 工具面已挂到插件桥（动作 $ACTION_MCP）")
     }
 
     /**
@@ -154,6 +160,8 @@ class McpBridgeService {
     }
 
     private companion object {
+
+        const val RELOAD_KEY = "mcp-bridge"
 
         /** 装配线程名（便于线上排查）。 */
         private const val THREAD_NAME = "ServerProbe-McpBridge"
