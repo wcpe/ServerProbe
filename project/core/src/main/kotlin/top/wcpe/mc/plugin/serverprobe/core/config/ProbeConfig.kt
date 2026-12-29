@@ -713,10 +713,9 @@ object ProbeConfig {
             .coerceAtLeast(MIN_ALERT_WEBHOOK_TIMEOUT_MS)
 
     /**
-     * 是否开启运行期 CPU 采样归因(M3,P2),默认 false(关闭)。
+     * 是否开启运行期 CPU 采样归因(M3,P2)，默认开启。
      *
-     * P2 增强,采样有一定开销;默认关闭,需显式开启。关闭时
-     * [top.wcpe.mc.plugin.serverprobe.core.cpu.CpuAttributionSampler] 不启动采样任务。
+     * 关闭时 [top.wcpe.mc.plugin.serverprobe.core.cpu.CpuAttributionSampler] 不启动采样任务。
      *
      * @return 是否开启运行期 CPU 归因。
      */
@@ -1622,9 +1621,7 @@ object ProbeConfig {
 
     /** 默认 CPU 归因总开关:开启。
      *
-     * 采样是异步线程里 dumpAllThreads + 栈帧归并，开销远低于期望——但它回答的是
-     * 「哪个插件运行期更吃线程」这类事故里最关键的问题。默认关着等于现场永远没数据，
-     * 而事故不会提前打招呼。因此默认开启，确实在意开销的部署可显式关掉。
+     * 有已注册插件时，异步线程批量读取每个线程的有限栈帧并归并到插件。
      */
     private const val DEFAULT_CPU_ENABLED = true
 

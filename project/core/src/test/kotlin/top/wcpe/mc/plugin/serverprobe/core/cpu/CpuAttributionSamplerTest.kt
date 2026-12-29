@@ -1,9 +1,13 @@
 package top.wcpe.mc.plugin.serverprobe.core.cpu
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import taboolib.module.configuration.Configuration
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import java.lang.management.ManagementFactory
+import java.lang.management.ThreadInfo
+import java.lang.management.ThreadMXBean
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
 import java.net.URLClassLoader
@@ -19,6 +23,47 @@ import java.net.URLClassLoader
  * 均抛 [NoClassDefFoundError];这里改用动态代理仅实现本用例依赖的取值方法(`getInt`)。
  */
 class CpuAttributionSamplerTest {
+
+    private val sample = CpuAttributionSampler::class.java.getDeclaredMethod("sample").apply { isAccessible = true }
+
+    @Test
+    fun `空注册表不采栈 有插件时批量限深并跳过已退出线程`() {
+        ProbeConfig.conf = probeConfiguration(mapOf("cpu.window-rounds" to 2))
+        val sampler = CpuAttributionSampler()
+        sampler.registry = PluginClassLoaderRegistry()
+        val calls = mutableListOf<String>()
+        val current = Thread.currentThread().id
+        val ids = longArrayOf(Long.MAX_VALUE, current)
+        val bean = Proxy.newProxyInstance(
+            ThreadMXBean::class.java.classLoader,
+            arrayOf(ThreadMXBean::class.java),
+        ) { _, method, args ->
+            calls.add(method.name)
+            when (method.name) {
+                "getAllThreadIds" -> ids
+                "getThreadInfo" -> {
+                    val arguments = requireNotNull(args)
+                    assertTrue(ids.contentEquals(arguments[0] as LongArray))
+                    assertEquals(40, arguments[1])
+                    arrayOf<ThreadInfo?>(null, ManagementFactory.getThreadMXBean().getThreadInfo(current, 40))
+                }
+                else -> error("意外的线程管理调用 ${method.name}")
+            }
+        } as ThreadMXBean
+        sampler.threadBeanProvider = { bean }
+
+        sample.invoke(sampler)
+        assertTrue(calls.isEmpty())
+        val testClasses = javaClass.protectionDomain.codeSource.location
+        URLClassLoader(arrayOf(testClasses), null).use { loader ->
+            sampler.registry.register("TestPlugin", loader)
+            sample.invoke(sampler)
+            assertEquals("TestPlugin", sampler.snapshot(10).single().plugin)
+            sampler.registry.unregister("TestPlugin")
+            sample.invoke(sampler)
+        }
+        assertEquals(listOf("getAllThreadIds", "getThreadInfo"), calls)
+    }
 
     /**
      * 窗口滑动淘汰后,分子(各插件计数)与分母(总样本数)必须同口径回退:
@@ -36,7 +81,6 @@ class CpuAttributionSamplerTest {
             register("TestPlugin", URLClassLoader(arrayOf(testClasses), null))
         }
 
-        val sample = CpuAttributionSampler::class.java.getDeclaredMethod("sample").apply { isAccessible = true }
         // 4 轮 > 窗口 2 轮,触发两次最旧一轮的淘汰
         repeat(4) { sample.invoke(sampler) }
 

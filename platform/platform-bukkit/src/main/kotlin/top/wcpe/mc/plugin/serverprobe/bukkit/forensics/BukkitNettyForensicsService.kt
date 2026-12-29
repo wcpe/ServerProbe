@@ -4,6 +4,7 @@ import org.bukkit.Bukkit
 import org.bukkit.entity.Player
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
+import taboolib.common.platform.function.submit
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketCapturePolicy
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketForensicsService
@@ -48,6 +49,9 @@ class BukkitNettyForensicsService : PacketTrafficSource, BukkitNettyForensicsLif
             maxPayloadBytes = ProbeConfig.networkForensicsMaxPayloadBytes(),
             payloadCaptureActive = forensics::isActive,
         )
+        val serverClass = Bukkit.getServer().javaClass
+        val registry = channels
+        submit(async = true) { registry?.warmUp(serverClass) }
         Bukkit.getOnlinePlayers().forEach(::attach)
         traffic.register(this)
         ProbeLogger.info("Bukkit Netty 数据包采集已启用")

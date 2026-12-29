@@ -18,7 +18,9 @@ import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.Service
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -28,10 +30,9 @@ import java.util.concurrent.atomic.AtomicReference
  * 子服本地视角:对**本子服**生效(踢出/封禁本服在线玩家、增删本服白名单、列本服在线/白名单);
  * 跨服聚合由 CP 对群组内各子服探针结果汇总(本端只管本服)。
  *
- * ## 线程模型:切回主线程同步执行
- * 桥读线程(core [top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeClient])调用 [handle];而 Bukkit
- * 玩家操作(kick/ban/whitelist/在线遍历)须在服务器主线程。故经 `submit(async = false)`切回主线程执行,
- * 用 [CountDownLatch] 同步等待结果回传(限时 [SYNC_TIMEOUT_SECONDS],超时即失败,绝不永久占用桥读线程)。
+ * ## 线程模型
+ * 桥命令池调用 [handle]，经 `submit(async = false)` 将 Bukkit 操作投递至主线程或 Folia 全局线程。
+ * 状态查询只投递平台快照，桥工作线程等待至多 [SYNC_TIMEOUT_SECONDS] 秒后自行编码或返回失败。
  *
  * ## 形态与自注册
  * `@Service` + `@PlatformSide(BUKKIT)`;IOC 不感知 [PlatformSide] 会在所有平台实例化,故 [register]
@@ -66,6 +67,13 @@ class BukkitBridgeCommandHandler : BridgeCommandHandler {
      * @return 执行结果(成功/输出/失败原因);未知 action 或超时返回失败。
      */
     override fun handle(command: BridgeCommand): BridgeCommandResult {
+        if (command.action == ACTION_QUERY_STATE) {
+            return queryState(
+                schedule = { task -> submit(async = false) { task.run() } },
+                capture = ::captureState,
+                encode = BukkitServerStateCollector::collectJson,
+            )
+        }
         val ref = AtomicReference<BridgeCommandResult>()
         val latch = CountDownLatch(1)
         submit(async = false) {
@@ -95,21 +103,15 @@ class BukkitBridgeCommandHandler : BridgeCommandHandler {
                 changeWhitelist(command.target, command.action == ACTION_WHITELIST_ADD)
             ACTION_LIST -> listOnline()
             ACTION_WHITELIST_LIST -> listWhitelist()
-            ACTION_QUERY_STATE -> queryState()
             else -> BridgeCommandResult.fail("未知治理动作:${command.action}")
         }
     }
 
-    /**
-     * 采集本子服全量内部状态并以 JSON 文本回传。
-     *
-     * 已在主线程内([dispatch] 经 submit 切回),[BukkitServerStateCollector] 做一次性只读快照(有界、绝不抛),
-     * 整段状态 JSON 放入 [BridgeCommandResult.output],由 Worker 透传前端「服务器状态」tab。
-     */
-    private fun queryState(): BridgeCommandResult {
+    /** 在实际执行时取一轮最新统计，排队期间过期的计数不得继续使用。 */
+    private fun captureState(): BukkitServerStateCollector.Snapshot {
         val folia = Folia.isFolia
         val stats = if (folia && ::foliaRegions.isInitialized) foliaRegions.worldStatsSnapshot() else emptyMap()
-        return BridgeCommandResult.ok(BukkitServerStateCollector.collectJson(folia, stats::get))
+        return BukkitServerStateCollector.capture(folia, stats::get)
     }
 
     /** 踢出本服在线玩家;不在线视为成功(目标已不在本服)。 */
@@ -179,6 +181,32 @@ class BukkitBridgeCommandHandler : BridgeCommandHandler {
                     } else {
                         BridgeCommandResult.fail("本平台未实现治理执行")
                     }
+            }
+        }
+
+        /** 超时或桥线程被中断时撤销排队中的读取。已开始的读取可自然结束，绝不打断 tick 线程。 */
+        internal fun <T : Any> queryState(
+            schedule: (Runnable) -> Unit,
+            capture: () -> T,
+            encode: (T) -> String,
+            timeoutNanos: Long = TimeUnit.SECONDS.toNanos(SYNC_TIMEOUT_SECONDS),
+        ): BridgeCommandResult {
+            val deadline = System.nanoTime() + timeoutNanos
+            val task = FutureTask<T?> { if (System.nanoTime() - deadline >= 0) null else capture() }
+            return runCatching {
+                schedule(task)
+                val snapshot = task.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
+                if (snapshot == null) BridgeCommandResult.fail("主线程执行超时") else BridgeCommandResult.ok(encode(snapshot))
+            }.getOrElse { error ->
+                task.cancel(false)
+                when (error) {
+                    is TimeoutException -> BridgeCommandResult.fail("主线程执行超时")
+                    is InterruptedException -> {
+                        Thread.currentThread().interrupt()
+                        BridgeCommandResult.fail("状态查询已中断")
+                    }
+                    else -> BridgeCommandResult.fail("执行异常:${error.message}")
+                }
             }
         }
 

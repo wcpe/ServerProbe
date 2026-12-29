@@ -4,6 +4,7 @@ import net.md_5.bungee.api.Callback
 import net.md_5.bungee.api.ServerPing
 import net.md_5.bungee.api.config.ServerInfo
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.lang.reflect.Proxy
@@ -17,7 +18,9 @@ class BungeeServerPingInvokerTest {
     fun `回调式 ping 成功时记录可达状态`() {
         val serverInfo = serverInfo { callback -> callback.done(ServerPing(), null) }
 
-        val result = BungeeServerPingInvoker.ping(serverInfo, 1, TimeUnit.SECONDS)
+        val cache = BungeeServerPingInvoker()
+        cache.ping("a", serverInfo)
+        val result = requireNotNull(cache["a"])
 
         assertTrue(result.reachable, "回调成功时子服必须标记为可达")
         assertTrue(result.pingMs >= 0, "回调成功时必须记录非负 RTT")
@@ -28,21 +31,55 @@ class BungeeServerPingInvokerTest {
     fun `回调式 ping 失败时保持不可达状态`() {
         val serverInfo = serverInfo { callback -> callback.done(null, IllegalStateException("连接失败")) }
 
-        val result = BungeeServerPingInvoker.ping(serverInfo, 1, TimeUnit.SECONDS)
+        val cache = BungeeServerPingInvoker()
+        cache.ping("a", serverInfo)
+        val result = requireNotNull(cache["a"])
 
         assertEquals(false, result.reachable, "回调失败时子服必须标记为不可达")
         assertEquals(-1, result.pingMs, "回调失败时 RTT 必须为 -1")
     }
 
-    /** 回调未返回时必须按上限结束等待，不能挂住后台采集线程。 */
     @Test
-    fun `回调式 ping 超时时保持不可达状态`() {
-        val serverInfo = serverInfo { }
+    fun `慢后端不拖累其他后端且超时后迟到回调不能覆盖新结果`() {
+        var now = 0L
+        val cache = BungeeServerPingInvoker { now }
+        val calls = mutableListOf<Callback<ServerPing>>()
+        val slow = serverInfo { calls.add(it) }
+        cache.ping("a", slow)
+        cache.ping("a", slow)
+        cache.ping("b", serverInfo { it.done(ServerPing(), null) })
+        assertEquals(1, calls.size)
+        assertTrue(requireNotNull(cache["b"]).reachable)
+        assertNull(cache["a"])
+        now = TimeUnit.SECONDS.toNanos(3)
+        assertEquals(BungeePingResult(-1, false), cache["a"])
+        cache.ping("a", slow)
+        assertEquals(2, calls.size)
+        now += TimeUnit.MILLISECONDS.toNanos(20)
+        calls[1].done(ServerPing(), null)
+        calls[0].done(null, IllegalStateException())
+        assertEquals(BungeePingResult(20, true), cache["a"])
+    }
 
-        val result = BungeeServerPingInvoker.ping(serverInfo, 10, TimeUnit.MILLISECONDS)
-
-        assertEquals(false, result.reachable, "回调超时时子服必须标记为不可达")
-        assertEquals(-1, result.pingMs, "回调超时时 RTT 必须为 -1")
+    @Test
+    fun `等待期间保留缓存且关闭后拒绝回调和新请求`() {
+        var now = 0L
+        val cache = BungeeServerPingInvoker { now }
+        val calls = mutableListOf<Callback<ServerPing>>()
+        val server = serverInfo { calls.add(it) }
+        cache.ping("a", server)
+        calls[0].done(ServerPing(), null)
+        cache.ping("a", server)
+        assertTrue(requireNotNull(cache["a"]).reachable)
+        now = TimeUnit.SECONDS.toNanos(3)
+        calls[1].done(ServerPing(), null)
+        assertEquals(BungeePingResult(-1, false), cache["a"])
+        cache.ping("a", server)
+        cache.shutdown()
+        calls[2].done(ServerPing(), null)
+        cache.ping("a", server)
+        assertEquals(3, calls.size)
+        assertNull(cache["a"])
     }
 
     private fun serverInfo(onPing: (Callback<ServerPing>) -> Unit): ServerInfo {

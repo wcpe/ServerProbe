@@ -18,12 +18,14 @@ import org.objectweb.asm.Opcodes
 import org.objectweb.asm.commons.ClassRemapper
 import org.objectweb.asm.commons.Remapper
 import org.objectweb.asm.tree.ClassNode
+import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaRegionReader.RegionSnapshot
 import java.io.File
 import java.lang.reflect.Array
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
+import java.util.concurrent.locks.StampedLock
 import java.util.logging.Logger
 import java.nio.file.Files
 import java.nio.file.Path
@@ -51,6 +53,44 @@ class FoliaRegionBridgeTest {
         val centers = listOf(5 to 8, 6 to 8, 5 to 8, null, 7 to 8)
         val sampled = centers.map { center -> readActiveCenter(1) { center } }
         assertEquals(centers, sampled)
+    }
+
+    @Test
+    fun `枚举锁内固定计数和句柄，锁外读中心并回调，区域销毁时保留计数`() {
+        val lock = StampedLock()
+        val active = RegionSnapshot(1, "world", null, null, 2, 8, 11, Any())
+        val inactive = RegionSnapshot(2, "world", null, null, 0, 3, 12, Any())
+        val removed = RegionSnapshot(3, "world", null, null, 1, 5, 13, Any())
+        val regions = listOf(active, inactive, removed)
+        val centerReads = mutableListOf<Long>()
+        val snapshots = mutableListOf<RegionSnapshot>()
+
+        forEachRegionSnapshot<RegionSnapshot>(
+            enumerate = { visit ->
+                val stamp = lock.readLock()
+                try {
+                    regions.forEach { visit.accept(it) }
+                } finally {
+                    lock.unlockRead(stamp)
+                }
+            },
+            capture = {
+                assertTrue(lock.isReadLocked)
+                it
+            },
+            centerOf = {
+                assertFalse(lock.isReadLocked, "读取中心会再次申请枚举用的读锁")
+                centerReads.add(it.internalId)
+                if (it === removed) null else 5 to 8
+            },
+            consumer = {
+                assertFalse(lock.isReadLocked, "外部回调不得占用枚举锁")
+                snapshots.add(it)
+            },
+        )
+
+        assertEquals(listOf(1L, 3L), centerReads)
+        assertEquals(listOf(active.copy(centerChunkX = 5, centerChunkZ = 8), inactive, removed), snapshots)
     }
 
     /** 仅声明 getHandle() 形状，其他 Bukkit 方法由代理按需忽略。 */

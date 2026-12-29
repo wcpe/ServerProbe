@@ -62,6 +62,9 @@ class PluginClassLoaderRegistry {
      */
     fun loaderOf(name: String): ClassLoader? = loaders[name]
 
+    /** 采样前检查是否有可归因的插件，避免复制插件名集合。 */
+    fun isEmpty(): Boolean = loaders.isEmpty()
+
     /**
      * 注销一个插件(插件禁用/卸载时调用),同时清空其相关的类归属缓存与类名索引。
      *

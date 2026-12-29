@@ -10,13 +10,14 @@ import top.wcpe.taboolib.ioc.annotation.PostEnable
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
 import java.lang.management.ManagementFactory
+import java.lang.management.ThreadMXBean
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 运行期 CPU 采样归因(M3,P2)。
  *
- * 周期在异步线程对全部线程栈采样(`ThreadMXBean.dumpAllThreads`),把每个栈帧的类名
+ * 周期在异步线程批量采集各线程栈顶的有限帧数，把每个栈帧的类名
  * 经 [PluginClassLoaderRegistry] 归并到插件,得到"各插件样本计数"作为运行期 CPU 占用近似。
  * 这是**轻量采样归因**(spark 模式、无 agent),不替代 spark 火焰图,仅回答"哪个插件运行期
  * 更吃线程"。
@@ -25,8 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
  * 样本数与占比([PluginCpuMetric])。
  *
  * 生命周期:作为 IOC [Service],[start] 在 [PostEnable](所有 Bean 就绪)启动周期任务,
- * [stop] 在 [PreDestroy] 取消。**默认关闭**([ProbeConfig.cpuEnabled] 为 false 时[start] 直接返回,
- * 零采样开销)——P2 增强,默认不采样。
+ * [stop] 在 [PreDestroy] 取消。默认开启，关闭时不调度。没有已注册插件时跳过本轮 JVM 采样。
  *
  * 线程安全:采样任务在单线程执行,计数用 [ConcurrentHashMap] + [AtomicLong] 兜底并发读。
  */
@@ -36,6 +36,9 @@ class CpuAttributionSampler {
     /** 插件 ClassLoader 注册表,用于栈帧归并。 */
     @Inject
     lateinit var registry: PluginClassLoaderRegistry
+
+    /** 推迟到有可归因插件时才访问 JVM，测试可替换以检查实际采样范围。 */
+    internal var threadBeanProvider: () -> ThreadMXBean = ManagementFactory::getThreadMXBean
 
     /** 定时采样任务句柄;未启动或已停止时为 null。 */
     private var task: PlatformExecutor.PlatformTask? = null
@@ -53,7 +56,7 @@ class CpuAttributionSampler {
     private var started = false
 
     /**
-     * 在所有 Bean 就绪后启动周期采样(默认关闭时直接跳过)。
+     * 在所有 Bean 就绪后启动周期采样，配置关闭时直接跳过。
      */
     @PostEnable
     fun start() {
@@ -103,19 +106,22 @@ class CpuAttributionSampler {
     }
 
     /**
-     * 执行一轮采样:dump 全部线程栈,逐帧归并计数,并滑动淘汰窗口最旧一轮。
+     * 执行一轮采样，逐帧归并计数并滑动淘汰窗口最旧一轮。
      *
-     * 单轮失败(如 JDK 不支持 dumpAllThreads)被上层 runCatching 兜底,不影响后续轮。
+     * 单轮失败由上层 runCatching 兜底，不影响后续轮。
      */
     private fun sample() {
+        // 代理端当前没有注册器。逐轮判断，允许后续注册或注销插件。
+        if (registry.isEmpty()) return
+        val bean = threadBeanProvider()
+        // Java 8 已支持在 JVM 端限制批量采样深度，避免先生成完整栈再截断。
+        val threadInfos = bean.getThreadInfo(bean.allThreadIds, MAX_FRAMES_PER_THREAD)
         val round = HashMap<String, Long>()
-        val threadInfos = ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)
         for (info in threadInfos) {
-            val frames = info.stackTrace
-            // 每线程至多取前 40 帧,避免深栈稀释归并焦点
-            val limit = minOf(frames.size, MAX_FRAMES_PER_THREAD)
-            for (i in 0 until limit) {
-                val owner = registry.ownerOf(frames[i].className)
+            // 取 ID 与取栈之间已经退出的线程，对应槽位为 null。
+            val frames = info?.stackTrace ?: continue
+            for (frame in frames) {
+                val owner = registry.ownerOf(frame.className)
                 if (owner != null) {
                     round.merge(owner, 1L, Long::plus)
                 }

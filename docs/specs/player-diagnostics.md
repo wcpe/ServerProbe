@@ -25,10 +25,11 @@
 
 - **core** 新增 `PlayerDiagnosticsProvider` 契约：`fun lookup(request: PlayerLookupRequest): PlayerLookupResult?`，`PlayerLookupRequest(name, uuid)`（两者至少一个；`uuid` 必须为合法 UUID 格式）、`PlayerLookupResult`（见 §2 字段，Java 8 兼容模型放 core 或 api）。
 - **platform-bukkit** 实现 `BukkitPlayerDiagnosticsProvider`（`@PlatformSide(BUKKIT)`）：
-  - 经 `Bukkit.getPlayerExact(name)`（精确名）或 `Bukkit.getPlayer(uuid)`（UUID，含离线 UUID 匹配逻辑）解析在线玩家。
-  - **主线程安全**：MCP 请求线程不直接读 Bukkit——采用**主线程周期缓存**（默认与 `world.sample-period-ticks` 一致）：主线程刷新在线玩家摘要到 `@Volatile` 缓存，MCP 请求读缓存。**缓存遍历开销设上限**：单周期最多刷新 N 名玩家（默认 200，超出截断标记），避免数百玩家时背包摘要遍历卡 tick；未在缓存中的玩家返回"数据未就绪，稍后重试"。
+  - MCP 请求按玩家名或 UUID 读取已发布的缓存，不直接访问 Bukkit。
+  - 每 600 tick 在全局线程取得至多 200 名在线玩家，每 tick 最多投递 5 名。TabooLib `submitAtEntity` 在普通 Bukkit 主线程直接读取，在 Folia 跟随玩家到所属区域读取。全局线程不等待实体任务。
+  - 本轮完成或经过 80 tick 后一次发布已成功取得的摘要。退服立即移除对应缓存，退役、异常和迟到的结果跳过。同一玩家会话仅允许一个在途任务，跨轮合计最多 200 个。
   - 背包摘要：遍历 `player.inventory` / `enderChest`，仅取 `Material`、数量、槽位；**不读 NBT**（避免重量级序列化与隐私扩散）。
-  - 事件时间线：在 `plugin` 模块注册监听器收集 `PlayerJoinEvent` / `PlayerQuitEvent` / `AsyncPlayerChatEvent` / `PlayerChangedWorldEvent` 到有界环形缓冲（core 提供 `BoundedEventRing<T>`，默认容量 2000 事件），按玩家 UUID 过滤返回最近 N 条。
+  - 事件时间线：Bukkit 监听器将进退服、聊天、换世界事件写入 `BoundedEventRing<T>`（容量 2000）。仅在查询时按玩家 UUID 过滤，返回最近 20 条。
 - **代理端降级**：BungeeCord/Velocity 无 Bukkit 玩家实体，`player_lookup` 返回 `{available:false, reason:"平台不支持在线玩家明细"}`（与 FR-15 的代理端降级口径一致）。
 - **鉴权与审计**：在 MCP 接线时，`player_lookup` 注册进 `McpJsonRpcDispatcher`；审计对 `tools/call` 全量记录（含来源 IP、工具名、参数 SHA-256，**现状既有行为，无需新增代码**），本 FR 补充**隐私确认测试**：`player_lookup` 的参数（玩家名）默认进入审计参数 SHA-256（复用既有 `McpAuditRecord`，不存明文玩家名）。
 - **隐私**：响应仅经 MCP 单次调用返回，**不写日志、不写磁盘、不进 Prometheus/Web/历史**；实现层面在 `McpControlPlane.serverStatus()` 中**不**包含玩家明细（只由 `player_lookup` 提供）。

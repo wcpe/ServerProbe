@@ -60,6 +60,7 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     // 桥接层行为测试需要在测试编译与运行期解析真实 Folia 类型；生产依赖仍保持 compileOnly。
+    testImplementation(project(":platform:platform-bukkit"))
     testImplementation("cn.allinmc:folia-server:${property("folia.server.version")}:mojang-mapped")
     testImplementation("ink.ptms.core:v12004:12004:universal")
     // Bukkit 接口动态代理的静态类型初始化与 platform-bukkit 测试使用同一 Guava 版本。

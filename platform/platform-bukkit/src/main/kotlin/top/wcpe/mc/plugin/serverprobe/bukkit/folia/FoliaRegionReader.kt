@@ -22,7 +22,7 @@ interface FoliaRegionReader {
     /**
      * 枚举指定世界的全部 region，对每个执行 [consumer]。
      *
-     * 回调在 regionizer 的读锁内同步执行，实现方不得做阻塞或重入 IO。
+     * 在 regionizer 的枚举读锁内固定统计与调度句柄，释放读锁后再读取中心并同步执行回调。
      */
     fun forEachRegion(world: World, consumer: (RegionSnapshot) -> Unit)
 

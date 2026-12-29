@@ -132,7 +132,9 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 
 ### 7.4 已观测 region 指标(FR-12)
 
-`FoliaObservedRegionService` 经 `ThreadedRegionizer.computeForAllRegions`（读锁保护、任意线程安全）枚举全部 region，采集 `RegionStats` 计数（实体/玩家/区块）及存活标识。仅有玩家的 region 需要中心坐标及 `RegionScheduleHandle` 原生 `TickData` 的 1m 窗口报告；报告计算移到枚举读锁之外。实现位于独立子模块 `platform-bukkit-folia`（Java 17 编译，compileOnly `cn.allinmc:folia-server`/`folia-api`）：枚举、TickData、RegionStats 访问走编译期直编的 `threadedregions` 补丁类型（跨映射同名），唯一必须穿过 `net.minecraft` 的「世界句柄与中心区块坐标」由 `FoliaRegionBridge` 在运行时按实际成员解析——同一份字节码兼容 Mojang/Spigot 等任意映射，不再按映射系拆变体。运行时按 `Folia.isFolia` 经 `Class.forName` 装配——按名加载只是平台隔离手段，加载后接口内调用走普通虚方法分派。
+`FoliaObservedRegionService` 经 `ThreadedRegionizer.computeForAllRegions` 枚举全部 region，在读锁内记录区域标识、`RegionStats` 计数（实体/玩家/区块）和调度句柄。释放枚举锁后才调用采集回调，并且只为有玩家的 region 读取中心坐标和 1m `TickData` 报告。`getCenterChunk()` 内部会通过 `getOwnedChunks()` 获取同一把读锁，移出枚举回调可以避免嵌套获取 `StampedLock`，也让区块排序在枚举锁外完成。
+
+实现位于独立子模块 `platform-bukkit-folia`（Java 17 编译，compileOnly `cn.allinmc:folia-server`/`folia-api`）。枚举、TickData、RegionStats 访问走编译期直编的 `threadedregions` 补丁类型（跨映射同名），唯一必须穿过 `net.minecraft` 的「世界句柄与中心区块坐标」由 `FoliaRegionBridge` 在运行时按实际成员解析——同一份字节码兼容 Mojang/Spigot 等任意映射，不再按映射系拆变体。运行时按 `Folia.isFolia` 经 `Class.forName` 装配——按名加载只是平台隔离手段，加载后接口内调用走普通虚方法分派。
 
 实时世界计数与历史曲线分开保存。每轮采样一起发布所有世界的玩家、区块和实体数，每次状态查询只读取一轮。普通采样失败立即撤下旧计数并在下一轮重试，链接错误会停止采样。从采样开始算满三个采样周期（3 秒）仍未更新时，计数同样失效。Folia 的 `query_state` 保留世界元数据，缺测计数返回 `null`，实测为零时返回 `0`。
 

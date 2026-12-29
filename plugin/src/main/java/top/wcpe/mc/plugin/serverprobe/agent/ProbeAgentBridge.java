@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.LongAdder;
  */
 public final class ProbeAgentBridge {
 
-    /** premain/agentmain 执行那一刻的 {@link System#nanoTime()}，作为时间线"相对 premain 偏移"的基准。 */
+    /** premain 的 {@link System#nanoTime()}，仅动态附加诊断时保持为 0。 */
     private static volatile long premainNanos = 0L;
 
     /** JVM 交付的字节码插桩句柄，供内嵌诊断运行时优先复用。 */

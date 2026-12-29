@@ -1,7 +1,12 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.bridge
 
+import com.google.gson.JsonParser
 import org.bukkit.Difficulty
 import org.bukkit.World
+import org.bukkit.event.EventPriority
+import org.bukkit.event.Listener
+import org.bukkit.plugin.Plugin
+import org.bukkit.plugin.RegisteredListener
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -39,6 +44,67 @@ class BukkitServerStateTest {
         assertFalse(route.handle(query).success)
         assertEquals(listOf("query_state"), seen)
         assertSame(delegate, BukkitBridgeCommandHandler.forBridge(delegate) { true })
+    }
+
+    @Test
+    fun `状态采集在平台线程执行而编码留在桥线程`() {
+        val bridge = Thread.currentThread()
+        val result = BukkitBridgeCommandHandler.queryState(
+            schedule = { Thread(it, "test-tick").start() },
+            capture = { Thread.currentThread() },
+            encode = { tick ->
+                assertEquals("test-tick", tick.name)
+                assertSame(bridge, Thread.currentThread())
+                "encoded"
+            },
+        )
+        assertEquals(BridgeCommandResult.ok("encoded"), result)
+    }
+
+    @Test
+    fun `查询过期后排队回调不再采集也不编码`() {
+        lateinit var queued: Runnable
+        var calls = 0
+        val result = BukkitBridgeCommandHandler.queryState(
+            schedule = { queued = it },
+            capture = { ++calls },
+            encode = { error("不应编码") },
+            timeoutNanos = 0L,
+        )
+        assertEquals(BridgeCommandResult.fail("主线程执行超时"), result)
+        queued.run()
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun `监听器只扫描一次且按已加载插件计数排序`() {
+        fun plugin(name: String) = Proxy.newProxyInstance(
+            Plugin::class.java.classLoader, arrayOf(Plugin::class.java),
+        ) { _, method, _ -> if (method.name == "getName") name else error("意外访问 ${method.name}") } as Plugin
+        fun registration(plugin: Plugin) = RegisteredListener(
+            object : Listener {}, { _, _ -> }, EventPriority.NORMAL, plugin, false,
+        )
+        val first = plugin("first")
+        val second = plugin("second")
+        val lists = sequenceOf(
+            arrayOf(registration(first), registration(second)),
+            arrayOf(registration(second), registration(plugin("unloaded"))),
+        ).constrainOnce()
+        val counts = BukkitServerStateCollector.countListeners(arrayOf(first, second, plugin("empty")), lists)
+        val snapshot = BukkitServerStateCollector.Snapshot(
+            emptyMap(), Result.success(emptyList()), Result.success(counts),
+        )
+        val state = JsonParser.parseString(BukkitServerStateCollector.collectJson(snapshot)).asJsonObject
+        assertTrue(state["jvm"].asJsonObject.has("threadCount"))
+        assertTrue(state["classloader"].asJsonObject.has("counts"))
+        val listeners = state["listeners"].asJsonObject
+        assertEquals(3, listeners["totalRegistered"].asInt)
+        val byPlugin = listeners["byPlugin"].asJsonObject
+        assertEquals(2, byPlugin["total"].asInt)
+        val items = byPlugin["items"].asJsonArray
+        assertEquals("second", items[0].asJsonObject["plugin"].asString)
+        assertEquals(2, items[0].asJsonObject["count"].asInt)
+        assertEquals("first", items[1].asJsonObject["plugin"].asString)
     }
 
     @Test
