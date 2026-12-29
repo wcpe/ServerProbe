@@ -91,7 +91,7 @@ dependencies {
     taboo("org.jetbrains.kotlin:kotlin-stdlib:2.1.0")
     taboo("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3")
     taboo("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.7.3")
-    taboo("org.jetbrains:annotations:23.0.0")
+    taboo("org.jetbrains:annotations:26.1.0")
     taboo("org.ow2.asm:asm:9.11.1")
     taboo("org.ow2.asm:asm-commons:9.11.1")
     // plugin 模块的测试覆盖命令层纯函数（ProbeFormat 的单位换算与区域无关性）。
