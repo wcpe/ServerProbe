@@ -211,6 +211,11 @@ Authorization: Bearer <token>
 
 ## 7. 业务桥 API:BusinessHost(FR-35 / FR-38 / FR-40)
 
+桥状态和托管指标由探针自身提供。
+
+- `core.bridge_status` 的 `version` 表示桥协议版本。可选的 `pluginVersion` 是当前运行的插件版本，读取不到时省略。
+- `metric_snapshot.payload.metrics.processCpuLoad` 对应 `serverprobe_process_cpu_load`，取值为 0 至 1。为兼容旧版 Worker，`cpuLoad` 同步发送相同的进程值。进程采样无效时两者均省略。旧版探针仅发送 `cpuLoad`，该值可能是整机负载，接收方应回退到本地进程采样。
+
 接口:`top.wcpe.mc.plugin.serverprobe.api.bridge.BusinessHost`
 门面:`top.wcpe.mc.plugin.serverprobe.api.ServerProbeAPI.businessHost()`
 
@@ -488,7 +493,7 @@ economy	7
 | `config.catalog` | 可管理的配置文件清单与生效时机 |
 | `config.read` | 读取某个配置文件的全部键值 |
 | `gamerules` | 各世界游戏规则 |
-| `whitelist` | 白名单开关与名单 |
+| `whitelist` | 白名单开关 `enabled`、玩家名数组 `players` 和面板治理入口的只读标志 `readOnly`。读取失败时返回错误，空名单返回空数组。 |
 | `commands` / `help` | 已注册命令(描述/用法/别名/权限/所属插件) / 服务端帮助主题 |
 | `bans` / `ops` | 玩家与 IP 封禁名单 / 管理员(OP)名单 |
 | `chunk.heat` | 区块实体密度:每世界最忙的 N 片区块 |
@@ -517,7 +522,8 @@ economy	7
 
 - 动作在主线程执行;超时后**尚未开始的会取消**,**已开始的**返回 `OPERATION_IN_PROGRESS` 与 `operationId`,后续用 `operation.status` 查最终结果。
 - `metadata` 经业务路由与桥回执端到端透传,面板可据此展示耗时与子步骤。
-- Folia 的能力清单会排除需要读取或修改区域私有状态的动作，包括 `players`、`whitelist` 和 `chunk.heat`。即使客户端仍持有旧清单，直接调用这些动作也会收到 `UNSUPPORTED`。
+- Folia 上的 `whitelist` 由全局区域线程读取，返回 `readOnly=true`。普通 Bukkit 若只注册了快照处理器，也会返回只读标志。此标志只描述面板治理入口，`serverops` 域的写入仍须通过平台和本机写入开关检查。
+- Folia 的能力清单会排除需要读取或修改区域私有状态的动作，包括 `players`、`whitelist.update` 和 `chunk.heat`。即使客户端仍持有旧清单，直接调用这些动作也会收到 `UNSUPPORTED`。
 
 #### 配置在线编辑的落盘保证
 
