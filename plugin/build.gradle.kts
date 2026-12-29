@@ -77,7 +77,7 @@ dependencies {
     taboo("org.xerial:sqlite-jdbc:${property("sqlite.jdbc.version")}")
     // Gson 随发行 Jar 内置：core 的 JSON 编码走标准三方库，
     // 不依赖各平台是否恰好暴露 gson（Velocity 等不保证），也禁止运行期联网下载。
-    taboo("com.google.code.gson:gson:2.10.1")
+    taboo("com.google.code.gson:gson:2.15.0")
     // SnakeYAML 随发行 Jar 内置并重定位：Spigot 1.8 服务端自带 1.x 没有 LoaderOptions，
     // serverops 的 YAML 编辑用 2.x API；内嵌后全版本行为一致，禁止运行期联网下载。
     taboo("org.yaml:snakeyaml:2.7")

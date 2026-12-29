@@ -17,7 +17,7 @@ dependencies {
     // SQLite 驱动由 plugin 模块随发行 Jar 内置；core 仅保留编译期类型可见性。
     compileOnly("org.xerial:sqlite-jdbc:${property("sqlite.jdbc.version")}")
     // Gson：JSON 编码的标准三方库（字面对象键/标准转义）；由 plugin 模块随发行 Jar 内置。
-    compileOnly("com.google.code.gson:gson:2.10.1")
+    compileOnly("com.google.code.gson:gson:2.15.0")
     // IOC 注解(仅编译期);运行期由 plugin 的 autoTakeover 统一扫描纳管(A 策略)
     compileOnly("top.wcpe.taboolib.ioc:taboolib-ioc-annotation:${property("taboolib.ioc.version")}")
 
@@ -27,7 +27,7 @@ dependencies {
     // 仅用于验证反射 Netty 处理器的真实透传行为，不参与发行包。
     testImplementation("io.netty:netty-transport:4.2.19.Final")
     testImplementation("org.xerial:sqlite-jdbc:${property("sqlite.jdbc.version")}")
-    testImplementation("com.google.code.gson:gson:2.10.1")
+    testImplementation("com.google.code.gson:gson:2.15.0")
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     // JUnit 5.12+ 要求测试运行期显式具备 Platform launcher，否则 Gradle 报
     // "Could not start Gradle Test Executor / Failed to load JUnit Platform"。

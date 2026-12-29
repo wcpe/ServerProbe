@@ -56,7 +56,7 @@ dependencies {
     // 服务端运行期自带 SnakeYAML；单测 JVM 需要显式补齐才能用 Bukkit 同族解析器校验候选 YAML。
     testImplementation("org.yaml:snakeyaml:2.7")
     // serverops JSON 写出依赖 core 的 Gson 路径，测试运行期同样需要。
-    testImplementation("com.google.code.gson:gson:2.10.1")
+    testImplementation("com.google.code.gson:gson:2.15.0")
     // Folia region 与 Incision 单测直接使用 core 的纯逻辑辅助类。
     testImplementation(project(":project:core"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
