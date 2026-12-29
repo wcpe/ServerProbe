@@ -35,7 +35,7 @@ dependencies {
     // 仅编译期可见，运行期由服务端自带（Paper 1.20.1 为 4.1.82）。
     // 选 4.1.82 是因为 ChannelDuplexHandler / ChannelHandlerContext / ByteBuf 的
     // 这几个签名自 Netty 4.0 起未变，编译期绑定后可在 4.1/4.2 全系运行。
-    compileOnly("io.netty:netty-transport:4.1.82.Final")
+    compileOnly("io.netty:netty-transport:4.2.22.Final")
     compileOnly("io.netty:netty-buffer:4.1.82.Final")
     compileOnly("io.netty:netty-common:4.1.82.Final")
     // Folia region 采集:本模块**不**依赖 Folia 服务端产物,只持有 FoliaRegionReader 接口
