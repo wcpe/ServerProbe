@@ -32,7 +32,7 @@ class BukkitServerStateTest {
         assertFalse(route.handle(query).success)
         ready = true
         assertTrue(route.handle(query).success)
-        for (action in listOf("kick", "ban", "whitelist_add", "list", "unknown")) {
+        for (action in listOf("kick", "ban", "unban", "whitelist_add", "whitelist_remove", "list", "whitelist_list", "unknown")) {
             assertFalse(route.handle(query.copy(action = action)).success)
         }
         ready = false

@@ -19,7 +19,7 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.ServerOpsBusinessP
  *
  * - 文件类动作（`config.*`）：纯磁盘 IO，与线程模型无关；
  * - `operation.status`：纯内存登记表；
- * - 全局名单/注册表类只读（`commands`/`help`/`bans`/`ops`/`plugin.detail`/`plugin.health`）：
+ * - 全局名单/注册表类只读（`commands`/`help`/`bans`/`ops`/`whitelist`/`plugin.detail`/`plugin.health`）：
  *   访问的是服务器全局状态，global region 线程是正确上下文；
  * - 网络包级写动作（广播/标题/动作栏/控制台命令/插件启停）：消息发送走 netty 写出，
  *   控制台命令与插件启停本来就定义在 global region 线程执行。
@@ -39,6 +39,7 @@ internal object ServerOpsFoliaPolicy {
         ServerOpsBusinessProvider.ACTION_HELP,
         ServerOpsBusinessProvider.ACTION_BANS,
         ServerOpsBusinessProvider.ACTION_OPS,
+        ServerOpsBusinessProvider.ACTION_WHITELIST,
         ServerOpsBusinessProvider.ACTION_PLUGIN_DETAIL,
         ServerOpsBusinessProvider.ACTION_PLUGIN_HEALTH,
     )

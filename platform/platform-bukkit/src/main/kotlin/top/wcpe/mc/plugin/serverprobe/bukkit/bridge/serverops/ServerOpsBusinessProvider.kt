@@ -10,6 +10,8 @@ import top.wcpe.mc.plugin.serverprobe.api.bridge.BusinessProvider
 import top.wcpe.mc.plugin.serverprobe.api.bridge.DomainManifest
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ProviderHealth
 import top.wcpe.mc.plugin.serverprobe.api.bridge.RiskLevel
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.BukkitBridgeCommandHandler
+import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommandRegistry
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
@@ -64,6 +66,14 @@ class ServerOpsBusinessProvider : BusinessProvider {
     /** 业务桥句柄；注册在 [register] 里完成。 */
     @Inject
     lateinit var businessHost: BusinessHost
+
+    /** 面板增删白名单走原有治理入口，不能从只读查询推断已获写权限。 */
+    @Inject
+    lateinit var commandRegistry: BridgeCommandRegistry
+
+    internal val whitelistReadOnly: Boolean
+        get() = !ServerOpsFoliaPolicy.canWrite(ACTION_WHITELIST_UPDATE) ||
+            !::commandRegistry.isInitialized || commandRegistry.handler !is BukkitBridgeCommandHandler
 
     /** 依赖注入完成后做平台门并自注册（与既有 Provider 同一范式）。 */
     @PostConstruct
@@ -142,7 +152,9 @@ class ServerOpsBusinessProvider : BusinessProvider {
             },
             ACTION_PLAYERS to { ServerOpsMainThread.call("读取在线玩家") { ServerOpsStatusReader.players() } },
             ACTION_GAMERULES to { ServerOpsMainThread.call("读取游戏规则") { ServerOpsStatusReader.gamerules() } },
-            ACTION_WHITELIST to { ServerOpsMainThread.call("读取白名单") { ServerOpsStatusReader.whitelist() } },
+            ACTION_WHITELIST to {
+                ServerOpsMainThread.call("读取白名单") { ServerOpsStatusReader.whitelist(whitelistReadOnly) }
+            },
             ACTION_CONFIG_CATALOG to { configStore.catalog() },
             ACTION_CONFIG_READ to { payload ->
                 configStore.read(ServerOpsPayload.requireString(payload, "file"))

@@ -3,6 +3,7 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read
 import org.bukkit.Bukkit
 import top.wcpe.mc.plugin.serverprobe.bukkit.sampler.TickReflection
 import org.bukkit.GameMode
+import org.bukkit.Server
 import org.bukkit.World
 import java.lang.management.ManagementFactory
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsMainThread
@@ -73,11 +74,11 @@ internal object ServerOpsStatusReader {
         },
     )
 
-    /** 白名单状态与名单。 */
-    fun whitelist(): WhitelistResult = WhitelistResult(
-        enabled = runCatching { Bukkit.hasWhitelist() }.getOrDefault(false),
-        players = runCatching { Bukkit.getWhitelistedPlayers().map { it.name.orEmpty() }.filter { it.isNotEmpty() } }
-            .getOrDefault(emptyList()),
+    /** 仅访问全局白名单和档案名。读取失败交给派发层报告，避免将故障显示为空名单。 */
+    fun whitelist(readOnly: Boolean, server: Server = Bukkit.getServer()): WhitelistResult = WhitelistResult(
+        enabled = server.hasWhitelist(),
+        players = server.whitelistedPlayers.mapNotNull { it.name?.takeIf(String::isNotBlank) }.sorted(),
+        readOnly = readOnly,
     )
 
     private fun serverSection(): StatusServerSection {
@@ -315,4 +316,5 @@ internal data class WorldGamerules(
 internal data class WhitelistResult(
     val enabled: Boolean,
     val players: List<String>,
+    val readOnly: Boolean,
 )

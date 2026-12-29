@@ -49,7 +49,7 @@ class ServerOpsReadContractTest {
     fun gamerulesWhitelistKeys() {
         assertKeys(GamerulesResult::class, "worlds")
         assertKeys(WorldGamerules::class, "world", "rules")
-        assertKeys(WhitelistResult::class, "enabled", "players")
+        assertKeys(WhitelistResult::class, "enabled", "players", "readOnly")
     }
 
     @Test

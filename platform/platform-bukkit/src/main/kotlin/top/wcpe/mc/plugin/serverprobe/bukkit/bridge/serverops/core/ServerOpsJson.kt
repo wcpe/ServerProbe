@@ -715,6 +715,7 @@ internal object ServerOpsJson {
     private fun wireWhitelistResult(value: WhitelistResult): Map<String, Any?> = linkedMapOf(
             "enabled" to literalize(value.enabled),
             "players" to literalize(value.players),
+            "readOnly" to literalize(value.readOnly),
     )
     private fun wireWorldBorderEntry(value: WorldBorderEntry): Map<String, Any?> = linkedMapOf(
             "centerX" to literalize(value.centerX),
