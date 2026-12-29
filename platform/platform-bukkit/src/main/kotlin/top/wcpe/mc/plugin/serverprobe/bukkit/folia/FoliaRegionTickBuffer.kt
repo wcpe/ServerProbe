@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
  * 它们刻画的是「最卡的那部分 tick 有多慢」，与分位数语义最接近且为官方口径。
  *
  * ## 过期模型
- * 过期判定完全收口在本类（`snapshot` 用 [expireAfterMs] 比较 `nowMs - lastSeenMs`），
+ * 过期判定完全收口在本类（`snapshot` 用 [retentionMillis] 比较 `nowMs - lastSeenMs`），
  * 单个 region 状态对象不持有任何过期逻辑。region 在本轮枚举中消失（merge/拆分/卸载）后，
  * 不再被 `offer` 刷新，`lastSeenMs` 停在上次，自然过期清理。
  *
@@ -29,11 +29,10 @@ import java.util.concurrent.atomic.AtomicLong
  * `offer`/`retainAlive` 由枚举线程写、`snapshot` 由采集线程读，内部用 [ConcurrentHashMap]
  * + `@Volatile` 字段保证安全。
  */
-class FoliaRegionTickBuffer(
-    private val expireAfterMs: Long = DEFAULT_EXPIRE_AFTER_MS
-) {
+class FoliaRegionTickBuffer internal constructor(private val retentionMillis: () -> Long) {
 
-    init {
+    @JvmOverloads
+    constructor(expireAfterMs: Long = DEFAULT_EXPIRE_AFTER_MS) : this({ expireAfterMs }) {
         require(expireAfterMs > 0) { "region 过期时间必须为正数" }
     }
 
@@ -127,6 +126,8 @@ class FoliaRegionTickBuffer(
 
     /** 返回尚未过期的已观测 region 明细及按世界加权汇总。 */
     fun snapshot(nowMs: Long): ObservedRegionSnapshot {
+        // 全部区域使用同一份配置；热切换保留原有序列、计数和最后观测时间。
+        val expireAfterMs = retentionMillis()
         val active = regions.values.mapNotNull { region ->
             if (nowMs - region.lastSeenMs > expireAfterMs) {
                 regions.remove(region.internalId, region)

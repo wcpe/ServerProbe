@@ -174,7 +174,8 @@ class FoliaObservedRegionServiceTest {
     }
 
     private fun worldJson(service: FoliaObservedRegionService): JsonObject {
-        val json = BukkitServerStateCollector.collectJson(true, service.worldStatsSnapshot()::get)
+        val snapshot = BukkitServerStateCollector.capture(true, service.worldStatsSnapshot()::get)
+        val json = BukkitServerStateCollector.collectJson(snapshot)
         val state = JsonParser.parseString(json).asJsonObject
         assertFalse(state.has("scheduler"))
         val world = state["worlds"].asJsonObject["items"].asJsonArray.single().asJsonObject

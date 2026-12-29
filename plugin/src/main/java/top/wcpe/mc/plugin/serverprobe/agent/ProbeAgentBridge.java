@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.LongAdder;
  */
 public final class ProbeAgentBridge {
 
-    /** premain/agentmain 执行那一刻的 {@link System#nanoTime()}，作为时间线"相对 premain 偏移"的基准。 */
+    /** premain 的 {@link System#nanoTime()}，仅动态附加诊断时保持为 0。 */
     private static volatile long premainNanos = 0L;
 
     /** JVM 交付的字节码插桩句柄，供内嵌诊断运行时优先复用。 */
@@ -58,10 +58,10 @@ public final class ProbeAgentBridge {
     /**
      * HTTP/TCP 外呼监控开关（运行期常驻，<b>独立于启动窗口</b> {@link #profilingActive}）。
      *
-     * <p>默认开;由插件读取配置后经 {@link #setHttpMonitorEnabled(boolean)} 设定。关闭时所有外呼 hook 入口
+     * <p>默认关闭，由插件读取 debug 配置后经 {@link #setHttpMonitorEnabled(boolean)} 设定。关闭时所有外呼 hook 入口
      * 立即返回(仅多一次 volatile 读),开销可忽略。
      */
-    private static volatile boolean httpMonitorEnabled = true;
+    private static volatile boolean httpMonitorEnabled = false;
 
     /** 外呼记录单调序号:读取侧据此按游标做增量拉取(避免重复打印)。 */
     private static final AtomicLong HTTP_SEQ = new AtomicLong(0L);

@@ -20,8 +20,7 @@ import top.wcpe.taboolib.ioc.annotation.PostConstruct
  * - 历史通道的 `register()` 在注入真实注册中心后确实进入 [AlertChannelRegistry.channels]
  *   (用真实被测对象 + 手动赋值注入字段,避免复刻桩掩盖语义缺口)。
  *
- * 注:仅历史通道可在此直接调用 `register()`——日志/Webhook 通道的注册读取 `ProbeConfig`,
- * 裸单测无配置后端,故对它们只断言入口存在。
+ * 日志与 Webhook 开关在事件发送时读取，因此即使启动时未启用也需要注册。
  */
 class AlertHistoryChannelTest {
 
@@ -42,6 +41,16 @@ class AlertHistoryChannelTest {
                 "${type.simpleName} 缺少 @PostConstruct 自注册入口:注册中心不做类型扫描,不注册则该通道收不到任何告警",
             )
         }
+    }
+
+    @Test
+    fun `日志与 Webhook 通道在读取任何配置之前就可注册`() {
+        val channels = AlertChannelRegistry()
+        val log = LogAlertChannel().apply { registry = channels }
+        val webhook = WebhookAlertChannel().apply { registry = channels }
+        log.register()
+        webhook.register()
+        assertTrue(channels.channels.containsAll(listOf(log, webhook)))
     }
 
     /** 注入真实注册中心后调用 register,通道自身必须进入广播清单(不注册=事件到不了)。 */

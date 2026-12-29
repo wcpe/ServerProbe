@@ -23,14 +23,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * 1. **枚举**：经 `ThreadedRegionizer.computeForAllRegions`（readLock 保护，任意线程安全，
  *    与官方 `/tps` 命令同口径）枚举所有世界的全部 region；
- * 2. **权威数据**：直接读 `RegionScheduleHandle.getTickReport1m/5s` 的 `TickData`（per-region
+ * 2. **权威数据**：从原生 1 分钟 `TickData` 快照生成报告（per-region
  *    TPS/MSPT 分位段 + utilisation，Folia 官方 server health 口径），不再手工计时；
  * 3. **实体/玩家/区块数**：读 `RegionStats`（async-safe，每 tick 刷新），同时按世界汇总供
  *    世界采集器替代硬编码的 -1。
  *
  * ## 线程模型
- * 枚举由独立守护线程周期执行（`computeForAllRegions`/`getTickReport*`/`RegionStats` 均线程安全，
- * 无需占用任何 region 线程或主线程）。聚合结果写入 [FoliaRegionTickBuffer]，
+ * 独立守护线程枚举区域，释放枚举锁后读取中心区块。原生 tick 窗口在句柄锁内复制，
+ * 排序和报告生成在锁外执行。聚合结果写入 [FoliaRegionTickBuffer]，
  * 采集线程经 [snapshot] 读取 `@Volatile` 缓存。
  *
  * ## 降级
@@ -68,9 +68,9 @@ class FoliaObservedRegionService {
         if (!Folia.isFolia) {
             return
         }
-        buffer = FoliaRegionTickBuffer(
-            expireAfterMs = ProbeConfig.foliaObservedRegionExpireSeconds() * MILLIS_PER_SECOND
-        )
+        buffer = FoliaRegionTickBuffer {
+            TimeUnit.SECONDS.toMillis(ProbeConfig.foliaObservedRegionExpireSeconds())
+        }
         // 装配读取器：实现类在独立子模块（Java 17 编译，只在 Folia 上加载）。
         // 装配失败不阻断——region 指标是增强信息，取不到不影响探针本体。
         val loaded = FoliaRegionReaderLoader.load()
@@ -208,8 +208,6 @@ class FoliaObservedRegionService {
     }
 
     private companion object {
-        private const val MILLIS_PER_SECOND = 1_000L
-
         /** 枚举采样周期（毫秒）。region 统计每 tick 刷新，1s 周期足够捕捉变化且开销可控。 */
         private const val SAMPLE_PERIOD_MS = 1_000L
 

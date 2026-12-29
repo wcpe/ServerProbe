@@ -1,8 +1,11 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.forensics
 
 import io.netty.channel.Channel
-import org.junit.jupiter.api.Assertions.assertFalse
+import io.netty.channel.ChannelInboundHandlerAdapter
+import io.netty.channel.embedded.EmbeddedChannel
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -11,8 +14,38 @@ import org.junit.jupiter.api.Test
 class BukkitPlayerChannelLocatorTest {
 
     @Test
+    fun useCurrentConnectionEvenWhenAnotherChannelIsCloserToRoot() {
+        val first = EmbeddedChannel()
+        val second = EmbeddedChannel()
+        val firstPlayer = SpigotPlayer(second, PlayerConnection(NetworkManager(first)))
+        val secondPlayer = SpigotPlayer(first, PlayerConnection(NetworkManager(second)))
+
+        assertSame(first, BukkitPlayerChannelLocator.findFromHandle(firstPlayer))
+        assertNull(BukkitPlayerChannelLocator.findFromHandle(SpigotPlayer(first, null)))
+        assertSame(second, BukkitPlayerChannelLocator.findFromHandle(secondPlayer))
+    }
+
+    @Test
+    fun findMojangConnectionDeclaredOnCommonListener() {
+        val channel = EmbeddedChannel()
+        val player = MojangPlayer(EmbeddedChannel(), ServerGamePacketListenerImpl(Connection(channel)))
+
+        assertSame(channel, BukkitPlayerChannelLocator.findFromHandle(player))
+    }
+
+    @Test
+    fun recoverWhenCachedPathNoLongerMatchesThisInstance() {
+        val channel = EmbeddedChannel()
+        val other = EmbeddedChannel()
+        assertSame(channel, BukkitPlayerChannelLocator.findFromHandle(Root(LevelOne(channel))))
+        assertSame(other, BukkitPlayerChannelLocator.findFromHandle(Root(LevelTwo(LevelThree(other)))))
+        assertNull(BukkitPlayerChannelLocator.findFromHandle(Root(LevelTwo(LevelThree(Any())))))
+        assertSame(channel, BukkitPlayerChannelLocator.findFromHandle(Root(LevelOne(channel))))
+    }
+
+    @Test
     fun findChannelBeyondLegacyGraphBudget() {
-        val channel = TestChannel()
+        val channel = EmbeddedChannel()
         val root = Root(LevelOne(LevelTwo(LevelThree(LevelFour(LevelFive(channel))))))
 
         assertSame(channel, BukkitPlayerChannelLocator.findFromHandle(root))
@@ -20,15 +53,17 @@ class BukkitPlayerChannelLocatorTest {
 
     @Test
     fun accessPipelineByStringNameWhenNettyAlsoExposesClassOverloads() {
-        val channel = TestChannel()
+        val channel = EmbeddedChannel()
+        channel.pipeline().addLast("decoder", ChannelInboundHandlerAdapter())
         val pipeline = ChannelPipelineAccess.create(channel)!!
 
-        assertTrue(pipeline.addBefore("decoder", "serverprobe", Any()))
+        assertTrue(pipeline.addBefore("decoder", "serverprobe", ChannelInboundHandlerAdapter()))
         assertTrue(pipeline.contains("serverprobe"))
 
         pipeline.remove(listOf("serverprobe"))
 
         assertFalse(pipeline.contains("serverprobe"))
+        channel.finishAndReleaseAll()
     }
 
     @Test
@@ -45,40 +80,20 @@ class BukkitPlayerChannelLocatorTest {
         assertEquals("serverprobe:test", PluginMessageChannel.resolve(packet))
     }
 
+    private class SpigotPlayer(val unrelated: Channel, val c: PlayerConnection?)
+    private class PlayerConnection(val h: NetworkManager)
+    private class NetworkManager(val m: Channel)
+    private class MojangPlayer(val unrelated: Channel, val listener: ServerGamePacketListenerImpl)
+    private open class CommonListener(val connection: Connection)
+    private class ServerGamePacketListenerImpl(connection: Connection) : CommonListener(connection)
+    private class Connection(val channel: Channel)
+
     private class Root(val child: Any)
     private class LevelOne(val child: Any)
     private class LevelTwo(val child: Any)
     private class LevelThree(val child: Any)
     private class LevelFour(val child: Any)
     private class LevelFive(val channel: Channel)
-    private class TestChannel : Channel {
-        private val nettyPipeline = FakePipeline()
-
-        fun pipeline(): FakePipeline = nettyPipeline
-    }
-
-    private class FakePipeline {
-        private val handlers = linkedMapOf("decoder" to Any())
-
-        fun addBefore(baseName: String, name: String, handler: Any) {
-            check(handlers.containsKey(baseName))
-            handlers[name] = handler
-        }
-
-        fun get(name: String): Any? = handlers[name]
-
-        fun get(type: Class<*>): Any? = handlers.values.firstOrNull { type.isInstance(it) }
-
-        fun remove(name: String) {
-            handlers.remove(name)
-        }
-
-        fun remove(type: Class<*>): Any? = handlers.entries.firstOrNull { type.isInstance(it.value) }
-            ?.let { entry -> handlers.remove(entry.key) }
-
-        fun names(): List<String> = handlers.keys.toList()
-    }
-
     private class PacketPlayInCustomPayload(val payload: Payload)
     private class PacketPlayInCustomPayloadWithAccessor {
         fun a(): Identifier = Identifier()

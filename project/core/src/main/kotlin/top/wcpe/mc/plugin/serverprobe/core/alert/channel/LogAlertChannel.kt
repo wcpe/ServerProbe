@@ -20,25 +20,16 @@ import top.wcpe.taboolib.ioc.annotation.Service
  *
  * 文案为中文日志(日志属运维内部视图,非面向玩家的 i18n 呈现面,故不走语言文件)。
  *
- * 生命周期:作为 IOC [Service] 由容器实例化并注入 [registry];[register] 在依赖注入完成后
- * ([PostConstruct])据 `alert.channels.log`开关决定是否自注册到 [AlertChannelRegistry]。
+ * 通道只注册一次，发送时按当前配置判断。
  */
 @Service
 class LogAlertChannel : AlertChannel {
 
-    /** 告警通道注册中心,用于在初始化完成后自注册。 */
     @Inject
     lateinit var registry: AlertChannelRegistry
 
-    /**
-     * 依赖注入完成后按配置开关自注册。
-     *
-     * 采用 [PostConstruct] 确保 [registry] 已注入;`alert.channels.log`为 false 时不注册,
-     * 引擎广播时自然不含本通道。
-     */
     @PostConstruct
     fun register() {
-        if (!ProbeConfig.alertChannelLog()) return
         registry.register(this)
     }
 
@@ -48,6 +39,7 @@ class LogAlertChannel : AlertChannel {
      * @param event 告警事件(触发或恢复)。
      */
     override fun publish(event: AlertEvent) {
+        if (!ProbeConfig.alertChannelLog()) return
         if (!event.firing) {
             ProbeLogger.info("[告警恢复] ${describe(event)}")
             return

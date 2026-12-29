@@ -18,15 +18,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>{@link #premain(String, Instrumentation)}：JVM 命令行 {@code -javaagent} 启动期调用（首选）。</li>
  *   <li>{@link #agentmain(String, Instrumentation)}：运行期 attach 调用，供诊断组件在 premain 缺失时降级重试。</li>
  * </ul>
- * 二者共用 {@link #bootstrap(Instrumentation)}，并以 {@link #BOOTSTRAPPED} 做<b>幂等保护</b>——
- * 即便 premain 与 agentmain 都触发，bootstrap 也只执行一次。
+ * 仅 premain 启动插桩和采样。agentmain 仅更新诊断句柄，保留已有的启动画像。
  *
  * <p>设计约束：<b>纯 Java</b>，由 system ClassLoader 加载，此时 kotlin stdlib / taboolib / bukkit
  * 均不可用，只能依赖 {@code java.*}、relocate 后的 ASM（{@link StartupProfilingTransformer} 内部）与本包。
  */
 public final class ProbeAgent {
 
-    /** 幂等开关：保证 bootstrap 仅执行一次（premain/agentmain 可能先后触发）。 */
+    /** 幂等开关：保证重复声明 -javaagent 时只初始化一次启动采集。 */
     private static final AtomicBoolean BOOTSTRAPPED = new AtomicBoolean(false);
 
     /**
@@ -53,15 +52,18 @@ public final class ProbeAgent {
     /**
      * 运行期 attach 入口（供诊断组件显式重试）。
      *
+     * <p>Arthas 能从 bootstrap 或 system ClassLoader 读取句柄。动态加载时无需安装启动插桩，
+     * 也不能伪造 premain 时基或重启全线程采样，因为插件就绪时的停采样回调可能早已结束。
+     *
      * @param agentArgs agent 参数（本阶段未使用）
      * @param inst      JVM 提供的字节码插桩接口
      */
     public static void agentmain(String agentArgs, Instrumentation inst) {
-        bootstrap(inst);
+        ProbeAgentBridge.setInstrumentation(inst);
     }
 
     /**
-     * 共用引导逻辑：先把数据桥注入 bootstrap，再记录启动基准并按需注册插件 enable 插桩转换器。
+     * 启动期引导逻辑：先把数据桥注入 bootstrap，再记录启动基准并按需注册插件 enable 插桩转换器。
      *
      * <p>幂等：通过 {@link #BOOTSTRAPPED} 的 CAS 保证仅首次调用真正执行，后续调用直接返回。
      *
@@ -121,7 +123,7 @@ public final class ProbeAgent {
             stackSampler = new StartupStackSampler();
             stackSampler.start();
         } catch (Throwable t) {
-            // 绝不让异常冒泡到 premain/agentmain：仅降级记录，保证 JVM 正常启动。
+            // 绝不让异常冒泡到 premain：仅降级记录，保证 JVM 正常启动。
             System.err.println("[ServerProbe] 启动期 agent 引导失败，已降级（不影响服务器启动）：" + t);
         }
     }

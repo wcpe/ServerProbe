@@ -155,13 +155,14 @@ class PluginScopedMcpToolProvider : McpToolProvider {
     /** `plugin_cpu`:窗口内目标插件的 CPU 归因样本;未启用或零样本时明确降级。 */
     private fun pluginCpu(arguments: JsonObject?): Map<String, Any?> {
         val plugin = requiredRegisteredPlugin(arguments)
-        if (!cpuEnabled()) {
+        val snapshot = cpuSnapshot()
+        if (!cpuEnabled() && snapshot.isEmpty()) {
             return linkedMapOf(
                 "available" to false,
-                "reason" to "运行期 CPU 归因未启用(cpu.enabled=false),请开启后等待采样窗口积累",
+                "reason" to "尚无 CPU 样本，可在控制台执行 /probe cpu sample，或启用 debug 和 cpu.enabled",
             )
         }
-        val samples = cpuSnapshot().filter { it.plugin == plugin }
+        val samples = snapshot.filter { it.plugin == plugin }
         return linkedMapOf(
             "available" to true,
             "samples" to samples.map { sample ->

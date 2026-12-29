@@ -4,10 +4,10 @@ import com.velocitypowered.api.proxy.ProxyServer
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.common.platform.function.server
-import taboolib.common.platform.function.submit
 import top.wcpe.mc.plugin.serverprobe.api.collector.ProxyMetricsCollector
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.ProxyMetrics
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.orchestrator.ReloadableCollectorTask
 import top.wcpe.mc.plugin.serverprobe.core.registry.ProbeRegistry
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
@@ -30,13 +30,18 @@ class VelocityProxyCollector : ProxyMetricsCollector {
 
     /** 周期探测任务与缓存的统一释放边界。 */
     private val lifecycle = VelocityCollectorLifecycle(pingCache)
+    private val pingTask = ReloadableCollectorTask("velocity.ping", ProbeConfig::collectPeriodTicks) {
+        runCatching { pingAllBackends() }
+            .onFailure { ProbeLogger.error("Velocity 代理端子服 ping 任务异常", it) }
+    }
 
     /** Velocity 端注册采集器并启动异步后端探测。 */
     @PostConstruct
     fun register() {
         if (Platform.CURRENT != Platform.VELOCITY) return
         registry.register(this)
-        startPingTask()
+        lifecycle.start(pingTask)
+        pingTask.start()
         ProbeLogger.info("Velocity 代理端采集器已注册(含子服 ping/路由/每玩家 ping)")
     }
 
@@ -45,14 +50,6 @@ class VelocityProxyCollector : ProxyMetricsCollector {
     fun shutdown() {
         lifecycle.close()
         registry.unregister(this)
-    }
-
-    /** 启动受总时限保护的异步后端探测任务。 */
-    private fun startPingTask() {
-        lifecycle.start(submit(period = ProbeConfig.collectPeriodTicks(), async = true) {
-            runCatching { pingAllBackends() }
-                .onFailure { ProbeLogger.error("Velocity 代理端子服 ping 任务异常", it) }
-        })
     }
 
     /** 读取缓存和 Velocity 当前连接，构造通用代理指标。 */
@@ -89,7 +86,7 @@ class VelocityProxyCollector : ProxyMetricsCollector {
         for ((name, pending) in pings) {
             val completed = reachable.getValue(name)
             val ping = if (completed) elapsedMillis(pending.startedNanos) else UNAVAILABLE_PING_MS
-            pingCache[name] = VelocityBackendPing(ping, completed)
+            lifecycle.publish { pingCache[name] = VelocityBackendPing(ping, completed) }
         }
     }
 

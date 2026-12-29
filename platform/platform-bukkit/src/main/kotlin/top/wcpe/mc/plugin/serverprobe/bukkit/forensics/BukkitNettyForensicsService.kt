@@ -4,8 +4,7 @@ import org.bukkit.Bukkit
 import org.bukkit.entity.Player
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
-import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
-import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketCapturePolicy
+import taboolib.common.platform.function.submit
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketForensicsService
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketTrafficAggregator
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketTrafficReport
@@ -35,19 +34,13 @@ class BukkitNettyForensicsService : PacketTrafficSource, BukkitNettyForensicsLif
     @PostEnable
     fun start() {
         if (Platform.CURRENT != Platform.BUKKIT) return
-        // 配置读取前必须有界等待就绪:IOC 装配线程可能跑在 TabooLib 配置注入之前,
-        // 直接读取会把空配置冻结进捕获策略(白名单为空、载荷上限落默认值),且整轮运行不再恢复。
-        ProbeConfig.awaitLoaded()
         channels = BukkitNettyChannelRegistry(
-            recorder = BukkitPacketForensicsRecorder(
-                enqueue = forensics::enqueue,
-                aggregator = aggregator,
-                capturePolicy = capturePolicy(),
-                detailCaptureActive = forensics::isActive,
-            ),
-            maxPayloadBytes = ProbeConfig.networkForensicsMaxPayloadBytes(),
+            recorder = forensics.recorder(aggregator),
             payloadCaptureActive = forensics::isActive,
         )
+        val serverClass = Bukkit.getServer().javaClass
+        val registry = channels
+        submit(async = true) { registry?.warmUp(serverClass) }
         Bukkit.getOnlinePlayers().forEach(::attach)
         traffic.register(this)
         ProbeLogger.info("Bukkit Netty 数据包采集已启用")
@@ -74,10 +67,4 @@ class BukkitNettyForensicsService : PacketTrafficSource, BukkitNettyForensicsLif
         channels?.detachAll()
         channels = null
     }
-
-    private fun capturePolicy(): PacketCapturePolicy = PacketCapturePolicy(
-        ProbeConfig.networkForensicsPayloadPacketTypes(),
-        ProbeConfig.networkForensicsPayloadChannels(),
-        ProbeConfig.networkForensicsMaxPayloadBytes(),
-    )
 }

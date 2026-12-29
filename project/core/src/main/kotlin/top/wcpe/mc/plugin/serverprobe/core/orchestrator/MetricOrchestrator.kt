@@ -1,8 +1,6 @@
 package top.wcpe.mc.plugin.serverprobe.core.orchestrator
 
 import taboolib.common.platform.Platform
-import taboolib.common.platform.function.submit
-import taboolib.common.platform.service.PlatformExecutor
 import top.wcpe.mc.plugin.serverprobe.api.enums.ProbePlatform
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.MetricSnapshot
 import top.wcpe.mc.plugin.serverprobe.api.store.MetricStore
@@ -54,17 +52,9 @@ class MetricOrchestrator {
     @Volatile
     private var latest: MetricSnapshot? = null
 
-    /** 定时采集任务句柄;未启动或已停止时为 null。 */
-    private var task: PlatformExecutor.PlatformTask? = null
-
-    /**
-     * 采集调度是否在运行（FR-44 自检的 `collectorAlive`）。
-     *
-     * 由采集线程外的调用方（桥的读线程）读取，故 `@Volatile`。语义是"定时采集任务已提交且未被取消"，
-     * 而不是"最近一次采集成功"——后者由 `metricProducible` 那一项负责判定，两项刻意不重复。
-     */
-    @Volatile
-    private var running = false
+    private val task = ReloadableCollectorTask("metrics.collect", ProbeConfig::collectPeriodTicks) {
+        runCatching { collect() }.onFailure { ProbeLogger.error("指标采集失败", it) }
+    }
 
     /**
      * 获取最新一份指标快照。
@@ -78,7 +68,7 @@ class MetricOrchestrator {
      *
      * @return true 表示定时采集任务已启动且尚未停止。
      */
-    fun isRunning(): Boolean = running
+    fun isRunning(): Boolean = task.isRunning()
 
     /**
      * 启动定时采集。
@@ -88,12 +78,7 @@ class MetricOrchestrator {
      */
     @PostEnable
     fun start() {
-        // 幂等保护:若被重复回调,先取消旧任务避免句柄泄漏
-        task?.cancel()
-        task = submit(period = ProbeConfig.collectPeriodTicks(), async = true) {
-            runCatching { collect() }.onFailure { ProbeLogger.error("指标采集失败", it) }
-        }
-        running = true
+        task.start()
         ProbeLogger.info("已启动定时采集")
     }
 
@@ -104,8 +89,7 @@ class MetricOrchestrator {
      */
     @PreDestroy
     fun stop() {
-        task?.cancel()
-        running = false
+        task.cancel()
         ProbeLogger.info("已停止定时采集")
     }
 

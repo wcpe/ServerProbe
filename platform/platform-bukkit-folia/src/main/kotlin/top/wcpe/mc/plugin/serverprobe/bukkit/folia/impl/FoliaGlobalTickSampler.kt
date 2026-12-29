@@ -60,16 +60,15 @@ class FoliaGlobalTickSampler(
     /**
      * 读取 global region 三个窗口的 TickData 并组装采样结果。
      *
-     * 每次采样都重新取得 handle，不缓存可能随服务端生命周期替换的句柄；服务端
-     * `getTickReport*` 自带 `synchronized(this)` 保护，因此这里不再包裹额外锁。
+     * 每次采样都重新取得 handle，不缓存可能随服务端生命周期替换的句柄；锁内复制窗口，锁外排序。
      */
     private fun sampleGlobalRegion(): TickSample {
         val handle: TickRegionScheduler.RegionScheduleHandle = RegionizedServer.getGlobalTickData()
         val nowNanos = System.nanoTime()
         // 窗口内无数据时返回 null（正常瞬态，如服务器刚启动）：按 null 传播给 tpsOf/msptOf 处理。
-        val report1m: TickData.TickReportData? = handle.getTickReport1m(nowNanos)
-        val report5m: TickData.TickReportData? = handle.getTickReport5m(nowNanos)
-        val report15m: TickData.TickReportData? = handle.getTickReport15m(nowNanos)
+        val report1m: TickData.TickReportData? = FoliaTickReports.report(handle, FoliaTickReports.Window.ONE, nowNanos)
+        val report5m: TickData.TickReportData? = FoliaTickReports.report(handle, FoliaTickReports.Window.FIVE, nowNanos)
+        val report15m: TickData.TickReportData? = FoliaTickReports.report(handle, FoliaTickReports.Window.FIFTEEN, nowNanos)
         val worstSegments = report1m?.timePerTickData()?.let { data ->
             FoliaWorstSegmentAdapter.normalize(
                 data.segment5PercentWorst(),

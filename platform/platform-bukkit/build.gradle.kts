@@ -48,6 +48,7 @@ dependencies {
     testImplementation("org.ow2.asm:asm-commons:9.11.1")
     // 取证读取器单测直接验证服务端同版本的缓冲区读指针、引用计数与分块复用。
     testImplementation("io.netty:netty-buffer:4.1.82.Final")
+    testImplementation("io.netty:netty-transport:4.2.22.Final")
     // 平台事件监听的测试要构造真实 Bukkit 事件对象交给监听器（不用反射碰私有字段）。
     testImplementation("ink.ptms.core:v12004:12004:universal")
     // universal 里的 org.bukkit 类在初始化时依赖 guava（NamespacedKey/Preconditions），

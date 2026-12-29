@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import top.wcpe.mc.plugin.serverprobe.api.bridge.BridgeCommandResult
+import top.wcpe.mc.plugin.serverprobe.core.config.ConfigPushPayload
 import top.wcpe.mc.plugin.serverprobe.core.config.ManagedConfigStore
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneRuntime
@@ -179,6 +180,24 @@ class BridgeClientCommandTest {
 
         assertTrue(received.contains("\"configVersion\":7"), "动作应拿到编码后的载荷,实际:$received")
         assertTrue(received.contains("\"debug\":true"), "嵌套取值不得丢失,实际:$received")
+    }
+
+    @Test
+    fun `托管热重载保留原始嵌套对象中的点分键及布尔类型`() {
+        val raw = """{"type":"command","domain":"core","action":"config_push","payload":{
+            "baseVersion":1,"configVersion":2,"values":{"cpu.enabled":false,"cpu.sample-period-ticks":40}
+        }}"""
+        val fields = mapOf(
+            "type" to "command",
+            "action" to "config_push",
+            "payload" to mapOf("values" to mapOf("cpu.enabled" to null)),
+        )
+        val command = requireNotNull(BridgeKernel.toCommand(testJsonObject(fields), raw))
+        val payload = ConfigPushPayload.parse(command.payload)
+        assertEquals(false, payload.values["cpu.enabled"])
+        assertEquals(40L, payload.values["cpu.sample-period-ticks"])
+        val explicit = testJsonObject(fields + ("payloadJson" to "{}"))
+        assertEquals("{}", BridgeKernel.toCommand(explicit, raw)?.payload)
     }
 
     /** `payloadJson`（既有业务命令约定）优先，且不受新增的 `payload` 分支影响。 */

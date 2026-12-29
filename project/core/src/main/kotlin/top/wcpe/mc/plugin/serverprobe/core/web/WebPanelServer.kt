@@ -7,10 +7,10 @@ import top.wcpe.mc.plugin.serverprobe.api.ProbeReadApi
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneModeService
 import top.wcpe.mc.plugin.serverprobe.core.control.LocalListenerGate
-import top.wcpe.mc.plugin.serverprobe.core.control.LocalListenerLauncher
+import top.wcpe.mc.plugin.serverprobe.core.net.HttpBinding
 import top.wcpe.mc.plugin.serverprobe.core.net.HttpListenerFactory
 import top.wcpe.mc.plugin.serverprobe.core.net.JdkHttpListenerFactory
-import top.wcpe.mc.plugin.serverprobe.core.net.LocalHttpListener
+import top.wcpe.mc.plugin.serverprobe.core.net.ReloadableHttpListener
 import top.wcpe.mc.plugin.serverprobe.core.net.httpWorkers
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
@@ -63,110 +63,38 @@ class WebPanelServer {
      */
     internal var listenerFactory: HttpListenerFactory = JdkHttpListenerFactory { httpWorkers("ServerProbe-Web") }
 
-    /** 运行中的监听句柄;未开启、托管模式或起服失败时为 null。 */
-    @Volatile
-    private var server: LocalHttpListener? = null
+    private val listener = ReloadableHttpListener(
+        LocalListenerGate.Surface.WEB,
+        "Web 面板",
+        settings = {
+            if (!ProbeConfig.webEnabled()) null else HttpBinding(
+                ProbeConfig.webHost(), ProbeConfig.webPort(), ProbeConfig.webToken(), ProbeConfig.webAllowedIps(),
+            )
+        },
+        configure = ::configure,
+    )
 
-    /** 是否已进入停止流程:防止"stop 先到、bind 后到"时泄漏一个不该存在的监听。 */
-    @Volatile
-    private var stopping = false
-
-    /** bind/stop 的串行化锁。 */
-    private val bindLock = Any()
-
-    /**
-     * 启动 Web 面板。
-     *
-     * 配置开关关闭则跳过;否则起后台线程**等托管模式判定**,只有独立模式才真正 bind。
-     * 配置读取与判定都在后台线程（主线程零阻塞），且先等配置就绪——否则可能读到尚未注入的默认值而误跳过。
-     */
     @PostEnable
-    fun start() {
-        stopping = false
-        // 托管模式下必须零监听:先等模式判定,再在后台线程里决定是否 bind
-        LocalListenerLauncher(LocalListenerGate.Surface.WEB, awaitDecision = { modeService.awaitReady(it) })
-            .launch {
-                if (!ProbeConfig.awaitLoaded()) {
-                    ProbeLogger.warn("Web 面板等待配置就绪超时，将按当前可见值判断 web.enabled")
-                }
-                if (!runCatching { ProbeConfig.webEnabled() }.getOrDefault(false)) {
-                    ProbeLogger.info("Web 面板未开启(web.enabled=false),已跳过")
-                    return@launch
-                }
-                bindIfStandalone()
-            }
-    }
+    fun start() = listener.start(modeService::awaitReady, ::reconfigure)
 
-    /**
-     * 停止 Web 面板。
-     *
-     * 在容器关闭时由 `@PreDestroy` 回调触发,释放底层监听与线程池。
-     */
     @PreDestroy
-    fun stop() {
-        stopping = true
-        LocalListenerGate.unregisterBound(LocalListenerGate.Surface.WEB)
-        synchronized(bindLock) { stopQuietly() }
-        ProbeLogger.info("Web 面板已停止")
-    }
+    fun stop() = listener.stop()
 
-    /**
-     * bind 的唯一入口:先过托管闸门,再按配置起服。
-     *
-     * 托管模式在此直接返回,**绝不创建监听器**;独立模式行为与改造前一致。内部可见以便单测断言"未 bind"。
-     */
-    internal fun bindIfStandalone() {
-        // 判断依据是运行模式而非配置值:本地遗留的 web.enabled=true 不作数
-        if (!LocalListenerGate.allows(LocalListenerGate.Surface.WEB)) {
-            return
-        }
-        val host = ProbeConfig.webHost()
-        val port = ProbeConfig.webPort()
-        synchronized(bindLock) {
-            // stop 已先到:不再 bind,避免留下无人关闭的监听
-            if (stopping) {
-                return
-            }
-            stopQuietly()
-            // 起服失败需广捕兜底:探针绝不成为事故源,任何异常只降级跳过,故 catch(Exception) 有意为之。
-            @Suppress("TooGenericExceptionCaught")
-            try {
-                server = listenerFactory.bind(InetSocketAddress(host, port), 0) { httpServer -> configure(httpServer) }
-                // 登记回撤动作：若托管模式在 bind 之后才落定，由闸门在 publish 时把它关掉。
-                // 返回 false 表示回撤已经发生（本次登记晚于回撤）——必须当场关掉，不得谎报“已启动”。
-                val kept = LocalListenerGate.registerBound(LocalListenerGate.Surface.WEB) {
-                    synchronized(bindLock) { stopQuietly() }
-                }
-                if (!kept) {
-                    stopQuietly()
-                    return
-                }
-                ProbeLogger.info("Web 面板已启动,监听 $host:$port(/、/startup、/history、/network-forensics)")
-            } catch (e: Exception) {
-                // 起服失败静默降级:探针绝不成为事故源
-                ProbeLogger.warn("Web 面板启动失败($host:$port),已降级跳过:${e.message}(若端口被占用请改 web.port 后重试)")
-            }
-        }
-    }
+    fun reconfigure() = listener.reconfigure(listenerFactory)
+
+    internal fun bindIfStandalone() = reconfigure()
 
     /**
      * 挂载各页面处理器(在 `HttpServer.create` 之后、`start` 之前执行)。
      *
      * @param httpServer JDK HTTP 服务实例。
      */
-    private fun configure(httpServer: HttpServer) {
-        val handler = PanelHandler(readApi, ProbeConfig.webToken(), ProbeConfig.webAllowedIps())
+    private fun configure(httpServer: HttpServer, binding: HttpBinding) {
+        val handler = PanelHandler(readApi, binding.token, binding.allowedIps)
         httpServer.createContext(ROOT_PATH, handler)
         httpServer.createContext(STARTUP_PATH, handler)
         httpServer.createContext(HISTORY_PATH, handler)
         httpServer.createContext(NETWORK_FORENSICS_PATH, handler)
-    }
-
-    /** 安静地停止当前监听(若有),供 [bindIfStandalone] 幂等保护与 [stop] 复用。 */
-    private fun stopQuietly() {
-        val current = server ?: return
-        runCatching { current.stop() }
-        server = null
     }
 
     private companion object {

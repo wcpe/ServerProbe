@@ -42,10 +42,22 @@ class NettyForensicsDebugLogger(
 class NettyPacketForensicsRecorder(
     private val enqueue: (PacketForensicsObservation) -> Boolean,
     private val aggregator: PacketTrafficAggregator,
-    private val capturePolicy: PacketCapturePolicy,
+    private val capturePolicy: () -> PacketCapturePolicy,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val detailCaptureActive: () -> Boolean = { true },
 ) {
+
+    /** 固定策略的调用方保留原有构造方式。 */
+    constructor(
+        enqueue: (PacketForensicsObservation) -> Boolean,
+        aggregator: PacketTrafficAggregator,
+        capturePolicy: PacketCapturePolicy,
+        nowMs: () -> Long = System::currentTimeMillis,
+        detailCaptureActive: () -> Boolean = { true },
+    ) : this(enqueue, aggregator, { capturePolicy }, nowMs, detailCaptureActive)
+
+    /** 读取原始包时就限制候选字节数，实际入队前再以最新白名单和上限裁决。 */
+    val maxPayloadBytes: Int get() = capturePolicy().maxPayloadBytes
 
     /** 只允许明细开启时读取当前实例的频道。 */
     internal fun canCaptureDetails(): Boolean = detailCaptureActive()
@@ -75,7 +87,7 @@ class NettyPacketForensicsRecorder(
                 ip = identity.ip,
                 packetType = packetType,
                 channel = channel,
-                payload = capturePolicy.capture(
+                payload = capturePolicy().capture(
                     packetType,
                     channel,
                     raw.originalLength,
@@ -181,7 +193,7 @@ class ReflectiveNettyForensicsRegistry(
     private val decoderHandlerName: String,
     private val encoderHandlerName: String,
     private val recorder: NettyPacketForensicsRecorder,
-    private val maxPayloadBytes: Int,
+    private val maxPayloadBytes: Int = Int.MAX_VALUE,
     private val debug: NettyForensicsDebugLogger? = null,
     /**
      * 处理器工厂；为空时退回 Proxy + 反射转发（历史行为）。
@@ -280,11 +292,12 @@ class ReflectiveNettyForensicsRegistry(
         runCatching {
             val reader = byteBufReader
             if (payloadCaptureActive()) {
+                val limit = minOf(maxPayloadBytes, recorder.maxPayloadBytes)
                 // 平台模块注入直连读取器时零反射；未注入时退回 core 内的反射实现（已优化缓存）
                 if (reader != null) {
-                    reader.read(message, platformId, direction, maxPayloadBytes)
+                    reader.read(message, platformId, direction, limit)
                 } else {
-                    ReflectiveNettyByteBufReader.read(message, platformId, direction, maxPayloadBytes)
+                    ReflectiveNettyByteBufReader.read(message, platformId, direction, limit)
                 }
             } else if (reader != null) {
                 reader.readLightweight(message, platformId, direction)

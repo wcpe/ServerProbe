@@ -4,10 +4,7 @@ import net.md_5.bungee.api.ProxyServer
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.common.platform.function.server
-import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
-import top.wcpe.mc.plugin.serverprobe.core.forensics.NettyPacketForensicsRecorder
 import top.wcpe.mc.plugin.serverprobe.core.forensics.NettyForensicsDebugLogger
-import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketCapturePolicy
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketForensicsService
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketTrafficAggregator
 import top.wcpe.mc.plugin.serverprobe.core.forensics.PacketTrafficReport
@@ -39,21 +36,12 @@ class BungeeNettyForensicsService : PacketTrafficSource, BungeeNettyForensicsLif
     @PostEnable
     fun start() {
         if (Platform.CURRENT != Platform.BUNGEE) return
-        // 配置读取前必须有界等待就绪:IOC 装配线程可能跑在 TabooLib 配置注入之前,
-        // 直接读取会把空配置冻结进捕获策略(白名单为空、载荷上限落默认值),且整轮运行不再恢复。
-        ProbeConfig.awaitLoaded()
         channels = ReflectiveNettyForensicsRegistry(
             platformId = PLATFORM_ID,
             channelGetterPath = listOf("getCh", "getHandle"),
             decoderHandlerName = PACKET_DECODER,
             encoderHandlerName = PACKET_ENCODER,
-            recorder = NettyPacketForensicsRecorder(
-                enqueue = forensics::enqueue,
-                aggregator = aggregator,
-                capturePolicy = capturePolicy(),
-                detailCaptureActive = forensics::isActive,
-            ),
-            maxPayloadBytes = ProbeConfig.networkForensicsMaxPayloadBytes(),
+            recorder = forensics.recorder(aggregator),
             debug = NettyForensicsDebugLogger({ ProbeLogger.debugEnabled }, ProbeLogger::debug),
             // 直连 Netty：代理端承载全部玩家流量，逐包反射转发的固定开销随在线人数线性放大
             handlerFactory = BungeeForensicsHandlerFactory,
@@ -88,12 +76,6 @@ class BungeeNettyForensicsService : PacketTrafficSource, BungeeNettyForensicsLif
     }
 
     private fun identityOf(player: Any) = ReflectiveNettyPacketIdentity.resolve(player, "getName", "getSocketAddress")
-
-    private fun capturePolicy(): PacketCapturePolicy = PacketCapturePolicy(
-        ProbeConfig.networkForensicsPayloadPacketTypes(),
-        ProbeConfig.networkForensicsPayloadChannels(),
-        ProbeConfig.networkForensicsMaxPayloadBytes(),
-    )
 
     private companion object {
         private const val PLATFORM_ID = "bungee"

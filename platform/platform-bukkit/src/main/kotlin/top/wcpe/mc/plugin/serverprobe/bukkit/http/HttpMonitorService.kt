@@ -1,17 +1,17 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.http
 
 import org.bukkit.Bukkit
-import org.bukkit.event.server.ServerLoadEvent
+import taboolib.common.LifeCycle
+import taboolib.common.platform.Awake
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
-import taboolib.common.platform.event.SubscribeEvent
 import taboolib.common.platform.function.getDataFolder
-import taboolib.common.platform.function.submit
 import top.wcpe.mc.plugin.serverprobe.api.model.diagnostics.HttpCall
 import top.wcpe.mc.plugin.serverprobe.core.agent.AgentDataReader
 import top.wcpe.mc.plugin.serverprobe.core.agent.HttpCallAttributor
 import top.wcpe.mc.plugin.serverprobe.core.agent.HttpCallStore
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.orchestrator.ReloadableCollectorTask
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import java.io.File
@@ -19,7 +19,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 
 /**
- * HTTP/TCP 外呼监控服务(M5,运行期常驻;Bukkit 端)。
+ * HTTP/TCP 外呼监控服务（运行期按调试开关启停）。
  *
  * 启动 agent 在 `HttpURLConnection.getInputStream` / `Socket.connect`处插桩,把外呼记录写入 agent 侧有界缓冲;
  * 本服务在服务器就绪后周期性**增量拉取**这些记录,据调用栈**归因到触发的插件**,然后:
@@ -27,8 +27,7 @@ import java.util.Date
  * - 追加落盘到 `data/http/`(可配关闭);
  * - 写入 [HttpCallStore] 供 `/probe http`回看。
  *
- * **未挂载 agent**:[AgentDataReader.readHttpCallsSince] 返回空,各环节自然空转,无副作用。
- * **形态**:`object` + `@SubscribeEvent`(TabooLib 要求事件宿主为 object);`@Inject`由 IOC 注入。
+ * 未挂载启动 agent 时不启动周期拉取。动态附加的诊断句柄没有外呼插桩。
  */
 @PlatformSide(Platform.BUKKIT)
 object HttpMonitorService {
@@ -40,20 +39,18 @@ object HttpMonitorService {
     /** 增量拉取游标:已读到的最大序号。 */
     private var lastSeq = 0L
 
-    /** 是否打印控制台日志(就绪时从配置读入)。 */
-    private var logToConsole = true
+    private data class Settings(
+        val logToConsole: Boolean,
+        val logHeaders: Boolean,
+        val fileEnabled: Boolean,
+        val retentionDays: Int,
+        val archiveDays: Int,
+    )
 
-    /** 日志是否含请求头。 */
-    private var logHeaders = false
+    @Volatile
+    private var settings: Settings? = null
 
-    /** 是否落盘外呼明细。 */
-    private var fileEnabled = true
-
-    /** 外呼 .log 原始保留天数(过期 gzip 归档)。 */
-    private var fileRetentionDays = 7
-
-    /** 外呼 gzip 归档保留天数(0=过期直接删除)。 */
-    private var fileArchiveDays = 30
+    private val task = ReloadableCollectorTask("http-monitor", ::applySettings, collect = ::drainOnce)
 
     /** 外呼日志清理的当日豁免游标。 */
     private var lastPruneDay: java.time.LocalDate? = null
@@ -70,41 +67,46 @@ object HttpMonitorService {
     @Volatile
     private var cachedPluginCount = -1
 
-    /**
-     * 服务器就绪后启动外呼监控拉取循环(仅 [ServerLoadEvent.LoadType.STARTUP])。
-     *
-     * 读配置:把开关同步给 agent;按配置容量初始化缓冲;按配置周期起一个异步重复任务增量拉取并呈现。
-     * agent 默认即开始记录(覆盖启动期外呼,如 TabooLib 下载),首次拉取会把这段积压一并补出。
-     *
-     * @param event 服务器加载事件。
-     */
-    @SubscribeEvent
-    fun onServerLoad(event: ServerLoadEvent) {
-        if (event.type != ServerLoadEvent.LoadType.STARTUP) {
-            return
-        }
-        val enabled = ProbeConfig.httpMonitorEnabled()
-        // 把开关同步到 agent:关闭则 agent hook 立即返回不记录
-        AgentDataReader.setHttpMonitorEnabled(enabled)
+    /** 首 tick 挂载配置钩子，兼容没有 ServerLoadEvent 的旧版 Bukkit。 */
+    @Awake(LifeCycle.ACTIVE)
+    fun start() {
+        if (Platform.CURRENT == Platform.BUKKIT) task.start()
+    }
+
+    @Awake(LifeCycle.DISABLE)
+    fun stop() {
+        if (Platform.CURRENT != Platform.BUKKIT) return
+        task.cancel()
+        settings = null
+        AgentDataReader.setHttpMonitorEnabled(false)
+    }
+
+    /** 每次重载同步 agent 和展示开关，仅周期变化或开关切换才替换任务。 */
+    private fun applySettings(): Long? {
+        val enabled = ProbeConfig.httpMonitorEnabled() && AgentDataReader.hasStartupAgent()
         if (!enabled) {
-            return
+            settings = null
+            AgentDataReader.setHttpMonitorEnabled(false)
+            return null
         }
-        logToConsole = ProbeConfig.httpMonitorLogToConsole()
-        logHeaders = ProbeConfig.httpMonitorLogHeaders()
-        fileEnabled = ProbeConfig.httpMonitorFileEnabled()
-        fileRetentionDays = ProbeConfig.httpMonitorFileRetentionDays()
-        fileArchiveDays = ProbeConfig.httpMonitorFileArchiveDays()
+        val next = Settings(
+            ProbeConfig.httpMonitorLogToConsole(),
+            ProbeConfig.httpMonitorLogHeaders(),
+            ProbeConfig.httpMonitorFileEnabled(),
+            ProbeConfig.httpMonitorFileRetentionDays(),
+            ProbeConfig.httpMonitorFileArchiveDays(),
+        )
         store.configure(ProbeConfig.httpMonitorRecentCapacity())
-        val period = ProbeConfig.httpMonitorDrainPeriodTicks()
-        // 异步重复任务:读盘/网络无关的轻量拉取 + 日志/落盘,均不在主线程
-        submit(period = period, async = true) { drainOnce() }
-        ProbeLogger.info("外呼监控已启用(拉取周期 ${period} ticks,控制台日志=$logToConsole,落盘=$fileEnabled)")
+        if (settings != next) settings = next
+        AgentDataReader.setHttpMonitorEnabled(true)
+        return ProbeConfig.httpMonitorDrainPeriodTicks()
     }
 
     /**
      * 拉取一轮新外呼记录并呈现(归因 + 日志 + 落盘 + 入缓冲)。失败静默降级,绝不影响业务。
      */
     private fun drainOnce() {
+        val policy = settings ?: return
         runCatching {
             val (calls, newSeq) = AgentDataReader.readHttpCallsSince(lastSeq)
             if (calls.isEmpty()) {
@@ -113,16 +115,17 @@ object HttpMonitorService {
             lastSeq = newSeq
             ensureCache()
             calls.forEach { raw ->
+                if (settings !== policy) return@runCatching
                 val plugin = HttpCallAttributor
                     .attribute(raw, cachedLoaderHashes, cachedPrefixes)
                     .ifEmpty { UNKNOWN_PLUGIN }
                 val call = raw.toBuilder().plugin(plugin).build()
                 store.add(call)
-                if (logToConsole) {
-                    ProbeLogger.info(formatLine(call))
+                if (policy.logToConsole) {
+                    ProbeLogger.info(formatLine(call, policy.logHeaders))
                 }
-                if (fileEnabled) {
-                    appendFile(call)
+                if (policy.fileEnabled) {
+                    appendFile(call, policy)
                 }
             }
         }.onFailure { ProbeLogger.warn("外呼监控拉取失败,跳过本轮:${it.message}") }
@@ -155,7 +158,7 @@ object HttpMonitorService {
      * @param c 已归因的外呼记录。
      * @return 日志行。
      */
-    private fun formatLine(c: HttpCall): String {
+    private fun formatLine(c: HttpCall, logHeaders: Boolean): String {
         val code = when {
             c.responseCode >= 0 -> c.responseCode.toString()
             c.error -> "ERR"
@@ -173,11 +176,11 @@ object HttpMonitorService {
     }
 
     /** 追加一条外呼明细到 `data/http/http-<日期>.log`(制表符分隔)。失败静默。 */
-    private fun appendFile(c: HttpCall) {
+    private fun appendFile(c: HttpCall, policy: Settings) {
         runCatching {
             val dir = File(getDataFolder(), "http")
             dir.mkdirs()
-            pruneIfDayChanged(dir)
+            pruneIfDayChanged(dir, policy)
             val now = Date()
             val file = File(dir, "http-${DATE_FMT.format(now)}.log")
             val line = "${TS_FMT.format(now)}\t[${c.plugin}]\t${c.method}\t${c.host}\t${c.responseCode}\t" +
@@ -187,13 +190,13 @@ object HttpMonitorService {
     }
 
     /** 外呼日志清理每天至多一次(按日分桶文件,过期 gzip 归档,归档超期删除)。 */
-    private fun pruneIfDayChanged(dir: File) {
+    private fun pruneIfDayChanged(dir: File, policy: Settings) {
         val today = java.time.LocalDate.now()
         if (lastPruneDay == today) {
             return
         }
         lastPruneDay = today
-        HttpLogFilePruner.prune(dir, today, fileRetentionDays, fileArchiveDays)
+        HttpLogFilePruner.prune(dir, today, policy.retentionDays, policy.archiveDays)
     }
 
     /** 是否"应用层"帧(排除 JDK/JVM 帧),用于挑选日志里的触发处。 */

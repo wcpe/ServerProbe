@@ -12,6 +12,7 @@ import org.bukkit.event.player.PlayerQuitEvent
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.common.platform.function.submit
+import taboolib.platform.submitAtEntity
 import top.wcpe.mc.plugin.serverprobe.core.mcp.BoundedEventRing
 import top.wcpe.mc.plugin.serverprobe.core.mcp.InventorySummary
 import top.wcpe.mc.plugin.serverprobe.core.mcp.PlayerActivityEvent
@@ -27,8 +28,7 @@ import java.util.UUID
 /**
  * Bukkit 在线玩家诊断实现。
  *
- * - 主线程周期刷新在线玩家摘要到 [cache]（避免 MCP 请求线程直读 Bukkit）；
- *   单周期刷新上限 [CACHE_PLAYER_LIMIT]，超出截断标记。
+ * - 全局线程周期枚举在线玩家，由 [PlayerDiagnosticsRefresh] 分批在各玩家归属线程上读取摘要。
  * - 背包摘要仅 Material/数量/槽位，**不读 NBT**（隐私与开销）。
  * - 事件时间线来自 [PlayerJoinEvent]/[PlayerQuitEvent]/[AsyncPlayerChatEvent]/[PlayerChangedWorldEvent]，
  *   写入有界环形缓冲 [BoundedEventRing]，按玩家 UUID 过滤。
@@ -38,9 +38,11 @@ import java.util.UUID
 @PlatformSide(Platform.BUKKIT)
 class BukkitPlayerDiagnosticsProvider : PlayerDiagnosticsProvider, Listener {
 
-    /** 玩家名 → 摘要缓存（主线程写、MCP 线程读）。 */
-    @Volatile
-    private var cache: Map<String, PlayerLookupResult> = emptyMap()
+    private val summaries = PlayerDiagnosticsRefresh<Player>(
+        nextTick = { step -> submit(delay = 1L, async = false) { step() } },
+        owned = { player, read -> submitAtEntity(player, read) },
+        read = { player -> if (Bukkit.getPlayer(player.uniqueId) === player) buildSummary(player) else null },
+    )
 
     /** 最近事件环形缓冲（默认 2000）。 */
     private val eventRing = BoundedEventRing<Pair<UUID, PlayerActivityEvent>>(2000)
@@ -79,29 +81,31 @@ class BukkitPlayerDiagnosticsProvider : PlayerDiagnosticsProvider, Listener {
 
     @PreDestroy
     fun shutdown() {
+        summaries.stop()
         task?.cancel()
     }
 
     override fun lookup(request: PlayerLookupRequest): PlayerLookupResult? {
+        val cache = summaries.cache
         val key = request.name?.lowercase() ?: cache.values.firstOrNull { it.uuid == request.uuid.toString() }?.name?.lowercase()
             ?: return PlayerLookupResult(request.name ?: "", request.uuid?.toString() ?: "", online = false, reason = "玩家不在线")
         val cached = cache[key]
             ?: return PlayerLookupResult(request.name ?: "", request.uuid?.toString() ?: "", online = false, reason = "玩家数据未就绪，稍后重试")
-        return cached
+        // 仅查询时过滤时间线，采样时不逐玩家遍历整个事件缓冲。
+        val uuid = UUID.fromString(cached.uuid)
+        return cached.copy(recentActivity = eventRing.recent(MAX_ACTIVITY) { it.first == uuid }.map { it.second })
     }
 
-    /** 主线程刷新：遍历在线玩家，背包摘要只取 Material/数量/槽位；单周期上限截断。 */
+    /** 全局线程只读取名单。普通 Bukkit 由 submitAtEntity 在主线程直接执行每一批。 */
     private fun refresh() {
         val players = Bukkit.getOnlinePlayers()
-        val limited = players.size > CACHE_PLAYER_LIMIT
-        val sampled = players.take(CACHE_PLAYER_LIMIT)
-        val updated = sampled.mapNotNull { player -> buildSummary(player) }.associateBy { it.name.lowercase() }
-        cache = updated
-        if (limited) ProbeLogger.debug("玩家诊断缓存已达单周期上限 ${CACHE_PLAYER_LIMIT}，已截断")
+        summaries.refresh(players)
+        if (players.size > PlayerDiagnosticsRefresh.PLAYER_LIMIT) ProbeLogger.debug("玩家诊断缓存已达单周期上限，已截断")
     }
 
     private fun buildSummary(player: Player): PlayerLookupResult? = runCatching {
         val location = player.location
+        val inventory = player.inventory
         PlayerLookupResult(
             name = player.name,
             uuid = player.uniqueId.toString(),
@@ -117,24 +121,24 @@ class BukkitPlayerDiagnosticsProvider : PlayerDiagnosticsProvider, Listener {
             foodLevel = player.foodLevel,
             saturation = player.saturation.toDouble(),
             xpLevel = player.level,
-            inventory = player.inventory.contents.mapIndexedNotNull { slot, item ->
+            inventory = inventory.contents.mapIndexedNotNull { slot, item ->
                 item?.let { InventorySummary(it.type.name, it.amount, slot) }
             }.takeIf { it.isNotEmpty() },
             enderChest = player.enderChest.contents.mapIndexedNotNull { slot, item ->
                 item?.let { InventorySummary(it.type.name, it.amount, slot) }
             }.takeIf { it.isNotEmpty() },
-            // `helmet`/`itemInMainHand` 等属性在空槽位返回的是 ItemStack(AIR) 而非 null，
+            // 旧版没有 getItemInMainHand，按当前选中的快捷栏槽位读取主手。
+            // `helmet` 等属性在空槽位可能返回 ItemStack(AIR)，
             // 直接 `?.let` 会把「空气」当成一件装备报出去（实测 slot=4 material=AIR amount=0）。
             // 这里统一按「有数量且非空气」过滤，与 contents 的口径保持一致。
             equipment = listOfNotNull(
-                player.inventory.helmet?.takeIf { it.isUsable() }?.let { InventorySummary(it.type.name, it.amount, 0) },
-                player.inventory.chestplate?.takeIf { it.isUsable() }?.let { InventorySummary(it.type.name, it.amount, 1) },
-                player.inventory.leggings?.takeIf { it.isUsable() }?.let { InventorySummary(it.type.name, it.amount, 2) },
-                player.inventory.boots?.takeIf { it.isUsable() }?.let { InventorySummary(it.type.name, it.amount, 3) },
-                player.inventory.itemInMainHand?.takeIf { it.isUsable() }?.let { InventorySummary(it.type.name, it.amount, 4) },
+                inventory.helmet?.takeIf { it.isUsable() }?.let { InventorySummary(it.type.name, it.amount, 0) },
+                inventory.chestplate?.takeIf { it.isUsable() }?.let { InventorySummary(it.type.name, it.amount, 1) },
+                inventory.leggings?.takeIf { it.isUsable() }?.let { InventorySummary(it.type.name, it.amount, 2) },
+                inventory.boots?.takeIf { it.isUsable() }?.let { InventorySummary(it.type.name, it.amount, 3) },
+                inventory.getItem(inventory.heldItemSlot)?.takeIf { it.isUsable() }?.let { InventorySummary(it.type.name, it.amount, 4) },
             ).takeIf { it.isNotEmpty() },
             chunk = linkedMapOf("x" to (location.blockX shr 4), "z" to (location.blockZ shr 4)),
-            recentActivity = eventRing.recent(MAX_ACTIVITY) { it.first == player.uniqueId }.map { it.second },
         )
     }.getOrNull()
 
@@ -145,6 +149,7 @@ class BukkitPlayerDiagnosticsProvider : PlayerDiagnosticsProvider, Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onQuit(event: PlayerQuitEvent) {
+        summaries.quit(event.player, event.player.name)
         record(event.player.uniqueId, "quit", event.player.name)
     }
 
@@ -163,7 +168,6 @@ class BukkitPlayerDiagnosticsProvider : PlayerDiagnosticsProvider, Listener {
     }
 
     private companion object {
-        const val CACHE_PLAYER_LIMIT = 200
         const val MAX_ACTIVITY = 20
         const val PLUGIN_NAME = "ServerProbe"
         /** 事件监听注册重试上限（20 tick 间隔）。 */

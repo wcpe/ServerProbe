@@ -11,27 +11,30 @@ import top.wcpe.taboolib.ioc.annotation.Service
  * 由只读 API 回看([recent])。作为单例 IOC [Service],写方([MetricOrchestrator])与读方
  * ([ProbeReadApiImpl])经注入共享**同一实例**,从而看到同一份近期历史。
  *
- * 容量取自 [ProbeConfig.historyCapacity],经 `by lazy` **延迟到首次访问时**读取:首次写入发生在
- * 采集任务(编排层 `@PostEnable`后)启动之后,届时 [ProbeConfig] 配置已注入就绪,避免构造期 config 未就绪;
- * 读取异常或值非正时由 [RingBuffer] 的 `require`拦截,故 [resolveCapacity] 对非正值兜底为默认容量。
- *
- * 线程安全完全委托给内部 [RingBuffer](其方法已 `@Synchronized`),本类自身不再加锁。
+ * 每次写入读取当前有效容量，变化时按旧到新顺序迁移最近的记录。只有写方会分配新数组，
+ * 读方始终从已经完整发布的缓冲快照中取数，不需要等待迁移完成。
  */
 @Service
 class MetricSnapshotBuffer {
 
-    /**
-     * 底层环形缓冲;容量经 [ProbeConfig] 延迟解析(见类 KDoc),`by lazy`保证只初始化一次且线程安全。
-     */
-    private val buffer: RingBuffer<MetricSnapshot> by lazy { RingBuffer(resolveCapacity()) }
+    @Volatile
+    private var buffer: RingBuffer<MetricSnapshot>? = null
+    private var capacity = 0
 
-    /**
-     * 记录一份指标快照到近期历史;超出容量时自动滚动覆盖最旧的一份。
-     *
-     * @param snapshot 待记录的指标快照。
-     */
+    /** 只有异步采集写方在此串行化。保持最近的 capacity - 1 条旧记录，为新样本留一个空位。 */
+    @Synchronized
     fun record(snapshot: MetricSnapshot) {
-        buffer.add(snapshot)
+        val nextCapacity = resolveCapacity()
+        val current = buffer
+        if (current != null && nextCapacity == capacity) {
+            current.add(snapshot)
+            return
+        }
+        val next = RingBuffer<MetricSnapshot>(nextCapacity)
+        current?.snapshot(nextCapacity - 1)?.asReversed()?.forEach(next::add)
+        next.add(snapshot)
+        capacity = nextCapacity
+        buffer = next
     }
 
     /**
@@ -40,7 +43,7 @@ class MetricSnapshotBuffer {
      * @param limit 期望返回的最大条数。
      * @return 最近快照列表(新→旧);无数据或 [limit] 非正时为空列表。
      */
-    fun recent(limit: Int): List<MetricSnapshot> = buffer.snapshot(limit)
+    fun recent(limit: Int): List<MetricSnapshot> = buffer?.snapshot(limit) ?: emptyList()
 
     /**
      * 获取缓冲内时间戳不早于 [sinceMs] 的指标快照,按"新 → 旧"顺序返回(M2 扩面)。
@@ -53,7 +56,7 @@ class MetricSnapshotBuffer {
      * @return 不早于 [sinceMs] 的快照列表(新→旧);无满足项时为空列表。
      */
     fun recentSince(sinceMs: Long): List<MetricSnapshot> =
-        buffer.snapshot(buffer.size()).filter { it.timestampMs >= sinceMs }
+        recent(Int.MAX_VALUE).filter { it.timestampMs >= sinceMs }
 
     /**
      * 解析环形缓冲容量:取 [ProbeConfig.historyCapacity],非正时兜底为默认容量(防止 [RingBuffer] 构造抛错)。

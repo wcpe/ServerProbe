@@ -98,6 +98,12 @@ object AgentDataReader {
         }
     }
 
+    /** 只查看启动标记，不为判断外呼采集是否可用而解析整份启动栈。 */
+    fun hasStartupAgent(): Boolean = runCatching {
+        val bridge = resolveAgentClass(BRIDGE_CLASS, initialize = true) ?: return false
+        bridge.invokeLong(GET_PREMAIN_NANOS) > 0L
+    }.getOrDefault(false)
+
     /**
      * 设置 agent 侧 HTTP/TCP 外呼监控开关(由插件读配置后调用)。未挂载/失败静默忽略。
      *

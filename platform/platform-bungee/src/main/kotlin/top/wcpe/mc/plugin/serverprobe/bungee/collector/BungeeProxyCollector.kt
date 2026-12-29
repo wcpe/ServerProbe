@@ -4,21 +4,19 @@ import net.md_5.bungee.api.ProxyServer
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.common.platform.function.server
-import taboolib.common.platform.function.submit
-import taboolib.common.platform.service.PlatformExecutor
 import top.wcpe.mc.plugin.serverprobe.api.collector.ProxyMetricsCollector
 import top.wcpe.mc.plugin.serverprobe.api.model.player.BackendServer
 import top.wcpe.mc.plugin.serverprobe.api.model.player.PlayerPing
 import top.wcpe.mc.plugin.serverprobe.api.model.player.PlayerRoute
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.ProxyMetrics
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.orchestrator.ReloadableCollectorTask
 import top.wcpe.mc.plugin.serverprobe.core.registry.ProbeRegistry
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * BungeeCord 代理端指标采集器。
@@ -48,14 +46,14 @@ class BungeeProxyCollector : ProxyMetricsCollector {
     @Inject
     lateinit var registry: ProbeRegistry
 
-    /**
-     * 子服 ping 缓存:子服名 → 最近一次 ping 结果。由后台周期任务写、[collect] 读,
-     * 用 [ConcurrentHashMap] 保证跨线程安全(读多写少)。
-     */
-    private val pingCache = ConcurrentHashMap<String, BackendPing>()
+    /** 子服名对应的最近结果和在途请求。 */
+    private val pingCache = BungeeServerPingInvoker()
 
-    /** 后台周期 ping 任务句柄;未启动或已停止时为 null。 */
-    private var pingTask: PlatformExecutor.PlatformTask? = null
+    /** 异步发起后端探活，结果经回调更新。 */
+    private val pingTask = ReloadableCollectorTask("bungee.ping", ProbeConfig::collectPeriodTicks) {
+        runCatching { pingAllBackends() }
+            .onFailure { ProbeLogger.error("代理端子服 ping 任务异常", it) }
+    }
 
     /**
      * 依赖注入完成后自注册,并启动后台周期 ping 任务。
@@ -67,7 +65,7 @@ class BungeeProxyCollector : ProxyMetricsCollector {
     fun register() {
         if (Platform.CURRENT != Platform.BUNGEE) return
         registry.register(this)
-        startPingTask()
+        pingTask.start()
         ProbeLogger.info("代理端采集器已注册(含子服 ping/路由/每玩家 ping)")
     }
 
@@ -76,35 +74,21 @@ class BungeeProxyCollector : ProxyMetricsCollector {
      */
     @PreDestroy
     fun shutdown() {
-        pingTask?.cancel()
-    }
-
-    /**
-     * 启动后台周期 ping 任务:每 [ProbeConfig.collectPeriodTicks] 个 tick 在异步线程
-     * 对全部子服发起一次 `ServerInfo.ping()`,把最近结果写入 [pingCache]。
-     *
-     * 子服 ping 是网络往返(可能数秒),绝不能在采集/主线程同步等待,故独立后台任务;
-     * 单次 ping 失败(超时/不可达)记录为不可达、pingMs=-1,不影响其它子服与整个任务。
-     */
-    private fun startPingTask() {
-        pingTask = submit(period = ProbeConfig.collectPeriodTicks(), async = true) {
-            runCatching { pingAllBackends() }
-                .onFailure { ProbeLogger.error("代理端子服 ping 任务异常", it) }
-        }
-        ProbeLogger.info("已启动代理端子服 ping 周期任务")
+        pingCache.shutdown()
+        pingTask.cancel()
+        registry.unregister(this)
     }
 
     /**
      * 对当前全部子服调用 Callback 式 ping,更新 [pingCache]。
      *
-     * BungeeCord 2088 仅保留 `ping(Callback)`,不再提供无参 Future 重载；反射适配封装在
-     * [BungeeServerPingInvoker]，其静态签名不含 BungeeCord 类型，保持 Bukkit 端扫描安全。
+     * BungeeCord 2088 仅保留 `ping(Callback)`,不再提供无参 Future 重载；回调适配封装在
+     * [BungeeServerPingInvoker]，其方法签名不含 BungeeCord 类型，保持 Bukkit 端扫描安全。
      */
     private fun pingAllBackends() {
         val proxy = server<ProxyServer>()
         for (info in proxy.servers.values) {
-            val result = BungeeServerPingInvoker.ping(info, PING_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
-            pingCache[info.name] = BackendPing(result.pingMs, result.reachable)
+            pingCache.ping(info.name, info)
         }
     }
 
@@ -146,19 +130,5 @@ class BungeeProxyCollector : ProxyMetricsCollector {
             .playerPings(pings)
             .playerRoutes(routes)
             .build()
-    }
-
-    /**
-     * 子服 ping 缓存条目。
-     *
-     * @property pingMs 最近一次 ping 的 RTT(毫秒);-1 = 尚未测到 / 不可用。
-     * @property reachable 最近一次 ping 是否成功。
-     */
-    private data class BackendPing(val pingMs: Int, val reachable: Boolean)
-
-    private companion object {
-
-        /** 单次子服 ping 的超时(秒):超时视为不可达,避免长时间挂起后台任务。 */
-        private const val PING_TIMEOUT_SECONDS = 3L
     }
 }

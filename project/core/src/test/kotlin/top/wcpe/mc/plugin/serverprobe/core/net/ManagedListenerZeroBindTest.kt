@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import taboolib.module.configuration.Configuration
 import top.wcpe.mc.plugin.serverprobe.core.config.ManagedConfigStore
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
@@ -46,6 +47,8 @@ class ManagedListenerZeroBindTest {
 
         /** bind 调用次数。 */
         val calls = AtomicLong(0)
+        val stops = AtomicLong(0)
+        var reject = false
 
         /** 最近一次绑定地址。 */
         @Volatile
@@ -53,9 +56,10 @@ class ManagedListenerZeroBindTest {
 
         override fun bind(address: InetSocketAddress, backlog: Int, configure: (HttpServer) -> Unit): LocalHttpListener {
             calls.incrementAndGet()
+            check(!reject) { "端口被占用" }
             lastAddress = address
             return object : LocalHttpListener {
-                override fun stop() = Unit
+                override fun stop() { stops.incrementAndGet() }
             }
         }
     }
@@ -63,6 +67,7 @@ class ManagedListenerZeroBindTest {
     @BeforeEach
     fun setUp() {
         ControlPlaneRuntime.reset()
+        LocalListenerGate.clearBoundForTest()
         ManagedConfigStore.clear()
         // 遗留 true：模拟"迁移只移除 bridge 段"后的真实磁盘状态
         ProbeConfig.conf = testConfiguration(
@@ -85,6 +90,7 @@ class ManagedListenerZeroBindTest {
     @AfterEach
     fun tearDown() {
         ControlPlaneRuntime.reset()
+        LocalListenerGate.clearBoundForTest()
         ManagedConfigStore.clear()
         ProbeConfig.conf = testConfiguration()
     }
@@ -199,6 +205,71 @@ class ManagedListenerZeroBindTest {
 
         exporter.stop()
         panel.stop()
+    }
+
+    @Test
+    fun `监听面按需重绑并在托管降临和停服时释放`() {
+        val metrics = RecordingListenerFactory()
+        val web = RecordingListenerFactory()
+        val exporter = PrometheusExporter().apply { listenerFactory = metrics }
+        val panel = WebPanelServer().apply { listenerFactory = web }
+        fun reload(vararg entries: Pair<String, Any>) {
+            ProbeConfig.conf = testConfiguration(mapOf(*entries))
+            exporter.reconfigure()
+            panel.reconfigure()
+        }
+        try {
+            reload("debug" to true)
+            assertEquals(0L, metrics.calls.get())
+            assertEquals(0L, web.calls.get())
+            val active = arrayOf("metrics.enabled" to true, "web.enabled" to true)
+            reload(*active)
+            reload(*active, "debug" to true)
+            assertEquals(1L, metrics.calls.get())
+            assertEquals(1L, web.calls.get())
+
+            reload(*active, "metrics.token" to "new", "web.allowed-ips" to listOf("::1"))
+            assertEquals(1L, metrics.stops.get())
+            assertEquals(1L, web.stops.get())
+            reload("web.enabled" to true, "web.port" to 9997)
+            assertEquals(2L, metrics.stops.get())
+            assertEquals(2L, web.stops.get())
+            assertEquals(9997, web.lastAddress?.port)
+
+            managed()
+            assertEquals(3L, web.stops.get())
+            reload(*active)
+            assertEquals(2L, metrics.calls.get())
+            assertEquals(3L, web.calls.get())
+        } finally {
+            exporter.stop()
+            panel.stop()
+        }
+        ControlPlaneRuntime.reset()
+        LocalListenerGate.clearBoundForTest()
+        exporter.reconfigure()
+        panel.reconfigure()
+        assertEquals(2L, metrics.calls.get())
+        assertEquals(3L, web.calls.get())
+    }
+
+    @Test
+    fun `轮换口令后重绑失败时关闭旧入口并允许重试`() {
+        val factory = RecordingListenerFactory()
+        val exporter = PrometheusExporter().apply { listenerFactory = factory }
+        try {
+            exporter.reconfigure()
+            ProbeConfig.conf = testConfiguration(mapOf("metrics.enabled" to true, "metrics.token" to "changed"))
+            factory.reject = true
+            assertThrows<IllegalStateException> { exporter.reconfigure() }
+            assertEquals(1L, factory.stops.get())
+            factory.reject = false
+            exporter.reconfigure()
+            assertEquals(3L, factory.calls.get())
+        } finally {
+            exporter.stop()
+        }
+        assertEquals(2L, factory.stops.get())
     }
 
     /** 监听面启动器：在守护后台线程里先等判定，再执行 bind。 */

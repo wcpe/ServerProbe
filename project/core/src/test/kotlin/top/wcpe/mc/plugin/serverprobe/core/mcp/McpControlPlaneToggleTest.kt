@@ -163,6 +163,74 @@ class McpControlPlaneToggleTest {
         }
     }
 
+    @Test
+    fun `MCP 仅在配置开关变化时替换临时开关且监听参数可重载`(@TempDir dir: Path) {
+        val port = ServerSocket(0).use { it.localPort }
+        withRuntime(dir, port) { plane, _ ->
+            val workspace = plane.mcpArtifactWorkspaceRegistry.current()
+            plane.reconfigure()
+            assertFalse(plane.running)
+            assertTrue(plane.enable().success)
+            ProbeConfig.conf = testConfiguration(mapOf("mcp.port" to port, "debug" to true))
+            plane.reconfigure()
+            assertTrue(plane.running)
+            val nextPort = ServerSocket(0).use { it.localPort }
+            ProbeConfig.conf = testConfiguration(mapOf("mcp.enabled" to true, "mcp.port" to nextPort))
+            plane.reconfigure()
+            assertTrue(plane.running)
+            ServerSocket(port).close()
+            assertThrows<java.net.BindException> { ServerSocket(nextPort).use { } }
+            assertSame(workspace, plane.mcpArtifactWorkspaceRegistry.current())
+            assertTrue(plane.disable())
+            plane.reconfigure()
+            assertFalse(plane.running)
+            ServerSocket(nextPort).close()
+            ProbeConfig.conf = testConfiguration()
+            plane.reconfigure()
+            ProbeConfig.conf = testConfiguration(mapOf("mcp.enabled" to true, "mcp.port" to port))
+            plane.reconfigure()
+            assertTrue(plane.running)
+            ProbeConfig.conf = testConfiguration()
+            plane.reconfigure()
+            assertFalse(plane.running)
+        }
+    }
+
+    @Test
+    fun `托管 MCP 重载只开桥，撤销回环豁免关闭本地监听`(@TempDir dir: Path) {
+        val port = ServerSocket(0).use { it.localPort }
+        withRuntime(dir, port) { plane, _ ->
+            val service = McpBridgeService().apply {
+                modeService = ControlPlaneModeService()
+                commandRegistry = BridgeCommandRegistry()
+                controlPlane = plane
+            }
+            fun reload(enabled: Boolean, loopback: Boolean) {
+                ProbeConfig.conf = testConfiguration(
+                    mapOf("mcp.enabled" to enabled, "mcp.port" to port, "mcp.managed-loopback-enabled" to loopback),
+                )
+                plane.reconfigure()
+                service.reconfigure()
+            }
+            ControlPlaneRuntime.publish(ProbeMode.MANAGED, null)
+            try {
+                reload(true, false)
+                assertFalse(plane.running)
+                assertTrue(BridgeCapabilities.snapshot().contains(BridgeCapabilities.CAP_MCP_BRIDGE))
+                reload(true, true)
+                assertTrue(plane.running)
+                reload(true, false)
+                assertFalse(plane.running)
+                assertTrue(BridgeCapabilities.snapshot().contains(BridgeCapabilities.CAP_MCP_BRIDGE))
+                reload(false, false)
+                assertFalse(BridgeCapabilities.snapshot().contains(BridgeCapabilities.CAP_MCP_BRIDGE))
+                assertNull(plane.mcpArtifactWorkspaceRegistry.current())
+            } finally {
+                service.stop()
+            }
+        }
+    }
+
     private fun assertShutdownDrains(plane: McpControlPlane, trail: McpAuditTrail) {
         val workers = Executors.newFixedThreadPool(2)
         val stopping = CountDownLatch(1)

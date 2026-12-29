@@ -7,6 +7,7 @@ import top.wcpe.mc.plugin.serverprobe.core.mcp.ArthasInstrumentationSnapshot
 import top.wcpe.mc.plugin.serverprobe.core.mcp.ArthasRuntime
 import top.wcpe.mc.plugin.serverprobe.core.mcp.ArthasRuntimeRegistration
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.config.RuntimeConfigHooks
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostEnable
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
@@ -96,7 +97,10 @@ class ArthasDiagnosticsLifecycle {
      * 异步任务可能被调度到 [stop]（卸载）之后执行，故由 [loadAfterStartup] 拒绝“卸载后加载”，
      * 避免残留线程阻止 JVM 退出。
      */
+    private var configured: Boolean? = null
+
     @PostEnable fun start() {
+        RuntimeConfigHooks.register("mcp-runtime", ::reconfigure)
         runtimeRegistration.register(runtime)
         // 注册与自动加载各留一行日志：排查时能分清「Bean 根本没被实例化/PostEnable 没触发」
         // 与「PostEnable 跑了但注册/加载失败」——这两种故障的现象（retry_attach 报未注册）完全一样。
@@ -126,7 +130,12 @@ class ArthasDiagnosticsLifecycle {
     private fun autoLoadAfterStartup() {
         val enabled = awaitConfigReady()
         println("[ServerProbe][Arthas] 自动加载判定: mcp.enabled=$enabled")
-        if (enabled) loadAfterStartup()
+        synchronized(this) {
+            if (configured == null) {
+                configured = enabled
+                if (enabled) loadAfterStartup()
+            }
+        }
     }
 
     /**
@@ -169,7 +178,19 @@ class ArthasDiagnosticsLifecycle {
             ArthasInstrumentationSnapshot(false, "UNAVAILABLE", "异步加载异常:${error.javaClass.simpleName}:${error.message}")
         }
 
+    /** 单独开关 MCP 才改变自动装载状态。普通重载不覆盖手动卸载，也不启动任何抓栈。 */
+    @Synchronized
+    private fun reconfigure() {
+        if (destroyed) return
+        val enabled = autoLoadGate()
+        if (enabled == configured) return
+        val before = configured
+        configured = enabled
+        if (enabled) loadAfterStartup() else if (before == true) stopRuntime()
+    }
+
     @PreDestroy fun stop() {
+        RuntimeConfigHooks.unregister("mcp-runtime")
         destroyed = true
         stopRuntime()
         runtimeRegistration.unregister(runtime)

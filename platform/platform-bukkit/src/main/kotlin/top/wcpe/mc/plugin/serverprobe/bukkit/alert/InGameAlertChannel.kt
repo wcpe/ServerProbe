@@ -5,6 +5,7 @@ import org.bukkit.entity.Player
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import taboolib.common.platform.function.submit
+import taboolib.platform.submitAtEntity
 import taboolib.platform.util.sendLang
 import top.wcpe.mc.plugin.serverprobe.core.alert.AlertChannel
 import top.wcpe.mc.plugin.serverprobe.core.alert.AlertChannelRegistry
@@ -12,7 +13,6 @@ import top.wcpe.mc.plugin.serverprobe.core.alert.AlertEvent
 import top.wcpe.mc.plugin.serverprobe.core.alert.AlertLevel
 import top.wcpe.mc.plugin.serverprobe.core.alert.AlertType
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
-import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.Service
@@ -23,50 +23,30 @@ import top.wcpe.taboolib.ioc.annotation.Service
  * 仅 Bukkit 平台具备"玩家"概念,故本通道落位于 platform-bukkit;文案走 i18n 语言文件
  * (面向玩家的呈现面,与日志通道的中文日志不同)。
  *
- * ## 线程模型:切回主线程发消息
- * [publish] 由编排线程(异步)调用,而 Bukkit 在线玩家遍历与发消息应在服务器主线程进行。
- * 故经 `submit(async = false)`切回主线程执行实际推送(规范:Bukkit API 须主线程访问)。
- *
- * ## 接收对象
- * 在线玩家中,`isOp`或持有 `serverprobe.alert`权限者。避免向普通玩家刷告警。
- *
- * 生命周期:作为 IOC [Service] 由容器实例化并注入 [registry];[register] 在 [PostConstruct] 中
- * 先做**平台门**(IOC 不感知 [PlatformSide],会在所有平台实例化本类),仅 Bukkit 端按
- * `alert.channels.in-game`开关自注册到 [AlertChannelRegistry]。
+ * 在全局线程读取在线名单，权限判定与消息发送在玩家归属线程完成。
+ * 仅向 OP 或持有 `serverprobe.alert` 权限的玩家发送。
  */
 @Service
 @PlatformSide(Platform.BUKKIT)
 class InGameAlertChannel : AlertChannel {
 
-    /** 告警通道注册中心,用于在初始化完成后自注册。 */
     @Inject
     lateinit var registry: AlertChannelRegistry
 
-    /**
-     * 依赖注入完成后做平台门并按配置自注册。
-     *
-     * IOC 容器不感知 [PlatformSide],会在所有平台实例化本类;故在此显式平台门:
-     * 仅 Bukkit 端、且 `alert.channels.in-game`开启时才注册,避免代理端触碰缺失的 Bukkit 类。
-     */
     @PostConstruct
     fun register() {
-        if (Platform.CURRENT != Platform.BUKKIT) return
-        if (!ProbeConfig.alertChannelInGame()) return
-        registry.register(this)
-        ProbeLogger.info("游戏内告警通道已启用")
+        if (Platform.CURRENT == Platform.BUKKIT) registry.register(this)
     }
 
-    /**
-     * 切回主线程,把告警事件以本地化消息推送给 OP / 有权限的在线玩家。
-     *
-     * @param event 告警事件(触发或恢复)。
-     */
     override fun publish(event: AlertEvent) {
-        // 切回主线程:遍历在线玩家与 sendMessage 须在主线程
+        if (!ProbeConfig.alertChannelInGame()) return
         submit(async = false) {
-            val recipients = Bukkit.getOnlinePlayers().filter { it.isOp || it.hasPermission(PERMISSION_ALERT) }
-            if (recipients.isEmpty()) return@submit
-            recipients.forEach { sendTo(it, event) }
+            if (!ProbeConfig.alertEnabled() || !ProbeConfig.alertChannelInGame()) return@submit
+            for (player in Bukkit.getOnlinePlayers()) {
+                submitAtEntity(player) {
+                    if (player.isOp || player.hasPermission(PERMISSION_ALERT)) sendTo(player, event)
+                }
+            }
         }
     }
 

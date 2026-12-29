@@ -1,11 +1,15 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.forensics
 
+import io.netty.channel.Channel
 import io.netty.channel.ChannelDuplexHandler
 import io.netty.channel.ChannelHandlerContext
+import io.netty.channel.ChannelHandler
+import io.netty.channel.ChannelPipeline
 import io.netty.channel.ChannelPromise
 import org.bukkit.entity.Player
 import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.ArrayDeque
@@ -14,15 +18,23 @@ import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-/** 接入 Bukkit 玩家 Netty Channel 的双向取证：定位与插桩仍走反射，事件转发已改为静态派发。 */
+/** 接入 Bukkit 玩家 Netty Channel 的双向取证：仅定位 NMS 连接使用反射。 */
 internal class BukkitNettyChannelRegistry(
     private val recorder: BukkitPacketForensicsRecorder,
-    private val maxPayloadBytes: Int,
     private val payloadCaptureActive: () -> Boolean = { true },
 ) {
 
-    private val attached = ConcurrentHashMap<Any, AttachedChannel>()
+    private val attached = ConcurrentHashMap<Channel, AttachedChannel>()
     private val sequence = AtomicLong()
+
+    /** 后台预加载常见连接路径和处理器。这里不读取任何玩家，也不把处理器挂到连接上。 */
+    fun warmUp(serverClass: Class<*>) {
+        runCatching {
+            val playerType = Class.forName(serverClass.`package`.name + ".entity.CraftPlayer", false, serverClass.classLoader)
+            BukkitPlayerChannelLocator.prepare(playerType)
+        }
+        runCatching { Handlers(BukkitPacketIdentity(null, null, null)) }
+    }
 
     /** 将三个处理器接入登录后已可用的玩家连接；同一 Channel 重复调用不重复插入。 */
     fun attach(player: Player): Boolean {
@@ -52,55 +64,38 @@ internal class BukkitNettyChannelRegistry(
         }
     }
 
-    private fun createAttachment(channel: Any, player: Player): AttachedChannel? {
+    private fun createAttachment(channel: Channel, player: Player): AttachedChannel? {
         val pipeline = ChannelPipelineAccess.create(channel) ?: run {
             ProbeLogger.warn("无法访问玩家 ${player.name} 的 Netty Pipeline")
             return null
         }
-        val pairing = BukkitPacketPairing(identityOf(player), recorder, payloadCaptureActive)
-        val id = sequence.incrementAndGet()
-        val names = HandlerNames(id)
-        val decoded = pipeline.createHandler(
-            inbound = pairing::onInboundPacket,
-            outbound = pairing::onOutboundPacket,
-            onRemoved = null,
-        ) ?: return handlerCreationFailed(player, "已解码")
-        val inboundRaw = pipeline.createHandler(
-            inbound = { message -> capture(message, PacketDirection.INGRESS)?.let(pairing::onInboundRaw) },
-            outbound = {},
-            onRemoved = pairing::flush,
-        ) ?: return handlerCreationFailed(player, "入站原始")
-        val outboundRaw = pipeline.createHandler(
-            inbound = {},
-            outbound = { message -> capture(message, PacketDirection.EGRESS)?.let(pairing::onOutboundRaw) },
-            onRemoved = null,
-        ) ?: return handlerCreationFailed(player, "出站原始")
-        val decodedAdded = pipeline.addBefore(PACKET_HANDLER, names.decoded, decoded)
-        pairing.decodedHandlerAvailable = decodedAdded
-        val inboundAdded = pipeline.addBefore(DECODER_HANDLER, names.inboundRaw, inboundRaw)
-        val outboundAdded = pipeline.addBefore(ENCODER_HANDLER, names.outboundRaw, outboundRaw)
+        val handlers = runCatching { Handlers(identityOf(player)) }.getOrNull() ?: return null
+        val names = HandlerNames(sequence.incrementAndGet())
+        val decodedAdded = pipeline.addBefore(PACKET_HANDLER, names.decoded, handlers.decoded)
+        handlers.pairing.decodedHandlerAvailable = decodedAdded
+        val inboundAdded = pipeline.addBefore(DECODER_HANDLER, names.inboundRaw, handlers.inboundRaw)
+        val outboundAdded = pipeline.addBefore(ENCODER_HANDLER, names.outboundRaw, handlers.outboundRaw)
         if (!inboundAdded && !outboundAdded) {
             ProbeLogger.warn("玩家 ${player.name} 的 Netty Pipeline 未找到 decoder/encoder，现有处理器=${pipeline.names()}")
-        }
-        return attachment(pipeline, names, pairing, inboundAdded || outboundAdded)
-    }
-
-    private fun handlerCreationFailed(player: Player, type: String): AttachedChannel? {
-        ProbeLogger.warn("无法为玩家 ${player.name} 创建${type} Netty 取证处理器")
-        return null
-    }
-
-    private fun attachment(
-        pipeline: ChannelPipelineAccess,
-        names: HandlerNames,
-        pairing: BukkitPacketPairing,
-        active: Boolean,
-    ): AttachedChannel? {
-        if (!active) {
             pipeline.remove(names.all())
             return null
         }
-        return AttachedChannel(pipeline, names, pairing)
+        return AttachedChannel(pipeline, names)
+    }
+
+    private inner class Handlers(identity: BukkitPacketIdentity) {
+        val pairing = BukkitPacketPairing(identity, recorder, payloadCaptureActive)
+        val decoded = NetworkForensicsHandler(pairing::onInboundPacket, pairing::onOutboundPacket, null)
+        val inboundRaw = NetworkForensicsHandler(
+            inbound = { message -> capture(message, PacketDirection.INGRESS)?.let(pairing::onInboundRaw) },
+            outbound = {},
+            onRemoved = pairing::flush,
+        )
+        val outboundRaw = NetworkForensicsHandler(
+            inbound = {},
+            outbound = { message -> capture(message, PacketDirection.EGRESS)?.let(pairing::onOutboundRaw) },
+            onRemoved = null,
+        )
     }
 
     private fun capture(message: Any, direction: PacketDirection): RawPacketCapture? =
@@ -108,7 +103,7 @@ internal class BukkitNettyChannelRegistry(
             // 取证存储关闭时明细不会入队，逐包 SHA-256/hex/载荷拷贝全是丢弃的计算；
             // 降级为长度+回退类型判别所需的轻量读取，流量聚合语义不变。
             if (payloadCaptureActive()) {
-                BukkitNettyByteBufReader.read(message, direction, maxPayloadBytes)
+                BukkitNettyByteBufReader.read(message, direction, recorder.maxPayloadBytes)
             } else {
                 BukkitNettyByteBufReader.readLightweight(message, direction)
             }
@@ -124,13 +119,12 @@ internal class BukkitNettyChannelRegistry(
     private class AttachedChannel(
         private val pipeline: ChannelPipelineAccess,
         private val names: HandlerNames,
-        private val pairing: BukkitPacketPairing,
     ) {
 
         fun isInstalled(): Boolean = pipeline.contains(names.inboundRaw) || pipeline.contains(names.outboundRaw)
 
         fun remove() {
-            pairing.flush()
+            // 配对队列归 Netty 所有。由 handlerRemoved 在事件循环中清理。
             pipeline.remove(names.all())
         }
     }
@@ -151,114 +145,116 @@ internal class BukkitNettyChannelRegistry(
     }
 }
 
-/** 从 Bukkit 玩家实现的 NMS 连接对象图中有界寻找 Netty Channel。 */
+/** 按实现类缓存访问路径。只保存方法和字段，每次从当前玩家的 handle 重新读取连接。 */
 internal object BukkitPlayerChannelLocator {
 
-    fun find(player: Player): Any? = runCatching {
-        val handle = player.javaClass.methods.firstOrNull { it.name == GET_HANDLE && it.parameterTypes.isEmpty() }
-            ?.invoke(player) ?: return null
+    private val getHandle = object : ClassValue<Method>() {
+        override fun computeValue(type: Class<*>): Method = type.getMethod("getHandle")
+    }
+    private class Paths(type: Class<*>) {
+        val standard = runCatching { connectionPath(type) }.getOrNull()
+
+        @Volatile
+        var discovered: List<Field>? = null
+    }
+    private val paths = object : ClassValue<Paths>() {
+        override fun computeValue(type: Class<*>) = Paths(type)
+    }
+
+    fun prepare(type: Class<*>) {
+        paths.get(getHandle.get(type).returnType)
+    }
+
+    fun find(player: Player): Channel? = runCatching {
+        val handle = getHandle.get(player.javaClass).invoke(player) ?: return null
         findFromHandle(handle)
     }.getOrNull()
 
-    /** 供回归测试直接验证连接对象图；生产入口仍只从 Bukkit Player 开始。 */
-    internal fun findFromHandle(handle: Any): Any? = runCatching { breadthFirst(handle) }.getOrNull()
+    internal fun findFromHandle(handle: Any): Channel? = runCatching {
+        val cached = paths.get(handle.javaClass)
+        // 标准路径已确认但玩家连接已清空时，避免在世界对象图里误取其他玩家的 Channel。
+        cached.standard?.let { return readPath(handle, it) }
+        cached.discovered?.let { readPath(handle, it) } ?: breadthFirst(handle, cached)
+    }.getOrNull()
 
-    private fun breadthFirst(root: Any): Any? {
+    /** Spigot 和 Mojang 映射的常见三段链。兼容带版本的包名，以及声明在父类的连接字段。 */
+    private fun connectionPath(type: Class<*>): List<Field>? {
+        val listener = fields(type).firstOrNull { it.type.simpleName in LISTENER_TYPES } ?: return null
+        val connection = fields(listener.type).firstOrNull { it.type.simpleName in CONNECTION_TYPES } ?: return null
+        val channel = fields(connection.type).firstOrNull { Channel::class.java.isAssignableFrom(it.type) } ?: return null
+        return listOf(listener, connection, channel).onEach { it.isAccessible = true }
+    }
+
+    private fun readPath(root: Any, path: List<Field>): Channel? {
+        var value = root
+        for (field in path) {
+            if (!field.declaringClass.isInstance(value)) return null
+            value = field.get(value) ?: return null
+        }
+        return value as? Channel
+    }
+
+    /** 未知布局或不同实例的中间类型改变时，重新发现路径。队列和访问表都受节点上限约束。 */
+    private fun breadthFirst(root: Any, cached: Paths): Channel? {
         val queue = ArrayDeque<Node>()
         val visited = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
-        queue.add(Node(root, 0))
-        while (queue.isNotEmpty() && visited.size < MAX_VISITED_NODES) {
+        visited.add(root)
+        queue.add(Node(root))
+        while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
-            if (!visited.add(node.value)) continue
-            if (isChannel(node.value)) return node.value
-            if (node.depth < MAX_GRAPH_DEPTH) fields(node.value).forEach { queue.add(Node(it, node.depth + 1)) }
+            if (node.value is Channel) {
+                cached.discovered = generateSequence(node) { it.parent }.mapNotNull { it.field }.toList().asReversed()
+                return node.value
+            }
+            if (node.depth >= MAX_GRAPH_DEPTH || visited.size >= MAX_VISITED_NODES) continue
+            for (field in fields(node.value.javaClass)) {
+                val child = runCatching { field.isAccessible = true; field.get(node.value) }.getOrNull()
+                if (child != null && visited.add(child)) queue.add(Node(child, node, field))
+                if (visited.size >= MAX_VISITED_NODES) break
+            }
         }
         return null
     }
 
-    private fun fields(value: Any): Sequence<Any> = sequence {
-        var type: Class<*>? = value.javaClass
+    private fun fields(start: Class<*>): Sequence<Field> = sequence {
+        var type: Class<*>? = start
         while (type != null && type.name !in STOP_TYPES) {
-            type.declaredFields.filterNot { field -> Modifier.isStatic(field.modifiers) || field.type.isPrimitive }
-                .forEach { field ->
-                    val child = runCatching { field.isAccessible = true; field.get(value) }.getOrNull()
-                    if (child != null) yield(child)
-                }
+            for (field in type.declaredFields) {
+                if (!Modifier.isStatic(field.modifiers) && !field.type.isPrimitive) yield(field)
+            }
             type = type.superclass
         }
     }
 
-    private fun isChannel(value: Any): Boolean = runCatching {
-        val channel = Class.forName(CHANNEL_CLASS, false, value.javaClass.classLoader)
-        channel.isAssignableFrom(value.javaClass)
-    }.getOrDefault(false)
+    private class Node(val value: Any, val parent: Node? = null, val field: Field? = null) {
+        val depth: Int = if (parent == null) 0 else parent.depth + 1
+    }
 
-    private data class Node(val value: Any, val depth: Int)
-
-    private const val GET_HANDLE = "getHandle"
-    private const val CHANNEL_CLASS = "io.netty.channel.Channel"
+    private val LISTENER_TYPES = setOf("PlayerConnection", "ServerGamePacketListenerImpl")
+    private val CONNECTION_TYPES = setOf("NetworkManager", "Connection")
     // Spigot 1.20.1 的 ServerPlayer 对象图包含大量世界状态字段，连接不保证落在前 64 个引用内。
     private const val MAX_GRAPH_DEPTH = 8
     private const val MAX_VISITED_NODES = 1_024
     private val STOP_TYPES = setOf("java.lang.Object", "java.lang.Class")
 }
 
-/**
- * 对 Netty ChannelPipeline 的最小反射门面，避免平台模块编译依赖 Netty 版本。
- *
- * 只保留 pipeline 上的反射操作（`addBefore` / `get` / `names` / `remove`）——
- * 处理器实例本身直接 new，不再需要类加载器。
- */
-internal class ChannelPipelineAccess private constructor(private val pipeline: Any) {
-
-    /**
-     * 构造取证处理器实例。
-     *
-     * 直接 new 一个 ChannelDuplexHandler 子类，不再走 Proxy.newProxyInstance：
-     * 后者要求运行期用反射拿到接口类，且每次事件都要反射转发（见 NetworkForensicsHandler 注释）。
-     */
-    fun createHandler(inbound: (Any) -> Unit, outbound: (Any) -> Unit, onRemoved: (() -> Unit)?): Any? =
-        runCatching { NetworkForensicsHandler(inbound, outbound, onRemoved) as Any }.getOrNull()
-
-    fun addBefore(baseName: String, name: String, handler: Any): Boolean = runCatching {
-        if (contains(name)) return true
-        method(ADD_BEFORE, 3).invoke(pipeline, baseName, name, handler)
+/** Netty 管线 API 由服务端提供。直接按名称操作，避免在进退服时反复遍历方法列表。 */
+internal class ChannelPipelineAccess private constructor(private val pipeline: ChannelPipeline) {
+    fun addBefore(baseName: String, name: String, handler: ChannelHandler): Boolean = runCatching {
+        if (!contains(name)) pipeline.addBefore(baseName, name, handler)
         contains(name)
     }.getOrDefault(false)
 
-    fun contains(name: String): Boolean = runCatching { stringMethod(GET).invoke(pipeline, name) != null }.getOrDefault(false)
+    fun contains(name: String): Boolean = pipeline.get(name) != null
 
-    fun names(): List<String> = runCatching {
-        @Suppress("UNCHECKED_CAST")
-        method(NAMES, 0).invoke(pipeline) as? List<String> ?: emptyList()
-    }.getOrDefault(emptyList())
+    fun names(): List<String> = pipeline.names()
 
     fun remove(names: List<String>) {
-        names.filter(::contains).forEach { name -> runCatching { stringMethod(REMOVE).invoke(pipeline, name) } }
+        names.filter(::contains).forEach { name -> runCatching { pipeline.remove(name) } }
     }
 
-    private fun method(name: String, parameterCount: Int): Method = pipeline.javaClass.methods
-        .first { candidate -> candidate.name == name && candidate.parameterTypes.size == parameterCount }
-        .apply { isAccessible = true }
-
-    private fun stringMethod(name: String): Method = pipeline.javaClass.methods
-        .first { candidate -> candidate.name == name && candidate.parameterTypes.contentEquals(arrayOf(String::class.java)) }
-        .apply { isAccessible = true }
-
     companion object {
-        fun create(channel: Any): ChannelPipelineAccess? = runCatching {
-            val method = channel.javaClass.methods
-                .first { it.name == PIPELINE && it.parameterTypes.isEmpty() }
-                .apply { isAccessible = true }
-            val pipeline = method.invoke(channel)
-            ChannelPipelineAccess(pipeline)
-        }.getOrNull()
-
-        private const val PIPELINE = "pipeline"
-        private const val GET = "get"
-        private const val ADD_BEFORE = "addBefore"
-        private const val REMOVE = "remove"
-        private const val NAMES = "names"
+        fun create(channel: Channel): ChannelPipelineAccess? = runCatching { ChannelPipelineAccess(channel.pipeline()) }.getOrNull()
     }
 }
 

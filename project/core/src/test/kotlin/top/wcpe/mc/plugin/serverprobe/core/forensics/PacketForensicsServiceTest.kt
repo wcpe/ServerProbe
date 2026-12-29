@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir
 import top.wcpe.mc.plugin.serverprobe.api.forensics.NetworkPacketQuery
 import top.wcpe.mc.plugin.serverprobe.api.forensics.PacketDirection
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.config.RuntimeConfigHooks
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
 import java.nio.file.Path
 
@@ -140,6 +141,83 @@ class PacketForensicsServiceTest {
             assertFalse(service.isActive())
             assertTrue(awaitEnabled(service), service.status().unavailableReason)
             assertEquals(2, queryAutoVacuum(db), "重新开启后应补齐 incremental auto-vacuum 迁移")
+        } finally {
+            service.stop()
+        }
+    }
+
+    @Test
+    fun `配置热切换复用存储并保留手动开关 无关重载不能重新开启`(@TempDir directory: Path) {
+        val service = PacketForensicsService(directory.resolve("packets.db"), 7, 16L * 1_024L * 1_024L)
+        val settings = mutableMapOf<String, Any>("network-forensics.enabled" to false)
+        ProbeConfig.conf = testConfiguration(settings)
+        try {
+            service.start()
+            assertFalse(service.isActive())
+            assertTrue(awaitEnabled(service))
+            RuntimeConfigHooks.refresh()
+            assertTrue(service.isActive())
+            settings["network-forensics.enabled"] = true
+            RuntimeConfigHooks.refresh()
+            service.disable()
+            RuntimeConfigHooks.refresh()
+            assertFalse(service.isActive())
+            settings["network-forensics.enabled"] = false
+            RuntimeConfigHooks.refresh()
+            settings["network-forensics.enabled"] = true
+            RuntimeConfigHooks.refresh()
+            assertTrue(service.awaitStorageReady(30_000))
+            settings["network-forensics.enabled"] = false
+            RuntimeConfigHooks.refresh()
+            assertFalse(service.isActive())
+        } finally {
+            service.stop()
+        }
+        settings["network-forensics.enabled"] = true
+        RuntimeConfigHooks.refresh()
+        assertFalse(service.isActive())
+    }
+
+    @Test
+    fun `已连接的记录器跟随载荷上限与双白名单热更 配置关闭后历史仍可查`(@TempDir directory: Path) {
+        val service = PacketForensicsService(directory.resolve("packets.db"), 7, 16L * 1_024L * 1_024L)
+        val settings = mutableMapOf<String, Any>(
+            "network-forensics.enabled" to true,
+            "network-forensics.max-payload-bytes" to 2,
+            "network-forensics.payload-packet-types" to listOf("bungee.PluginMessage"),
+            "network-forensics.payload-channels" to listOf("probe:test"),
+        )
+        ProbeConfig.conf = testConfiguration(settings)
+        val recorder = service.recorder(PacketTrafficAggregator())
+        fun write() {
+            recorder.record(
+                NettyPacketIdentity(null, null, null), PacketDirection.INGRESS, "bungee.PluginMessage", "probe:test",
+                NettyRawPacketCapture(4, "hash", byteArrayOf(1, 2, 3, 4), "raw"),
+            )
+        }
+        try {
+            service.start()
+            assertTrue(service.awaitStorageReady(30_000))
+            assertEquals(2, recorder.maxPayloadBytes)
+            write()
+            settings["network-forensics.max-payload-bytes"] = 4
+            assertEquals(2, recorder.maxPayloadBytes, "Netty 读取已发布快照，不逐包读配置")
+            service.reconfigure()
+            assertEquals(4, recorder.maxPayloadBytes)
+            write()
+            settings["network-forensics.payload-channels"] = emptyList<String>()
+            service.reconfigure()
+            write()
+            settings["network-forensics.payload-channels"] = listOf("probe:test")
+            settings["network-forensics.payload-packet-types"] = emptyList<String>()
+            service.reconfigure()
+            write()
+            settings["network-forensics.enabled"] = false
+            service.reconfigure()
+            write()
+            val query = NetworkPacketQuery.builder().sinceMs(0).untilMs(System.currentTimeMillis() + 1).limit(100).build()
+            val rows = service.query(query).records.sortedBy { it.id }
+            assertEquals(listOf("AQI=", "AQIDBA==", null, null), rows.map { it.payloadBase64 })
         } finally {
             service.stop()
         }

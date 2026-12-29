@@ -142,6 +142,10 @@ class ManagedConfigService {
     private fun bootstrap() {
         if (!awaitModeDecision(modeReadiness) { stopping }) return
         val mode = modeService.mode()
+        // 托管缓存可能晚于各个 @PostEnable 就绪，补应用一次，后启动的服务会直接读到该代值。
+        if (mode == ProbeMode.MANAGED && ManagedConfigStore.currentValues().isNotEmpty() && !stopping) {
+            runCatching { RuntimeConfigHooks.refresh() }.onFailure { ProbeLogger.warn("托管缓存部分组件应用失败") }
+        }
         // 装配与停止同一把锁：stop 先到时不再注册动作、不再起上报线程（否则停服后还在周期上报）
         synchronized(lifecycleLock) {
             if (stopping) {
@@ -193,7 +197,9 @@ class ManagedConfigService {
             ProbeLogger.warn(reason)
             return BridgeCommandResult.fail(reason)
         }
-        val outcome = applier.apply(payload)
+        val outcome = RuntimeConfigHooks.managed("debug" in payload.values || "debug" in payload.removals) { refresh ->
+            applier.apply(payload, refresh)
+        }
         sendApplied(outcome)
         return if (outcome.applied) {
             BridgeCommandResult.ok("配置已生效:configVersion=${outcome.configVersion}")

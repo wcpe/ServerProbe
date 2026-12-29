@@ -2,9 +2,11 @@ package top.wcpe.mc.plugin.serverprobe.core.alert
 
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.MetricSnapshot
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.config.RuntimeConfigHooks
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostEnable
+import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
 
 /**
@@ -24,7 +26,7 @@ import top.wcpe.taboolib.ioc.annotation.Service
  *
  * ## 线程模型:串行无锁
  * [evaluate] 仅由编排层的**单一异步采集线程**串行调用(同一时刻不并发),故 [RuleState] 为可变普通字段、
- * 无需加锁。规则集 [rules] 在 [PostEnable] 一次性构建后只读,运行期不再变更。
+ * 无需加锁。规则变化时整组替换，进行中的采集不会向新规则写入旧的防抖计数。
  *
  * 生命周期:作为 IOC [Service] 由容器管理;[buildRules] 于 [PostEnable] 读取配置构建规则集
  * (此时 `config.yml`已注入)。
@@ -36,19 +38,14 @@ class AlertEngine {
     @Inject
     lateinit var channelRegistry: AlertChannelRegistry
 
-    /**
-     * 规则与其运行状态的绑定列表;在 [buildRules] 构建后只读。
-     *
-     * 总开关关闭或无启用规则时为空列表,[evaluate] 直接空转。
-     */
-    private var rules: List<RuleHolder> = emptyList()
+    private class RuleSet(val rules: List<RuleHolder>) {
+        var previous: MetricSnapshot? = null
+    }
 
-    /**
-     * 上一次采集的快照(供速率类类型 [AlertType.extractDifferential] 差分;FR-29 Old GC 频繁)。
-     *
-     * 仅编排单线程串行读写(与 [RuleState] 同款并发模型),无需同步;首采前为 null。
-     */
-    private var previousSnapshot: MetricSnapshot? = null
+    @Volatile
+    private var current = RuleSet(emptyList())
+
+    private var registered = false
 
     /**
      * 启动画像总时长取值函数(供 [AlertType.STARTUP_SLOW] 取数;FR-29)。
@@ -75,7 +72,10 @@ class AlertEngine {
      * @param ruleList 待装配的规则集(含未启用项,内部过滤)。
      */
     private fun installRules(ruleList: List<AlertRule>) {
-        rules = ruleList.filter { it.enabled }.map { RuleHolder(it, RuleState()) }
+        val active = ruleList.filter { it.enabled }
+        // 无关配置变更不应导致已触发告警再次广播。
+        if (active == current.rules.map { it.rule }) return
+        current = RuleSet(active.map { RuleHolder(it, RuleState()) })
     }
 
     /**
@@ -103,22 +103,28 @@ class AlertEngine {
         startupTotalMsProvider = provider
     }
 
-    /**
-     * 读取配置构建规则集(仅在告警总开关开启时)。
-     *
-     * 采用 [PostEnable] 而非构造期:确保 [ProbeConfig] 已由 TabooLib 注入完毕再读取。
-     * 仅纳入 [AlertRule.enabled] 为 true 的规则;为每条规则配一份初始 [RuleState]。
-     * 同时装配启动画像来源([startupProfileHolder] 已注入时)。
-     */
+    /** 加载初始规则。告警关闭时仍保留重载钩子。 */
     @PostEnable
+    @Synchronized
     fun buildRules() {
         startupProfileHolder?.let { holder -> configureStartupSource { holder.get()?.totalMs } }
-        if (!ProbeConfig.alertEnabled()) {
-            ProbeLogger.info("告警引擎未开启(alert.enabled=false),已跳过")
-            return
-        }
-        installRules(ProbeConfig.alertRules())
-        ProbeLogger.info("告警引擎已启用,生效规则数=${rules.size}")
+        registered = true
+        RuntimeConfigHooks.register(RELOAD_KEY, ::reconfigure)
+        reconfigure()
+        ProbeLogger.info("告警引擎生效规则数=${current.rules.size}")
+    }
+
+    @Synchronized
+    fun reconfigure() {
+        if (registered) installRules(if (ProbeConfig.alertEnabled()) ProbeConfig.alertRules() else emptyList())
+    }
+
+    @PreDestroy
+    @Synchronized
+    fun stop() {
+        registered = false
+        RuntimeConfigHooks.unregister(RELOAD_KEY)
+        current = RuleSet(emptyList())
     }
 
     /**
@@ -130,17 +136,19 @@ class AlertEngine {
      * @param snapshot 当前指标快照。
      */
     fun evaluate(snapshot: MetricSnapshot) {
-        if (rules.isEmpty()) return
+        val batch = current
+        if (batch.rules.isEmpty()) return
         // 差分基准在整轮判定期间恒为"上一次采集快照",全部规则判定完才整体前移。
         // 若在逐条判定中前移,首条规则判完基准即变成当前快照,其后每条速率类规则的
         // 时间差恒为 0 → 差分恒 N/A → 永不触发(FR-29 Old GC 频繁在生产规则序第 6 位,
         // 曾因此在真机连续高 GC 速率下静默不触发)。
-        val previous = previousSnapshot
-        for (holder in rules) {
+        val previous = batch.previous
+        for (holder in batch.rules) {
+            if (current !== batch) return
             runCatching { evaluateRule(holder, snapshot, previous) }
                 .onFailure { ProbeLogger.error("告警规则判定异常:${holder.rule.type}", it) }
         }
-        previousSnapshot = snapshot
+        batch.previous = snapshot
     }
 
     /**
@@ -217,4 +225,8 @@ class AlertEngine {
         var consecutiveViolations: Int = 0,
         var firing: Boolean = false
     )
+
+    private companion object {
+        const val RELOAD_KEY = "alerts"
+    }
 }
