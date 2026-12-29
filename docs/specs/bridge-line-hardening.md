@@ -402,6 +402,7 @@ class BridgePools(
   "wired": ["businessHost", "eventSink", "configReloads", "bridgeStatus"],
   "topics": {"count": 0, "expressions": []},
   "version": "2",
+  "pluginVersion": "0.9.0",
   "capabilities": ["chunk", "topic", "config_reload", "business_status"],
   "timestamp": 1730000001000
 }
@@ -411,6 +412,7 @@ class BridgePools(
 - `lastDisconnectReason` 初值为空串（**不是** `UNKNOWN`）；`UNKNOWN` 仅表示"确实断了但归不了类"。
 - `connected` 保留为便捷布尔（等价于 `state==CONNECTED`），文档注明可由 `state` 推导。
 - `hello` 是 `version`/`capabilities` 的唯一真源（见 `bridge-reconnect` §3.6）；此处为同一份内存值的镜像。
+- `version` 表示桥协议版本。`pluginVersion` 表示正在运行的插件版本，无法读取或值为空时省略。
 
 对外只读视图（`api.bridge`）：
 

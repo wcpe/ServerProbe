@@ -1,5 +1,6 @@
 package top.wcpe.mc.plugin.serverprobe.core.bridge
 
+import taboolib.common.platform.function.pluginVersion
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ActionRequest
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ActionResult
 import top.wcpe.mc.plugin.serverprobe.api.bridge.BridgeCommandResult
@@ -19,6 +20,7 @@ import top.wcpe.mc.plugin.serverprobe.core.json.Json
  * @param topics 当前生效订阅表达式的来源（按字典序、已去重）。必须与 `hello.subscriptions`
  *   **同源**（同一个注册表快照），否则两处会各拼一套值。
  * @param encode JSON 序列化器；单测注入纯文本实现以脱离运行期 JSON 库。
+ * @param runningVersion 装配时读取当前宿主加载的插件版本，无法读取则省略。
  * @param snapshot 连接状态快照提供者。
  */
 class BridgeStatusRoute(
@@ -26,6 +28,7 @@ class BridgeStatusRoute(
     private val kernel: BridgeKernel,
     private val topics: () -> List<String> = { emptyList() },
     private val encode: (Map<String, Any?>) -> String = Json::encode,
+    private val runningVersion: String? = runCatching { pluginVersion }.getOrNull(),
     private val snapshot: () -> BridgeLinkSnapshot,
 ) : InboundRoute {
 
@@ -85,6 +88,7 @@ class BridgeStatusRoute(
             "capabilities" to BridgeCapabilities.snapshot(),
             "timestamp" to System.currentTimeMillis(),
         )
+        if (!runningVersion.isNullOrBlank()) payload["pluginVersion"] = runningVersion
         return BridgeCommandResult.ok(encode(payload))
     }
 

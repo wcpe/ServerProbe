@@ -34,7 +34,7 @@ class MetricSnapshotFrameTest {
         // 允许出现的键集合（多一个或少一个都算漂移）
         val expectedKeys = setOf(
             "tps", "msptAvg", "msptP95", "playersOnline", "heapUsed", "heapMax",
-            "threads", "cpuLoad", "uptimeSeconds", "worlds", "gcCountTotal", "gcTimeMillis",
+            "threads", "processCpuLoad", "cpuLoad", "uptimeSeconds", "worlds", "gcCountTotal", "gcTimeMillis",
         )
         assertEquals(expectedKeys, metrics.keys, "metrics 字段集合必须与 §7.2 对照表一致")
 
@@ -50,8 +50,9 @@ class MetricSnapshotFrameTest {
         assertEquals(4_294_967_296L, metrics["heapMax"])
         // serverprobe_threads → threads
         assertEquals(187, metrics["threads"])
-        // serverprobe_system_cpu_load → cpuLoad（0~1）
-        assertEquals(0.31, metrics["cpuLoad"])
+        // 两个键都对应进程样本。整机负载在此快照中为 0.31。
+        assertEquals(0.2, metrics["processCpuLoad"])
+        assertEquals(0.2, metrics["cpuLoad"])
         // serverprobe_uptime_seconds → uptimeSeconds（JVM 运行时长，秒）
         assertEquals(98_765.4, metrics["uptimeSeconds"])
         // serverprobe_gc_count_total / gc_time_seconds_total 汇总 → gcCountTotal / gcTimeMillis
@@ -89,8 +90,25 @@ class MetricSnapshotFrameTest {
         val metrics = MetricSnapshotFrame.metrics(snapshot)
 
         assertEquals(7, metrics["playersOnline"], "代理端应回退 proxy_players_online")
+        assertEquals(0.2, metrics["processCpuLoad"])
+        assertEquals(0.2, metrics["cpuLoad"])
         assertFalse(metrics.containsKey("tps"), "代理端无 TPS，不得产出该字段")
         assertFalse(metrics.containsKey("worlds"), "代理端无世界概念，不得产出该字段")
+    }
+
+    @Test
+    fun `CPU 零值与满载保留且缺测不回退整机负载`() {
+        for (load in listOf(0.0, 1.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY, 1.1)) {
+            val sample = jvm().toBuilder().processCpuLoad(load).systemCpuLoad(0.94).build()
+            val metrics = MetricSnapshotFrame.metrics(bukkitSnapshot().toBuilder().jvm(sample).build())
+            for (key in listOf("processCpuLoad", "cpuLoad")) {
+                if (load == 0.0 || load == 1.0) {
+                    assertEquals(load, metrics[key], key)
+                } else {
+                    assertFalse(key in metrics, "$key 不得用整机采样替代 $load")
+                }
+            }
+        }
     }
 
     /** 不可用项按 `/metrics` 惯例**不产出字段**，绝不填误导性的 0。 */
@@ -108,6 +126,7 @@ class MetricSnapshotFrameTest {
                     .heapMaxBytes(-1L)
                     // -1.0 表示当前 JDK 不提供
                     .systemCpuLoad(-1.0)
+                    .processCpuLoad(-1.0)
                     .threadCount(10)
                     .uptimeMs(1_000L)
                     // 无收集器明细时整个 GC 汇总不产出
@@ -133,6 +152,7 @@ class MetricSnapshotFrameTest {
         assertFalse(metrics.containsKey("msptAvg"), "MSPT 为 null 时不得产出")
         assertFalse(metrics.containsKey("heapMax"), "heapMax=-1（无上限）时不得产出")
         assertFalse(metrics.containsKey("cpuLoad"), "CPU=-1.0（不支持）时不得产出")
+        assertFalse(metrics.containsKey("processCpuLoad"))
         assertFalse(metrics.containsKey("gcCountTotal"), "无 GC 明细时不得产出汇总")
         assertEquals(0, metrics["playersOnline"], "在线人数 0 是有效值，应保留")
         val world = objectOf(objectOf(metrics["worlds"])["world"])
