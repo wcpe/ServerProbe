@@ -28,6 +28,12 @@ object JmxSupport {
     /** 操作系统 MXBean 实例;主流 JDK 上它实现 `com.sun.management.OperatingSystemMXBean`。 */
     private val osBean = ManagementFactory.getOperatingSystemMXBean()
 
+    /** 进程所有线程累计消耗的 CPU 纳秒。该计数不受容器 CPU 配额分母影响。 */
+    fun processCpuTimeNanos(): Long? {
+        val bean = osBean as? com.sun.management.OperatingSystemMXBean ?: return null
+        return runCatching { bean.processCpuTime }.getOrNull()?.takeIf { it >= 0 }
+    }
+
     /**
      * 读取当前 JVM 进程的 CPU 占用率。
      *

@@ -74,6 +74,8 @@ object MetricSnapshotFrame {
      * | `serverprobe_players_online`（代理端回退 `proxy_players_online`） | [KEY_PLAYERS_ONLINE] |
      * | `serverprobe_heap_used_bytes` / `serverprobe_heap_max_bytes` | [KEY_HEAP_USED] / [KEY_HEAP_MAX] |
      * | `serverprobe_threads` | [KEY_THREADS] |
+     * | `serverprobe_snapshot_timestamp_seconds` | `timestampMs`（原始采样毫秒，保留重发时的时效） |
+     * | `serverprobe_process_cpu_cores` | `processCpuCores`（核数，由 Worker 结合宿主逻辑核数计算占比） |
      * | `serverprobe_process_cpu_load` | [KEY_PROCESS_CPU_LOAD] / [KEY_CPU_LOAD] |
      * | `serverprobe_uptime_seconds` | [KEY_UPTIME_SECONDS] |
      * | `serverprobe_world_loaded_chunks` / `_entities` / `_tile_entities`{world=} | [KEY_WORLDS] |
@@ -87,6 +89,7 @@ object MetricSnapshotFrame {
         if (snapshot == null) {
             return metrics
         }
+        if (snapshot.timestampMs > 0) metrics["timestampMs"] = snapshot.timestampMs
         appendTick(metrics, snapshot)
         appendPlayers(metrics, snapshot)
         appendJvm(metrics, snapshot)
@@ -148,7 +151,8 @@ object MetricSnapshotFrame {
             metrics[KEY_HEAP_MAX] = jvm.heapMaxBytes
         }
         metrics[KEY_THREADS] = jvm.threadCount
-        // 旧 Worker 只识别 cpuLoad。进程采样缺失时，两个键一并省略。
+        jvm.processCpuCores?.takeIf { it.isFinite() && it >= 0 }?.let { metrics["processCpuCores"] = it }
+        // 保留旧键的 JMX 口径。容器下它可能以配额为分母，不能当作宿主容量占比。
         if (jvm.processCpuLoad in 0.0..1.0) {
             metrics[KEY_PROCESS_CPU_LOAD] = jvm.processCpuLoad
             metrics[KEY_CPU_LOAD] = jvm.processCpuLoad

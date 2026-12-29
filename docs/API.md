@@ -73,7 +73,7 @@ val snapshot = api.latestSnapshot() ?: return // 尚无任何采样
 | `server` | `ServerMetrics?` | 服务器指标;代理端为 null。 |
 | `proxy` | `ProxyMetrics?` | 代理端指标;服务端为 null(默认 null)。 |
 
-**`JvmMetrics`**(全平台通用):`heapUsedBytes`/`heapCommittedBytes`/`heapMaxBytes`(无上限为 -1)、`nonHeap*` 同款、`memoryPools: List<MemoryPoolMetric>`、`gcYoungCount`/`gcYoungTimeMs`/`gcOldCount`/`gcOldTimeMs`、`gcCollectors: List<GcCollectorMetric>`、`threadCount`/`daemonThreadCount`/`peakThreadCount`/`deadlockedThreadCount`、`loadedClassCount`/`totalLoadedClassCount`、`processCpuLoad`/`systemCpuLoad`(0.0–1.0,**-1.0 表示当前 JDK 不提供**)、`uptimeMs`/`startTimeMs`、`jvmArgs: List<String>`。
+**`JvmMetrics`**(全平台通用):`heapUsedBytes`/`heapCommittedBytes`/`heapMaxBytes`(无上限为 -1)、`nonHeap*` 同款、`memoryPools: List<MemoryPoolMetric>`、`gcYoungCount`/`gcYoungTimeMs`/`gcOldCount`/`gcOldTimeMs`、`gcCollectors: List<GcCollectorMetric>`、`threadCount`/`daemonThreadCount`/`peakThreadCount`/`deadlockedThreadCount`、`loadedClassCount`/`totalLoadedClassCount`、`processCpuCores`（可空，进程在采样窗口平均使用的逻辑核数）、`processCpuLoad`/`systemCpuLoad`(0.0–1.0,**-1.0 表示当前 JDK 不提供**)、`uptimeMs`/`startTimeMs`、`jvmArgs: List<String>`。
 
 **`ServerMetrics`**(仅 Bukkit 端):`tick: TickSample`、`onlinePlayers`、`maxPlayers`、`uptimeMs`、`worlds: List<WorldMetrics>?`(未采集到或历史档不含时为 null)、`pingDistribution: List<PingBucket>?`(在线玩家 ping 分桶,FR2.4,无人/不支持时 null)、`observedRegions: List<ObservedRegionMetrics>?`(Folia 已观测 region 明细,FR-12,非 Folia/无数据时 null)、`observedRegionWorlds: List<ObservedRegionWorldMetrics>?`(按世界汇总,FR-12)。
 
@@ -181,7 +181,7 @@ Authorization: Bearer <token>
 
 覆盖维度(去前缀短名,实际名带 `serverprobe_` 前缀):
 
-- **JVM**:`heap_used_bytes`、`heap_committed_bytes`、`heap_max_bytes`、`nonheap_used_bytes`、`nonheap_committed_bytes`、`nonheap_max_bytes`、`memory_pool_used_bytes`/`memory_pool_max_bytes`(label `pool`)、`gc_count_total`/`gc_time_seconds_total`(label `gc`,counter)、`gc_young_count_total`/`gc_young_time_seconds_total`/`gc_old_count_total`/`gc_old_time_seconds_total`(counter)、`threads`/`threads_daemon`/`threads_peak`/`threads_deadlocked`、`classes_loaded`(gauge)/`classes_loaded_total`(counter)、`process_cpu_load`/`system_cpu_load`、`uptime_seconds`。
+- **JVM**:`heap_used_bytes`、`heap_committed_bytes`、`heap_max_bytes`、`nonheap_used_bytes`、`nonheap_committed_bytes`、`nonheap_max_bytes`、`memory_pool_used_bytes`/`memory_pool_max_bytes`(label `pool`)、`gc_count_total`/`gc_time_seconds_total`(label `gc`,counter)、`gc_young_count_total`/`gc_young_time_seconds_total`/`gc_old_count_total`/`gc_old_time_seconds_total`(counter)、`threads`/`threads_daemon`/`threads_peak`/`threads_deadlocked`、`classes_loaded`(gauge)/`classes_loaded_total`(counter)、`snapshot_timestamp_seconds`、`process_cpu_cores`、`process_cpu_load`/`system_cpu_load`、`uptime_seconds`。
 - **服务器**(仅服务端):`tps`(labels `window` = 1m/5m/15m、`source` = `TickSampleSource` 固定枚举名，含 `FOLIA_GLOBAL_REGION`)、`mspt_seconds`(labels `quantile` = avg/p95/p99、`source` = `TickSampleSource` 固定枚举名，含 `FOLIA_GLOBAL_REGION`)、`players_online`、`players_max`、`server_uptime_seconds`、`world_loaded_chunks`/`world_entities`/`world_tile_entities`(label `world`)。`source` 仅为 TPS/MSPT 时间序列的 tick 来源维度，不是所有指标的公共 label。
 - **启动画像**(FR-25,仅内存存在最近一次启动画像时导出;代理端无画像不导出):`startup_total_seconds`、`startup_plugin_seconds`(label `plugin`,**与 `/probe startup` 的慢插件榜同源同截**:来源经 `SlowPluginRanking` 择优——Incision 精确 > agent 实测 > 日志解析近似——并同样截断到 `startup.top-n` 条)、`startup_world_seconds`(label `world`)。
 - **代理端**(仅代理端):`proxy_players_online`、`proxy_backend_players_online`(label `backend`)。
@@ -214,7 +214,9 @@ Authorization: Bearer <token>
 桥状态和托管指标由探针自身提供。
 
 - `core.bridge_status` 的 `version` 表示桥协议版本。可选的 `pluginVersion` 是当前运行的插件版本，读取不到时省略。
-- `metric_snapshot.payload.metrics.processCpuLoad` 对应 `serverprobe_process_cpu_load`，取值为 0 至 1。为兼容旧版 Worker，`cpuLoad` 同步发送相同的进程值。进程采样无效时两者均省略。旧版探针仅发送 `cpuLoad`，该值可能是整机负载，接收方应回退到本地进程采样。
+- `metric_snapshot.payload.metrics.timestampMs` 记录原始采样时刻（毫秒），对应 `serverprobe_snapshot_timestamp_seconds`（秒）。重发相同快照时不会刷新采样时间。
+- `processCpuCores` 与 `serverprobe_process_cpu_cores` 都是进程消耗的 CPU 时间增量除以单调时钟增量。满载一个逻辑核为 1，首拍或计数器不可用时省略，空闲时为 0。Worker 再除以宿主逻辑核数取得宿主容量占比。
+- 旧字段 `processCpuLoad` 和 `cpuLoad` 保留与 `serverprobe_process_cpu_load` 相同的 JMX 口径（0 至 1）。容器内 JMX 可能按配额计算，更早版本的 `cpuLoad` 也可能是整机负载。缺少新字段时应使用节点本地进程采样，避免复用旧值。
 
 接口:`top.wcpe.mc.plugin.serverprobe.api.bridge.BusinessHost`
 门面:`top.wcpe.mc.plugin.serverprobe.api.ServerProbeAPI.businessHost()`

@@ -34,7 +34,8 @@ class MetricSnapshotFrameTest {
         // 允许出现的键集合（多一个或少一个都算漂移）
         val expectedKeys = setOf(
             "tps", "msptAvg", "msptP95", "playersOnline", "heapUsed", "heapMax",
-            "threads", "processCpuLoad", "cpuLoad", "uptimeSeconds", "worlds", "gcCountTotal", "gcTimeMillis",
+            "timestampMs", "processCpuCores", "threads", "processCpuLoad", "cpuLoad",
+            "uptimeSeconds", "worlds", "gcCountTotal", "gcTimeMillis",
         )
         assertEquals(expectedKeys, metrics.keys, "metrics 字段集合必须与 §7.2 对照表一致")
 
@@ -50,6 +51,8 @@ class MetricSnapshotFrameTest {
         assertEquals(4_294_967_296L, metrics["heapMax"])
         // serverprobe_threads → threads
         assertEquals(187, metrics["threads"])
+        assertEquals(1_760_842_364_000L, metrics["timestampMs"])
+        assertEquals(1.5, metrics["processCpuCores"])
         // 两个键都对应进程样本。整机负载在此快照中为 0.31。
         assertEquals(0.2, metrics["processCpuLoad"])
         assertEquals(0.2, metrics["cpuLoad"])
@@ -94,6 +97,16 @@ class MetricSnapshotFrameTest {
         assertEquals(0.2, metrics["cpuLoad"])
         assertFalse(metrics.containsKey("tps"), "代理端无 TPS，不得产出该字段")
         assertFalse(metrics.containsKey("worlds"), "代理端无世界概念，不得产出该字段")
+    }
+
+    @Test
+    fun `进程核数与旧配额百分比互不回填`() {
+        for (cores in listOf(null, 0.0, 2.5, -1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            val sample = jvm().toBuilder().processCpuCores(cores).processCpuLoad(1.0).build()
+            val metrics = MetricSnapshotFrame.metrics(bukkitSnapshot().toBuilder().jvm(sample).build())
+            assertEquals(cores?.takeIf { it == 0.0 || it == 2.5 }, metrics["processCpuCores"])
+            assertEquals(1.0, metrics["processCpuLoad"])
+        }
     }
 
     @Test
@@ -246,6 +259,7 @@ class MetricSnapshotFrameTest {
         .loadedClassCount(1_000)
         .totalLoadedClassCount(2_000L)
         .processCpuLoad(0.2)
+        .processCpuCores(1.5)
         .systemCpuLoad(0.31)
         .uptimeMs(98_765_400L)
         .build()

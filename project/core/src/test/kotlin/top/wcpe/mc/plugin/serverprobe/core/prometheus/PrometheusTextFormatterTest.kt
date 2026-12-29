@@ -68,6 +68,8 @@ class PrometheusTextFormatterTest {
         assertContainsLine(text, """serverprobe_threads{serverId="srv-1",platform="BUKKIT"} 42""")
         assertContainsLine(text, """serverprobe_classes_loaded_total{serverId="srv-1",platform="BUKKIT"} 20000""")
 
+        assertContainsLine(text, """serverprobe_snapshot_timestamp_seconds{serverId="srv-1",platform="BUKKIT"} 1700000000""")
+        assertContainsLine(text, """serverprobe_process_cpu_cores{serverId="srv-1",platform="BUKKIT"} 1.5""")
         // CPU 可用(>=0)应导出
         assertContainsLine(text, """serverprobe_process_cpu_load{serverId="srv-1",platform="BUKKIT"} 0.25""")
 
@@ -124,6 +126,7 @@ class PrometheusTextFormatterTest {
         assertTrue(text.contains("serverprobe_memory_pool_used_bytes"), "内存池 used 应仍导出")
         assertFalse(text.contains("serverprobe_memory_pool_max_bytes"), "内存池 max=-1 不应导出")
 
+        assertFalse(text.contains("serverprobe_process_cpu_cores"))
         // CPU=-1.0 不导出
         assertFalse(text.contains("serverprobe_process_cpu_load"), "process_cpu_load=-1.0 不应导出")
         assertFalse(text.contains("serverprobe_system_cpu_load"), "system_cpu_load=-1.0 不应导出")
@@ -440,6 +443,7 @@ class PrometheusTextFormatterTest {
         .loadedClassCount(15000)
         .totalLoadedClassCount(20000)
         .processCpuLoad(0.25)
+        .processCpuCores(1.5)
         .systemCpuLoad(0.5)
         .uptimeMs(60000)
         .startTimeMs(1_700_000_000_000)
@@ -488,6 +492,7 @@ class PrometheusTextFormatterTest {
             .nonHeapMaxBytes(-1)
             .memoryPools(listOf(MemoryPoolMetric.builder().name("Metaspace").usedBytes(100).maxBytes(-1).build()))
             .processCpuLoad(-1.0)
+            .processCpuCores(null)
             .systemCpuLoad(-1.0)
             .build())
         .server(

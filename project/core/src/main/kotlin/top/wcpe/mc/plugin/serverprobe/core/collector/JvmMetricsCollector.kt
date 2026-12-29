@@ -26,6 +26,8 @@ import top.wcpe.mc.plugin.serverprobe.api.collector.JvmMetricsCollector as JvmMe
 @Service
 class JvmMetricsCollector : JvmMetricsCollectorApi {
 
+    private val cpuSampler = ProcessCpuSampler()
+
     /** 组件注册中心,用于在初始化完成后自注册。 */
     @Inject
     lateinit var registry: ProbeRegistry
@@ -92,6 +94,7 @@ class JvmMetricsCollector : JvmMetricsCollectorApi {
             .loadedClassCount(classLoadingBean.loadedClassCount)
             .totalLoadedClassCount(classLoadingBean.totalLoadedClassCount)
             .processCpuLoad(JmxSupport.processCpuLoad())
+            .processCpuCores(cpuSampler.sample())
             .systemCpuLoad(JmxSupport.systemCpuLoad())
             .uptimeMs(runtimeBean.uptime)
             .startTimeMs(runtimeBean.startTime)
