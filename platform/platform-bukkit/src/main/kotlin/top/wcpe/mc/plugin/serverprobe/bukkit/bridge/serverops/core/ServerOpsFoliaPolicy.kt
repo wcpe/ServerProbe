@@ -71,6 +71,9 @@ internal object ServerOpsFoliaPolicy {
     /** 能力清单使用的写动作可达性判断。 */
     internal fun canWrite(action: String): Boolean = isAllowed(action, ALLOWED_WRITE)
 
+    /** 旧治理指令和白名单查询都遵循同一平台写入限制。 */
+    internal fun canWriteWhitelist(): Boolean = canWrite(ServerOpsBusinessProvider.ACTION_WHITELIST_UPDATE)
+
     private fun check(action: String, allowed: Set<String>) {
         if (isAllowed(action, allowed)) return
         throw ServerOpsFailure.unsupported(

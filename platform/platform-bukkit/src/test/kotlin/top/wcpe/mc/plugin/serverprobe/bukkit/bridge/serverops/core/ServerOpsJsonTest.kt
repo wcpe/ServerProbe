@@ -14,13 +14,15 @@ class ServerOpsJsonTest {
 
     @Test
     fun `面板可区分空名单和只读状态`() {
-        val empty = ServerOpsJson.encode(WhitelistResult(true, emptyList(), true))
+        val empty = ServerOpsJson.encode(WhitelistResult(true, emptyList(), true, 0))
         assertTrue(empty.contains("\"enabled\":true"), empty)
         assertTrue(empty.contains("\"players\":[]"), empty)
         assertTrue(empty.contains("\"readOnly\":true"), empty)
-        val editable = ServerOpsJson.encode(WhitelistResult(false, listOf("Alex"), false))
+        assertTrue(empty.contains("\"unresolvedCount\":0"), empty)
+        val editable = ServerOpsJson.encode(WhitelistResult(false, listOf("Alex"), false, 2))
         assertTrue(editable.contains("\"players\":[\"Alex\"]"), editable)
         assertTrue(editable.contains("\"readOnly\":false"), editable)
+        assertTrue(editable.contains("\"unresolvedCount\":2"), editable)
     }
 
     @Test

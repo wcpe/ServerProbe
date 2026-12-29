@@ -12,6 +12,7 @@ import taboolib.module.configuration.Configuration
 import top.wcpe.mc.plugin.serverprobe.api.bridge.ActionRequest
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.BukkitBridgeCommandHandler
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.ServerOpsBusinessProvider
+import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommand
 import top.wcpe.mc.plugin.serverprobe.core.bridge.BridgeCommandRegistry
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.json.Json
@@ -47,6 +48,28 @@ class ServerOpsFoliaPolicyTest {
         assertFalse(provider.whitelistReadOnly)
         ServerOpsFoliaPolicy.isFolia = { true }
         assertTrue(provider.whitelistReadOnly)
+    }
+
+    @Test
+    fun `Folia 即使启动时桥已启用也拒绝旧治理入口增删白名单`() {
+        ServerOpsFoliaPolicy.isFolia = { true }
+        val handler = BukkitBridgeCommandHandler()
+        val provider = ServerOpsBusinessProvider()
+        var ready = false
+        val snapshotOnly = BukkitBridgeCommandHandler.forBridge(handler) { ready }
+        ready = true
+        val full = BukkitBridgeCommandHandler.forBridge(handler) { ready }
+        for (route in listOf(snapshotOnly, full)) {
+            provider.commandRegistry = BridgeCommandRegistry().apply { register(route) }
+            assertTrue(provider.whitelistReadOnly)
+            for (action in listOf("whitelist_add", "whitelist_remove")) {
+                val command = BridgeCommand(action, "Alex", "", "request")
+                // 完整入口直接验证调度后的指令分派，单测不启动 Bukkit 调度器。
+                val result = if (route === handler) handler.dispatch(command) else route.handle(command)
+                assertFalse(result.success)
+                if (route === handler) assertEquals("UNSUPPORTED: Folia 白名单只读", result.error)
+            }
+        }
     }
 
     @Test

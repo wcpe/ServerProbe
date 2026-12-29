@@ -72,7 +72,7 @@ class ServerOpsBusinessProvider : BusinessProvider {
     lateinit var commandRegistry: BridgeCommandRegistry
 
     internal val whitelistReadOnly: Boolean
-        get() = !ServerOpsFoliaPolicy.canWrite(ACTION_WHITELIST_UPDATE) ||
+        get() = !ServerOpsFoliaPolicy.canWriteWhitelist() ||
             !::commandRegistry.isInitialized || commandRegistry.handler !is BukkitBridgeCommandHandler
 
     /** 依赖注入完成后做平台门并自注册（与既有 Provider 同一范式）。 */

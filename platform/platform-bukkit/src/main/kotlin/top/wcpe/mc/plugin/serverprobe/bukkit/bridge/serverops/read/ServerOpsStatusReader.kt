@@ -75,11 +75,16 @@ internal object ServerOpsStatusReader {
     )
 
     /** 仅访问全局白名单和档案名。读取失败交给派发层报告，避免将故障显示为空名单。 */
-    fun whitelist(readOnly: Boolean, server: Server = Bukkit.getServer()): WhitelistResult = WhitelistResult(
-        enabled = server.hasWhitelist(),
-        players = server.whitelistedPlayers.mapNotNull { it.name?.takeIf(String::isNotBlank) }.sorted(),
-        readOnly = readOnly,
-    )
+    fun whitelist(readOnly: Boolean, server: Server = Bukkit.getServer()): WhitelistResult {
+        val profiles = server.whitelistedPlayers
+        val names = profiles.mapNotNull { it.name?.takeIf(String::isNotBlank) }.sorted()
+        return WhitelistResult(
+            enabled = server.hasWhitelist(),
+            players = names,
+            readOnly = readOnly,
+            unresolvedCount = profiles.size - names.size,
+        )
+    }
 
     private fun serverSection(): StatusServerSection {
         val server = Bukkit.getServer()
@@ -317,4 +322,5 @@ internal data class WhitelistResult(
     val enabled: Boolean,
     val players: List<String>,
     val readOnly: Boolean,
+    val unresolvedCount: Int,
 )

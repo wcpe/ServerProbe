@@ -716,6 +716,7 @@ internal object ServerOpsJson {
             "enabled" to literalize(value.enabled),
             "players" to literalize(value.players),
             "readOnly" to literalize(value.readOnly),
+            "unresolvedCount" to literalize(value.unresolvedCount),
     )
     private fun wireWorldBorderEntry(value: WorldBorderEntry): Map<String, Any?> = linkedMapOf(
             "centerX" to literalize(value.centerX),
