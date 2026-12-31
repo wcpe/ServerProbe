@@ -55,6 +55,8 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
     @Volatile
     private var cache: WorldSample = WorldSample.BukkitMetrics(emptyList())
 
+    private val tileEntities = TileEntityCounter()
+
     /** 主线程限频采样任务。 */
     private val task = ReloadableCollectorTask("world.collect", ProbeConfig::worldSamplePeriodTicks, async = false) {
         runCatching { sampleWorlds() }.onFailure { ProbeLogger.error("世界采集失败", it) }
@@ -125,7 +127,7 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
                 .name(world.name)
                 .loadedChunks(loadedChunks.size)
                 .entityCount(entities.size)
-                .tileEntityCount(loadedChunks.sumOf { it.tileEntities.size })
+                .tileEntityCount(tileEntities.count(loadedChunks))
                 .entitiesByType(if (withTypes) entities.groupingBy { it.type.name }.eachCount() else null)
                 .build()
         }

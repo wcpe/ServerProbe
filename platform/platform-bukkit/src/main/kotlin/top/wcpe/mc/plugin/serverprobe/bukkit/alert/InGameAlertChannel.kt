@@ -4,9 +4,10 @@ import org.bukkit.Bukkit
 import org.bukkit.entity.Player
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
+import taboolib.common.platform.function.adaptCommandSender
 import taboolib.common.platform.function.submit
+import taboolib.module.lang.sendLang
 import taboolib.platform.submitAtEntity
-import taboolib.platform.util.sendLang
 import top.wcpe.mc.plugin.serverprobe.core.alert.AlertChannel
 import top.wcpe.mc.plugin.serverprobe.core.alert.AlertChannelRegistry
 import top.wcpe.mc.plugin.serverprobe.core.alert.AlertEvent
@@ -73,7 +74,7 @@ class InGameAlertChannel : AlertChannel {
             rule.level == AlertLevel.CRITICAL -> LANG_FIRING_CRITICAL
             else -> LANG_FIRING_WARN
         }
-        player.sendLang(langKey, type, value, threshold)
+        adaptCommandSender(player).sendLang(langKey, type, value, threshold)
     }
 
     /**

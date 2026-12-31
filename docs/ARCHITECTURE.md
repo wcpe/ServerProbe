@@ -143,7 +143,7 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 同一快照由 `/probe tps`、Prometheus、Web 总览和 FR-08 `ServerProbeApi.read()` 读取；全局 TPS/MSPT 使用 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度（不含各 region 的计算负载），逐 region 明细独立成段，region 序列指标绝不回填全局行。映射相关的世界句柄、regionizer 和中心区块坐标由 `FoliaRegionBridge` 运行时解析，详见 [ADR-0033](adr/0033-folia-global-region-and-mapping-agnostic-bridge.md)；实现与真实验收证据见 [FR-12 规格](specs/folia-observed-regions.md) 和 [ADR-23](adr/0023-folia-current-region-identity.md)。
 
 ### 7.5 实体/区块采集
-- 非 Folia:`submit{}`(同步)遍历 `world.getEntities()`/`getLoadedChunks()`。
+- 非 Folia 在主线程按采样周期读取世界数据。方块实体以全部已加载区块为准。支持过滤重载的 Paper 在筛选时计数，避免为每个方块实体创建状态快照。不支持过滤或忽略过滤器时，回退到逐区块读取。
 - Folia：全局调度线程按世界采样周期缓存世界名。每次采集从区域采样器读取同一轮有效的 `RegionStats`，不跨线程访问世界对象。缺失时区块数、实体数以 `-1` 表示不可用，统计恢复后随下一次指标采集更新；确实为零的计数不作降级。
 
 ---

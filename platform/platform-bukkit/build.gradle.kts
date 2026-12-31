@@ -8,7 +8,6 @@ plugins {
 taboolib {
     env {
         install(Bukkit)
-        install(BukkitUtil)
         install(I18n)
         install(Incision)
     }
