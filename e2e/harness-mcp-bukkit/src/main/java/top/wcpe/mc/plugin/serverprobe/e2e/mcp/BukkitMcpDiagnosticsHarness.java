@@ -81,6 +81,12 @@ public final class BukkitMcpDiagnosticsHarness extends JavaPlugin {
             try {
                 Thread.sleep(5_000L);
                 verification.run();
+                // 只在本用例写出结果后收尾，避免共享依赖此桩的其它场景被提前关闭。
+                String result = System.getenv("MC_TESTKIT_E2E_RESULT_FILE");
+                if (PAPER_SCENARIO.equals(System.getenv("MC_TESTKIT_E2E_SCENARIO")) &&
+                    result != null && new File(result).isFile()) {
+                    Bukkit.getScheduler().runTask(this, Bukkit::shutdown);
+                }
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
             }
@@ -89,23 +95,65 @@ public final class BukkitMcpDiagnosticsHarness extends JavaPlugin {
         thread.start();
     }
 
-    /** 调用纯函数触发有限次数的 Arthas watch 与 trace，不改变服务器状态。 */
+    /** 只对本验收桩执行有限次增强与恢复，验证录制文件可以实际写出。 */
     private void verifyModernArthas(McpDiagnosticsE2eSupport.Client client) throws Exception {
         String className = BukkitMcpDiagnosticsHarness.class.getName();
-        String watchTask = client.task("arthas_watch", "{\"className\":\"" + className + "\",\"methodName\":\"watchTarget\",\"expression\":\"{params,returnObj}\",\"maxMatches\":1,\"timeoutMillis\":" + ARTHAS_OBSERVE_TIMEOUT_MILLIS + "}");
+        // 首次命中可能和输出增强结果同时发生。保留两个触发间隔，避免首次命中即关闭输出流。
+        String watchTask = client.task("arthas_watch", "{\"className\":\"" + className + "\",\"methodName\":\"watchTarget\",\"expression\":\"{params,returnObj}\",\"maxMatches\":2,\"timeoutMillis\":" + ARTHAS_OBSERVE_TIMEOUT_MILLIS + "}");
         invokeTargetUntilComplete(client, watchTask);
         String watch = client.awaitSuccess(watchTask, "watch");
         require(watch.contains(TARGET_VALUE), "结构化 watch 未记录目标调用");
 
-        String traceTask = client.task("arthas_trace", "{\"className\":\"" + className + "\",\"methodName\":\"watchTarget\",\"maxMatches\":1,\"timeoutMillis\":" + ARTHAS_OBSERVE_TIMEOUT_MILLIS + "}");
+        String traceTask = client.task("arthas_trace", "{\"className\":\"" + className + "\",\"methodName\":\"watchTarget\",\"maxMatches\":2,\"timeoutMillis\":" + ARTHAS_OBSERVE_TIMEOUT_MILLIS + "}");
         invokeTargetUntilComplete(client, traceTask);
-        client.awaitSuccess(traceTask, "trace");
+        String trace = client.awaitSuccess(traceTask, "trace");
+        require(trace.contains("watchTarget"), "结构化 trace 未返回目标方法");
 
         String artifactName = copyOriginalClassArtifact();
         client.awaitSuccess(client.task("arthas_redefine", "{\"artifactName\":\"" + artifactName + "\",\"timeoutMillis\":5000}"), "redefine");
         String retransformOutput = client.awaitSuccess(client.task("arthas_retransform", "{\"artifactName\":\"" + artifactName + "\",\"timeoutMillis\":5000}"), "retransform");
         String retransformList = client.awaitSuccess(client.task("arthas_execute", "{\"command\":\"retransform -l\",\"timeoutMillis\":5000}"), "retransform 列表");
         client.awaitSuccess(client.task("arthas_revert", "{\"entryId\":" + retransformEntryId(retransformOutput, retransformList, className) + ",\"timeoutMillis\":5000}"), "revert");
+        verifyJfrArtifacts(client);
+    }
+
+    /** 实际录制、导出和停止，不能只检查 Arthas 任务的退出状态。 */
+    private void verifyJfrArtifacts(McpDiagnosticsE2eSupport.Client client) throws Exception {
+        File workspace = new File(getDataFolder().getParentFile(), "ServerProbe/mcp-workspace/artifacts");
+        String prefix = "sample-" + UUID.randomUUID();
+        String dump = prefix + "-live.jfr";
+        String stop = prefix + "-end.jfr";
+        client.awaitSuccess(client.task("jfr_start", "{\"settings\":\"profile\",\"timeoutMillis\":30000}"), "jfr_start");
+        try {
+            exportRecording(client, "jfr_dump", dump);
+            verifyRecording(new File(workspace, dump));
+        } finally {
+            exportRecording(client, "jfr_stop", stop);
+        }
+        verifyRecording(new File(workspace, stop));
+
+        String timed = prefix + "-timed.jfr";
+        String args = "{\"durationSeconds\":2,\"artifactName\":\"" + timed + "\",\"timeoutMillis\":30000}";
+        client.awaitSuccess(client.task("jfr_start", args), "jfr_start");
+        File target = new File(workspace, timed);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (target.length() <= 68 && System.nanoTime() < deadline) {
+            Thread.sleep(100L);
+        }
+        verifyRecording(target);
+    }
+
+    private void exportRecording(McpDiagnosticsE2eSupport.Client client, String operation, String file) throws Exception {
+        String args = "{\"artifactName\":\"" + file + "\",\"timeoutMillis\":30000}";
+        client.awaitSuccess(client.task(operation, args), operation);
+    }
+
+    private void verifyRecording(File file) throws Exception {
+        require(file.isFile() && file.length() > 68, "JFR 工件未生成或只有文件头");
+        try (InputStream stream = Files.newInputStream(file.toPath())) {
+            require(stream.read() == 'F' && stream.read() == 'L' && stream.read() == 'R' && stream.read() == 0,
+                "工件不是 JFR 录制文件");
+        }
     }
 
     /**

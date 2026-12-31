@@ -154,11 +154,9 @@ enum class ConfigTier {
         /**
          * 预定档表但**不计入 66 键定档表**的键:出现时按 GUARDED 校验。
          *
-         * 目前只有托管指标推送间隔(规格 §3.3 给出 `>= 1000ms` 下限):FR-46 起 `config.yml` 与
-         * [top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig] 都已带上该键,但它不在协议规格
-         * §7.1 的 66 键权威表内——保留在表外是为了不破坏"66 键"这一可断言的数量契约。
+         * 指标推送间隔和调试时的死锁检查许可都会改变采集开销，保留原有固定键表的边界。
          */
-        private val RESERVED_GUARDED_KEYS: Set<String> = setOf(KEY_METRICS_PUSH_INTERVAL_MS)
+        private val RESERVED_GUARDED_KEYS: Set<String> = setOf(KEY_METRICS_PUSH_INTERVAL_MS, "deadlock.enabled")
 
         /**
          * 预定档表但**不计入 66 键定档表**的键:出现时按 SAFE 校验。

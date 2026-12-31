@@ -45,7 +45,6 @@ taboolib {
     env {
         install(Basic)
         install(Bukkit)
-        install(BukkitUtil)
         install(CommandHelper)
         install(I18n)
         install(Incision)

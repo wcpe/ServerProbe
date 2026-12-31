@@ -546,4 +546,15 @@ class PrometheusTextFormatterTest {
         val present = text.lineSequence().any { it == expected }
         assertTrue(present, "应包含行:\n$expected\n实际输出:\n$text")
     }
+
+    @Test
+    fun `未检测时不导出死锁序列而非负读数照常上报`() {
+        fun format(count: Int): String = PrometheusTextFormatter.format(
+            fullServerSnapshot().toBuilder().jvm(baseJvm().toBuilder().deadlockedThreadCount(count).build()).build()
+        )
+        assertFalse(format(-1).contains("serverprobe_threads_deadlocked"))
+        for (count in listOf(0, 3)) {
+            assertContainsLine(format(count), """serverprobe_threads_deadlocked{serverId="srv-1",platform="BUKKIT"} $count""")
+        }
+    }
 }

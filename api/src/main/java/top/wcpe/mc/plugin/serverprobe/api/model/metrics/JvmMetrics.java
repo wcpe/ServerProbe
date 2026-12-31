@@ -42,7 +42,7 @@ public class JvmMetrics {
     int daemonThreadCount;
     /** 峰值线程数。 */
     int peakThreadCount;
-    /** 死锁线程数(0 表示无死锁)。 */
+    /** 死锁线程数。未执行或不支持检测时为 -1，已检测且没有死锁时为 0。 */
     int deadlockedThreadCount;
     /** 当前已加载类数量。 */
     int loadedClassCount;

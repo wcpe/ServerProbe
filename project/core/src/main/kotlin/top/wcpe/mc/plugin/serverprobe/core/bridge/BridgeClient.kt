@@ -104,6 +104,11 @@ class BridgeClient {
     @Volatile
     private var sender: FrameSender? = null
 
+    private val playerEvents = PlayerEventRoute()
+
+    /** 供代理端只在插件桥运行时订阅路由事件。关闭返回值可安全注销。 */
+    fun observePlayerEvents(listener: (Boolean) -> Unit): AutoCloseable = playerEvents.bind(listener)
+
     @Volatile
     private var kernel: BridgeKernel? = null
 
@@ -413,6 +418,7 @@ class BridgeClient {
 
             spill = store
             sender = frameSender
+            activatePlayerEvents(frameSender)
             pools = bridgePools
             kernel = bridgeKernel
             BridgeStatusRoute.CURRENT_POOLS = bridgePools
@@ -511,6 +517,7 @@ class BridgeClient {
         //    字段置空则让 publisher/submit 路径自然降级为“未受理”，而不是对着半成品发。
         BridgeStatusRoute.CURRENT_POOLS = null
         spill = null
+        deactivatePlayerEvents()
         sender = null
         pools = null
         kernel = null
@@ -647,6 +654,7 @@ class BridgeClient {
         spillThread = null
         heartbeatThread = null
         kernel = null
+        deactivatePlayerEvents()
         sender = null
         spill = null
         pools = null
@@ -661,13 +669,26 @@ class BridgeClient {
      * 绝不抛、可在任意线程调用（含主线程）。
      */
     fun emitPlayerEvent(eventType: String, fields: Map<String, String>) {
-        val frame = OutboundFrame(
-            type = OutboundFrame.TYPE_EVENT,
-            event = eventType,
-            payload = BridgeEventFrames.playerEventJson(resolveInstance(), eventType, fields),
-            priority = OutboundFrame.Priority.BEST_EFFORT_EVENT,
-        )
-        sender?.submit(frame)
+        playerEvents.emit(eventType, fields)
+    }
+
+    private fun activatePlayerEvents(output: FrameSender) {
+        val instance = resolveInstance()
+        playerEvents.publish { type, fields ->
+            output.submit(
+                OutboundFrame(
+                    type = OutboundFrame.TYPE_EVENT,
+                    event = type,
+                    payload = BridgeEventFrames.playerEventJson(instance, type, fields),
+                    priority = OutboundFrame.Priority.BEST_EFFORT_EVENT,
+                ),
+            )
+        }
+    }
+
+    private fun deactivatePlayerEvents() {
+        runCatching { playerEvents.publish(null) }
+            .onFailure { ProbeLogger.warn("注销玩家路由监听失败（${it.javaClass.simpleName}）") }
     }
 
     /**

@@ -84,10 +84,11 @@ class AlertTypeTest {
         assertNull(AlertType.HEAP_USAGE_HIGH.extract(snapshot), "堆上限为 0 时应为 null(避免除零)")
     }
 
-    /** DEADLOCK:取死锁线程数(恒有值);大于阈值(通常 0)越线。 */
+    /** DEADLOCK:取有效死锁线程数;大于阈值(通常 0)越线。 */
     @Test
     fun `DEADLOCK 取死锁线程数并按下限比较`() {
         // 无死锁 → 0,不越线;有死锁 → >0,越线。代理端亦有 JVM 维度,死锁恒可取。
+        assertNull(AlertType.DEADLOCK.extract(serverSnapshot(tps1m = 20.0, deadlockedThreadCount = -1)))
         assertEquals(0.0, AlertType.DEADLOCK.extract(proxySnapshot())!!, delta)
         assertEquals(2.0, AlertType.DEADLOCK.extract(serverSnapshot(tps1m = 20.0, deadlockedThreadCount = 2))!!, delta)
         assertTrue(AlertType.DEADLOCK.violated(2.0, 0.0), "死锁数 >0 应越线")

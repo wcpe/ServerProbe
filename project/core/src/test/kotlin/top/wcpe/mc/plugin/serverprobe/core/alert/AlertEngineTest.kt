@@ -286,4 +286,16 @@ class AlertEngineTest {
         .startTimeMs(0)
         .jvmArgs(emptyList())
         .build()
+
+    @Test
+    fun `未检测不触发恢复且重新启用后仍可告警`() {
+        engine.configureForTest(
+            registry,
+            listOf(AlertRule(AlertType.DEADLOCK, threshold = 0.0, sustainCycles = 1, level = AlertLevel.CRITICAL, enabled = true)),
+        )
+        for (count in listOf(-1, 2, -1, 0, 2, 0)) {
+            engine.evaluate(serverSnapshot(tps1m = 20.0, deadlockedThreadCount = count))
+        }
+        assertEquals(listOf(true, true, false), channel.events.map { it.firing })
+    }
 }

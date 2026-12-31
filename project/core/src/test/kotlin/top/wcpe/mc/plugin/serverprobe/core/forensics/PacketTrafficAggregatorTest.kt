@@ -93,6 +93,36 @@ class PacketTrafficAggregatorTest {
         }
     }
 
+    @Test
+    fun `写入线程多于分槽时方向计数和前缀合并仍然精确`() {
+        val traffic = PacketTrafficAggregator(maxIpLabels = 1)
+        val workers = 16
+        val start = java.util.concurrent.CyclicBarrier(workers)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
+        try {
+            val jobs = List(workers) { id ->
+                pool.submit {
+                    start.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    repeat(2000) {
+                        traffic.recordMasked(PacketDirection.INGRESS, "small", -1, "one")
+                        traffic.recordMasked(PacketDirection.EGRESS, "large", 7, if (id % 2 == 0) "two" else null)
+                    }
+                }
+            }
+            jobs.forEach { it.get(30, java.util.concurrent.TimeUnit.SECONDS) }
+            val report = traffic.snapshotAndReset(1000L)
+            assertEquals(32000L, report.ingressPacketsPerSecond)
+            assertEquals(32000L, report.egressPacketsPerSecond)
+            assertEquals(0L, report.ingressBytesPerSecond)
+            assertEquals(224000L, report.egressBytesPerSecond)
+            assertEquals(mapOf("one" to 32000L, "other" to 16000L), report.maskedIpPacketCounts)
+            assertEquals(mapOf("small" to 32000L, "large" to 32000L), report.packetTypeCounts)
+            assertEquals(0L, traffic.snapshotAndReset(1000L).ingressPacketsPerSecond)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     /** 超出 Top-N 的脱敏前缀必须折叠到 other。 */
     @Test
     fun `超过TopN的IP前缀折叠为other`() {

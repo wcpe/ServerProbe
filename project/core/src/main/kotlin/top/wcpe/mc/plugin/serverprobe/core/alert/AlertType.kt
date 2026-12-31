@@ -55,10 +55,11 @@ enum class AlertType {
      * 死锁:观测死锁线程数,大于阈值即越线。
      *
      * 属事件型——阈值语义为"个数下限",通常配 `threshold = 0`(出现任一死锁线程即触发);
-     * 死锁数恒有值(无死锁归一为 0),故取值不为 null。
+     * 检测关闭或不可用时读数缺失，不发送告警或恢复通知。
      */
     DEADLOCK {
-        override fun extract(snapshot: MetricSnapshot): Double? = snapshot.jvm.deadlockedThreadCount.toDouble()
+        override fun extract(snapshot: MetricSnapshot): Double? =
+            snapshot.jvm.deadlockedThreadCount.takeIf { it >= 0 }?.toDouble()
         override fun violated(value: Double, threshold: Double): Boolean = value > threshold
     },
 

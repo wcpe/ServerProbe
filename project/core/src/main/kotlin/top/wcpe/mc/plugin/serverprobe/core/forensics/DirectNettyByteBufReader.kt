@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
  * 直连 Netty `ByteBuf` 的读取器模板：摘要、分块、VarInt 包 ID 与十六进制转换等公共逻辑在此共享。
  *
  * `project:core` 是平台无关模块，不能 `compileOnly` Netty；各平台模块（`platform-bungee` /
- * `platform-velocity`）继承本类，只提供四个针对自己 `ByteBuf` 的访问点拨口——这样多个平台的
+ * `platform-velocity`）继承本类，只提供针对自己 `ByteBuf` 的访问点拨口——这样多个平台的
  * 直连实现只有一份，不会各自漂移。
  *
  * 产出语义与 `ReflectiveNettyByteBufReader` 完全一致。
@@ -55,19 +55,36 @@ abstract class DirectNettyByteBufReader : NettyByteBufReader {
     ): NettyRawPacketCapture? {
         val buffer = byteBufOf(message) ?: return null
         val length = readableBytesOf(buffer).coerceAtLeast(0)
-        val prefix = varIntScratch()
-        val prefixLen = length.coerceAtMost(MAX_VAR_INT_BYTES)
-        if (prefixLen > 0) getBytesOf(buffer, readerIndexOf(buffer), prefix, 0, prefixLen)
         return NettyRawPacketCapture(
             originalLength = length,
             sha256 = "",
             candidatePayload = EMPTY_PAYLOAD,
-            fallbackPacketType = NettyFallbackPacketTypes.of(
-                platformId,
-                direction,
-                readVarInt(prefix, prefixLen),
-            ),
+            fallbackPacketType = NettyFallbackPacketTypes.of(platformId, direction, packetIdOf(buffer, length)),
         )
+    }
+
+    /** 关闭存储时直送连接的配对队列。已有解码类型的出站包只读取长度。 */
+    fun recordLightweight(message: Any, direction: PacketDirection, pairing: NettyPacketPairing) {
+        val buffer = byteBufOf(message) ?: return
+        val length = readableBytesOf(buffer).coerceAtLeast(0)
+        if (direction == PacketDirection.EGRESS && pairing.recordDecodedOutbound(length)) return
+        pairing.recordLightweight(direction, length, packetIdOf(buffer, length))
+    }
+
+    private fun packetIdOf(buffer: Any, length: Int): Int? {
+        if (length == 0) return null
+        val index = readerIndexOf(buffer)
+        val first = firstByteOf(buffer, index)
+        if (first in 0..VALUE_MASK) return first
+        val prefix = varIntScratch()
+        val prefixLen = length.coerceAtMost(MAX_VAR_INT_BYTES)
+        if (first < 0) {
+            getBytesOf(buffer, index, prefix, 0, prefixLen)
+        } else {
+            prefix[0] = first.toByte()
+            if (prefixLen > 1) getBytesOf(buffer, index + 1, prefix, 1, prefixLen - 1)
+        }
+        return readVarInt(prefix, prefixLen)
     }
 
     /** 超过候选上限的长包走分块路径：复用线程缓冲中转，候选只保留前缀。 */
@@ -96,6 +113,9 @@ abstract class DirectNettyByteBufReader : NettyByteBufReader {
 
     /** 当前读指针位置（`getBytes` 绝对下标基准）。 */
     protected abstract fun readerIndexOf(buffer: Any): Int
+
+    /** 返回首字节的无符号值。保留原有读取器的批量读取回退，单字节包号不访问线程缓冲。 */
+    protected open fun firstByteOf(buffer: Any, index: Int): Int = -1
 
     /** 从绝对下标 [index] 起读 [length] 字节进 [dst]（从 [dstIndex] 开始写）。 */
     protected abstract fun getBytesOf(buffer: Any, index: Int, dst: ByteArray, dstIndex: Int, length: Int)

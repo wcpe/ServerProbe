@@ -23,12 +23,16 @@
 
 - `project:core` 定义平台无关的 `PacketObservation`、聚合器、脱敏器、查询模型和 `PacketForensicsStore`；各平台模块只负责连接生命周期、玩家关联和协议包规范化。
 - Netty EventLoop 上只完成计数、类型识别、SHA-256 增量计算与白名单载荷的有界复制；严禁跨线程保留 `ByteBuf`。记录进入有界 MPSC 队列，由单写线程批量事务落库；队列满时丢弃取证记录并增加 dropped 指标，不阻塞网络线程。启动整理/存量迁移在写线程中异步执行，整理完成前存储处于准备中：命令不得回执“已开启”，也不接受新写入；写线程就绪后才确认可采集。
+- 存储关闭时，直连读取器把原始长度和回退类型写到连接内的 32 槽入站队列，不为每个包生成摘要对象。已解码的出站包只读长度，未配对时保留 VarInt 回退。单字节包号只读首字节，不推进读指针。轻量包与完整包按同一队列顺序结算，溢出和移除时保留未解码入站计数。移除时由 EventLoop 清理，热切换不补录关闭期间的包。
+- 每个连接复用所属平台的包类元数据。Bungee 仅展开包装内的 PluginMessage，频道始终从当前实例读取，取证关闭时跳过频道读取。
 - Bukkit/Paper/Folia 从玩家 `ChannelPipeline` 接入；BungeeCord/Velocity 从连接管线接入。注入 handler 使用 ServerProbe 唯一名称，支持登录、转服、重连和卸载时幂等移除。
 - 包类型优先采用已解码消息类规范名；无法解码时按平台、方向和包 ID 形成稳定名称，范围外 ID 仅使用有限缓存。关闭明细时仍统计包类型与字节数，跳过插件消息频道提取。完整取证时按消息实例解析频道并执行双白名单；开关切换时，缺失完整捕获信息的包只参与流量聚合。分块读取时，从首块的有效字节解析包 ID，不受保存载荷的长度上限影响。分块摘要的临时缓冲不随记录入队。
 - SQLite 使用 WAL、`busy_timeout`、批量插入和按 `captured_at,id` 的游标分页；索引覆盖时间、方向、类型、玩家、IP。清理分批执行并在删除后做增量回收与 checkpoint，不在网络线程或服务器主线程做磁盘 IO。运行期 `off` 只停止采集；已入库证据保留只读查询能力，重启后的默认关闭状态也能读取历史，重新 `on` 后复用同一写线程继续追加。只读维护线程继续按最新保留期配置删除过期敏感记录、逐轮消化空闲页并做空闲 checkpoint；保留期或容量缩限先经过短宽限确认配置未回退，再允许不可逆删除；若默认关闭启动时尚未做存量库迁移，重新 `on` 会先补齐迁移再确认可采集。
 - 查询对象返回 `payloadCaptured` 与截断标记；非白名单记录的 `payload` 永远为空。Web 复用既有鉴权，FR-08 JVM 内调用方视为同进程受信任消费者。
 - 连接建立时计算脱敏前缀，不为完整 IP 建立跨连接缓存。包类型和前缀计数按采样窗口轮换，旧窗口结束后释放历史键；Top 100 按当前窗口的包数排序，未入选前缀合并为 `other`。范围外包 ID 的回退名称按平台和方向各保留 256 个可替换槽，槽位冲突不改变包类型。
 - 架构决策在规格获批后写入 ADR-0019。
+
+- 每个采样窗口为网络线程按需建立最多八个计数分槽。同槽竞争时立即写入共享并发计数器。采集线程切换窗口后再等待已登记的旧写入结束，合并全部分槽和共享计数，最后计算前缀排名。网络线程无须等待汇总。窗口之间不保留包类型、地址前缀或线程对象。
 
 ## 4. 任务拆分
 
@@ -64,4 +68,3 @@
   - Folia 1.21.4 运行时为 Mojang 映射，入站自定义载荷类名为 `bukkit.ServerboundCustomPayloadPacket`（Spigot/Paper 1.20 为 `bukkit.PacketPlayInCustomPayload`）；
   - Folia 上验收轮询必须运行在独立线程，不得占用全局 region 调度器线程（会冻结全局 tick 并饿死探针调度任务）。
 - 单测：`SqlitePacketForensicsStoreTest`、`IpMaskerTest`、`PacketTrafficAggregatorTest`、`PacketCapturePolicyTest`、`ReflectiveNettyForensicsTest`、`NetworkForensicsWebQueryTest`、`BukkitNetworkForensicsE2eContractTest` 等全绿。
-

@@ -178,6 +178,15 @@ class ArthasTaskManager(
         }
     }
 
+    private fun rejectedJfrOutput(output: String?): Boolean {
+        val first = output?.trimStart()?.lineSequence()?.firstOrNull() ?: return false
+        return first.startsWith("Could not ", true) ||
+            first.startsWith("Failed to ", true) ||
+            first.startsWith("No recording found", true) ||
+            first.startsWith("No recording with ", true) ||
+            first.startsWith("Recording not found", true)
+    }
+
     private fun execute(task: Task, command: String) {
         synchronized(tasks) {
             if (closed || task.snapshot.state != ArthasTaskState.QUEUED) return
@@ -188,7 +197,12 @@ class ArthasTaskManager(
         @Suppress("TooGenericExceptionCaught")
         try {
             runner.run(command, task.output)
-            finish(task, ArthasTaskState.SUCCEEDED)
+            // 部分 Arthas JFR 命令仅输出失败文本，Shell 正常返回也没有生成产物。
+            if (command.trimStart().startsWith("jfr ") && rejectedJfrOutput(task.output.completeText())) {
+                finish(task, ArthasTaskState.FAILED, "JFR 命令未执行成功，请查看任务输出")
+            } else {
+                finish(task, ArthasTaskState.SUCCEEDED)
+            }
         } catch (_: InterruptedException) {
             finish(task, ArthasTaskState.CANCELLED)
             Thread.currentThread().interrupt()

@@ -3,6 +3,7 @@ package top.wcpe.mc.plugin.serverprobe.core.collector
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.GcCollectorMetric
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.JvmMetrics
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.MemoryPoolMetric
+import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.jmx.JmxSupport
 import top.wcpe.mc.plugin.serverprobe.core.registry.ProbeRegistry
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
@@ -89,8 +90,7 @@ class JvmMetricsCollector : JvmMetricsCollectorApi {
             .threadCount(threadBean.threadCount)
             .daemonThreadCount(threadBean.daemonThreadCount)
             .peakThreadCount(threadBean.peakThreadCount)
-            // 无死锁时 findDeadlockedThreads 返回 null,归一为 0
-            .deadlockedThreadCount(threadBean.findDeadlockedThreads()?.size ?: 0)
+            .deadlockedThreadCount(periodicDeadlockCount { threadBean.findDeadlockedThreads() })
             .loadedClassCount(classLoadingBean.loadedClassCount)
             .totalLoadedClassCount(classLoadingBean.totalLoadedClassCount)
             .processCpuLoad(JmxSupport.processCpuLoad())
@@ -157,3 +157,20 @@ class JvmMetricsCollector : JvmMetricsCollectorApi {
         private val YOUNG_KEYWORDS = listOf("young", "scavenge", "copy", "parnew", "eden")
     }
 }
+
+/** 即使在后台调用，死锁查询也可能要求整个 JVM 进入安全点。生产模式在调用 MXBean 前返回。 */
+internal inline fun periodicDeadlockCount(find: () -> LongArray?): Int =
+    if (ProbeConfig.deadlockEnabled()) deadlockCount(find) else DEADLOCK_UNAVAILABLE
+
+/** 显式单次诊断由控制台后台任务调用，不改变采集模式或告警基线。 */
+fun checkDeadlocksOnce(): Int = deadlockCount { ManagementFactory.getThreadMXBean().findDeadlockedThreads() }
+
+private inline fun deadlockCount(find: () -> LongArray?): Int = try {
+    find()?.size ?: 0
+} catch (_: UnsupportedOperationException) {
+    DEADLOCK_UNAVAILABLE
+} catch (_: SecurityException) {
+    DEADLOCK_UNAVAILABLE
+}
+
+private const val DEADLOCK_UNAVAILABLE = -1

@@ -40,7 +40,7 @@ agent-stack-max-samples: 10
 # 工作模式。false 或缺省为 prod，true 为 debug。运行时修改后在控制台执行 /probe reload。
 # /probe debug on|off 临时切换，/probe debug status 查看。重载或重启清除临时覆盖。
 # prod 保留 TPS、MSPT、JVM、世界总数、流量、历史、告警和已配置的管理桥。
-# 仅 debug 自动执行 CPU 抓栈、HTTP/TCP 监控和实体分类。两种模式都可以 /probe cpu sample 单次采样。
+# 仅 debug 自动执行 CPU 抓栈、死锁检查、HTTP/TCP 监控和实体分类。两种模式都可以 /probe cpu sample 单次采样。
 # debug 不授权 MCP、监听端口、逐包取证、请求头或写操作，它们各自的开关独立生效。
 debug: false
 
@@ -54,6 +54,12 @@ debug: false
 #     cpu:
 #       sample-period-ticks: 20
 #       window-rounds: 60
+
+# 死锁检查会请求全局安全点，prod 始终跳过周期检查。
+deadlock:
+  # debug 下随 JVM 指标采集，可用 /probe reload 热切换。
+  # 关闭时读数为 -1，控制台 /probe debug deadlocks 仍可手动检查一次。
+  enabled: true
 
 # 世界/实体采集。
 # 世界采集需遍历所有世界与已加载区块,开销较高,故独立限频、采样后缓存。

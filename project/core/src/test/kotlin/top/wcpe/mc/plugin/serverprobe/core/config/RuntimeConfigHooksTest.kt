@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import top.wcpe.mc.plugin.serverprobe.core.collector.JvmMetricsCollector
+import top.wcpe.mc.plugin.serverprobe.core.collector.periodicDeadlockCount
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneRuntime
 import top.wcpe.mc.plugin.serverprobe.core.control.ProbeMode
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
@@ -123,5 +125,56 @@ class RuntimeConfigHooksTest {
         assertTrue(apply(2, false).applied)
         assertFalse(ProbeConfig.cpuEnabled())
         assertEquals(listOf(1L, 2L), written)
+    }
+
+    @Test
+    fun `周期死锁检测只在调试模式发起且随开关恢复`() {
+        val reader = JvmMetricsCollector()
+        var calls = 0
+        fun count(): Int = periodicDeadlockCount {
+            calls++
+            longArrayOf(7, 9)
+        }
+        assertEquals(-1, count())
+        assertEquals(-1, reader.collect().deadlockedThreadCount)
+        assertEquals(0, calls)
+        RuntimeConfigHooks.setDebug(true)
+        assertEquals(2, count())
+        assertEquals(0, periodicDeadlockCount { null })
+        RuntimeConfigHooks.setDebug(false)
+        assertEquals(-1, count())
+        assertEquals(-1, reader.collect().deadlockedThreadCount)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun `调试配置可热停检查且托管开关不能越过生产模式`() {
+        val config = testConfiguration(mapOf(
+            "debug" to true,
+            "deadlock.enabled" to true,
+            "profiles.debug.deadlock.enabled" to false,
+            "profiles.prod.deadlock.enabled" to true,
+        ))
+        RuntimeConfigHooks.change(config, null)
+        assertEquals(-1, periodicDeadlockCount { error("调试配置已关闭检测") })
+        ControlPlaneRuntime.publish(ProbeMode.MANAGED, null)
+        ManagedConfigStore.replace(mapOf("deadlock.enabled" to true))
+        assertEquals(1, periodicDeadlockCount { longArrayOf(7) })
+        ManagedConfigStore.replace(mapOf("deadlock.enabled" to true, "debug" to false))
+        assertEquals(-1, periodicDeadlockCount { error("生产模式不得检测") })
+        RuntimeConfigHooks.setDebug(true)
+        ManagedConfigStore.replace(mapOf("deadlock.enabled" to false))
+        assertEquals(-1, periodicDeadlockCount { error("托管开关已关闭") })
+        RuntimeConfigHooks.change(testConfiguration(), null)
+        assertFalse(ProbeConfig.deadlockEnabled())
+    }
+
+    @Test
+    fun `死锁检测不可用时保留未知读数且下轮可重试`() {
+        RuntimeConfigHooks.setDebug(true)
+        assertEquals(-1, periodicDeadlockCount { throw UnsupportedOperationException() })
+        assertEquals(-1, periodicDeadlockCount { throw SecurityException() })
+        assertEquals(0, periodicDeadlockCount { null })
+        assertEquals(2, periodicDeadlockCount { longArrayOf(1, 2) })
     }
 }

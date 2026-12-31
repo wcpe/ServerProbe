@@ -160,7 +160,7 @@ object PrometheusTextFormatter {
         writer.gauge("threads", jvm.threadCount.toDouble())
         writer.gauge("threads_daemon", jvm.daemonThreadCount.toDouble())
         writer.gauge("threads_peak", jvm.peakThreadCount.toDouble())
-        writer.gauge("threads_deadlocked", jvm.deadlockedThreadCount.toDouble())
+        writer.gaugeIfNonNegative("threads_deadlocked", jvm.deadlockedThreadCount.toLong())
 
         // 类加载:当前已加载(gauge)+ 累计已加载(counter)
         writer.gauge("classes_loaded", jvm.loadedClassCount.toDouble())

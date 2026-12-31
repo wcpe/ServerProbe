@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import top.wcpe.mc.plugin.serverprobe.core.json.JsonObject
@@ -108,12 +109,66 @@ class GcJfrToolProviderTest {
     fun `工具目录包含 gc 与 jfr 工具`() {
         val names = provider().tools().map { it.name }.toSet()
 
-        assertEquals(setOf("gc_events", "gc_stats", "jfr_start", "jfr_stop"), names)
+        assertEquals(
+            setOf("gc_events", "gc_stats", "gc_snapshot", "jfr_start", "jfr_stop", "jfr_dump", "jfr_recordings",
+                "jvm_flags", "jvm_memory", "thread_allocations"),
+            names,
+        )
+    }
+
+    @Test
+    fun `默认导出和停止使用真实回执编号而不推算`() {
+        val provider = provider()
+        assertThrows<IllegalArgumentException> { provider.call("jfr_stop", null) }
+        provider.call("jfr_start", arguments("settings" to "profile"))
+        assertEquals("jfr start --settings profile", arthas.commands.single())
+        provider.call("jfr_dump", arguments("artifactName" to "window.jfr"))
+        assertTrue(arthas.commands.last().startsWith("jfr dump --recording 41 --filename "))
+        provider.call("jfr_stop", null)
+        assertTrue(arthas.commands.last().startsWith("jfr stop --recording 41 --filename "))
+        arthas.completed = false
+        assertThrows<IllegalArgumentException> { provider.call("jfr_stop", null) }
+        arthas.completed = true
+        arthas.message = "No available recordings."
+        assertThrows<IllegalArgumentException> { provider.call("jfr_stop", null) }
+        assertEquals(3, arthas.commands.size)
+    }
+
+    @Test
+    fun `定长录制校验参数和工件路径`() {
+        val provider = provider()
+        val params = arguments("durationSeconds" to 12, "artifactName" to "profile.jfr")
+        provider.call("jfr_start", params)
+        assertTrue(arthas.commands.single().contains("--duration 12s --filename"))
+        assertTrue(arthas.commands.single().endsWith("profile.jfr"))
+        listOf(arguments("settings" to "other"), arguments("durationSeconds" to -1),
+            arguments("durationSeconds" to 3601), arguments("durationSeconds" to 60, "artifactName" to "../bad.jfr"),
+        ).forEach { invalid -> assertThrows<IllegalArgumentException> { provider.call("jfr_start", invalid) } }
+        assertEquals(1, arthas.commands.size)
+    }
+
+    @Test
+    fun `只读诊断可降级且不启动采样或推进 GC 窗口`() {
+        val provider = provider()
+        assertTrue((provider.call("gc_snapshot", null)["collectors"] as List<*>).isNotEmpty())
+        assertEquals(0L, provider.call("gc_stats", null)["gcCountDelta"])
+        val flags = provider.call("jvm_flags", null)
+        if (flags["available"] == true) assertTrue(flags.toString().contains("MaxHeapSize"))
+        val memory = provider.call("jvm_memory", null)
+        assertNotNull(memory["buffers"])
+        assertNotNull(memory["nmtAvailable"])
+        assertNotNull(provider.call("jfr_recordings", null)["available"])
+        val allocations = provider.call("thread_allocations", arguments("limit" to 2))
+        if (allocations["available"] == true) assertTrue((allocations["threads"] as List<*>).size <= 2)
+        assertThrows<IllegalArgumentException> { provider.call("thread_allocations", arguments("limit" to 999)) }
+        assertTrue(arthas.commands.isEmpty())
     }
 
     /** 测试用 Arthas 控制器：记录提交命令。 */
     class FakeArthasControl : ArthasControl {
         val commands = mutableListOf<String>()
+        var completed = true
+        var message = "Started recording 41. No limit specified, using maxsize=250MB as default."
 
         override fun submit(request: ArthasCommandRequest): ArthasTaskSnapshot {
             commands += request.command
@@ -121,10 +176,10 @@ class GcJfrToolProviderTest {
         }
 
         override fun status(taskId: String): ArthasTaskSnapshot =
-            ArthasTaskSnapshot(taskId, ArthasTaskState.QUEUED, "已入队")
+            ArthasTaskSnapshot(taskId, if (completed) ArthasTaskState.SUCCEEDED else ArthasTaskState.RUNNING, "")
 
         override fun output(taskId: String, offset: Int): ArthasTaskOutput =
-            ArthasTaskOutput(taskId, "", offset, false)
+            ArthasTaskOutput(taskId, message, message.length, false)
 
         override fun cancel(taskId: String): ArthasTaskSnapshot =
             ArthasTaskSnapshot(taskId, ArthasTaskState.CANCELLED, "已取消")

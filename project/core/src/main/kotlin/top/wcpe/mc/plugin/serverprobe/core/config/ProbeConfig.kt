@@ -152,6 +152,10 @@ object ProbeConfig {
      */
     fun debug(): Boolean = RuntimeConfigHooks.debugOverride ?: ManagedConfigResolver.getBoolean(KEY_DEBUG, DEFAULT_DEBUG)
 
+    /** 每轮都先检查当前模式，旧配置和托管下发的许可均不能单独触发检测。 */
+    fun deadlockEnabled(): Boolean = isInitialized() && debug() &&
+        ManagedConfigResolver.getBoolean(KEY_DEADLOCK_ENABLED, DEFAULT_DEADLOCK_ENABLED)
+
     /**
      * 启动画像归档保留份数,默认 30(超出后清理最旧的)。
      *
@@ -1249,6 +1253,9 @@ object ProbeConfig {
     /** 配置键名:CPU 归因总开关。 */
     private const val KEY_CPU_ENABLED = "cpu.enabled"
 
+    /** 调试模式下的周期死锁检查许可。 */
+    private const val KEY_DEADLOCK_ENABLED = "deadlock.enabled"
+
     /** 配置键名:Incision 方法级精确归因总开关。 */
     private const val KEY_INCISION_ENABLED = "incision.enabled"
 
@@ -1642,6 +1649,9 @@ object ProbeConfig {
      * 有已注册插件时，异步线程批量读取每个线程的有限栈帧并归并到插件。
      */
     private const val DEFAULT_CPU_ENABLED = true
+
+    /** 调试模式下的周期死锁检查许可。 */
+    private const val DEFAULT_DEADLOCK_ENABLED = true
 
     /** 默认 Incision 方法级精确归因开关:关闭(需显式开启)。 */
     private const val DEFAULT_INCISION_ENABLED = false

@@ -17,6 +17,7 @@
 | `/probe ping` | 在线玩家 ping 分布（固定区间桶） | Bukkit（1.16.1+） |
 | `/probe cpu` | 查看已有 CPU 归因样本，不触发采样 | Bukkit |
 | `/probe cpu sample` | 后台抓取一次，保留当前运行模式 | Bukkit |
+| `/probe debug deadlocks` | 仅控制台或 RCON，在后台检查一次死锁，保留当前模式 | 通用 |
 | `/probe debug on / off / status` | 临时切换模式或显示状态 | 通用 |
 | `/probe reload` | 后台重读配置，清除临时 debug 覆盖 | 通用 |
 | `/probe proxy` | 代理端子服在线、RTT、可达性、玩家路由 | BungeeCord / Velocity |

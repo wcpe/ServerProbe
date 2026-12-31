@@ -1,6 +1,9 @@
 package top.wcpe.mc.plugin.serverprobe.core.mcp
 
 import java.lang.management.GarbageCollectorMXBean
+import java.lang.management.ManagementFactory
+import java.lang.management.MemoryType
+import java.lang.management.MemoryUsage
 
 /** 一次 GC 采集样本（单调计数与耗时，可含 lastGcInfo 的堆使用）。 */
 data class GcSample(
@@ -8,6 +11,9 @@ data class GcSample(
     val count: Long,
     val timeMs: Long,
     val heapAfterGcKb: Long?,
+    val lastGcId: Long? = null,
+    val lastGcStartMs: Long? = null,
+    val lastGcDurationMs: Long? = null,
 )
 
 /** 两个样本的差分事件。 */
@@ -21,22 +27,40 @@ data class GcEvent(
 /** GC 单调计数两点差分的纯函数；并发回退时钳制归零，不抛异常。 */
 object GcDiff {
 
-    /** 从 MXBean 采集样本快照；heapAfterGcKb 仅当 lastGcInfo 可用时填充（反射读取，避免依赖 com.sun 扩展类型）。 */
-    fun sample(beans: List<GarbageCollectorMXBean>): List<GcSample> = beans.map { bean ->
-        GcSample(
-            collector = bean.name,
-            count = bean.collectionCount,
-            timeMs = bean.collectionTime,
-            heapAfterGcKb = heapAfterGcKb(bean),
-        )
+    /** JDK 9+ 通过导出接口读取，避免访问未导出的 HotSpot 实现类。 */
+    fun sample(beans: List<GarbageCollectorMXBean>): List<GcSample> {
+        val heapPools = ManagementFactory.getMemoryPoolMXBeans()
+            .filter { it.type == MemoryType.HEAP }.map { it.name }.toSet()
+        return beans.map { bean ->
+            val info = runCatching { (bean as? com.sun.management.GarbageCollectorMXBean)?.lastGcInfo }.getOrNull()
+            GcSample(
+                collector = bean.name,
+                count = bean.collectionCount,
+                timeMs = bean.collectionTime,
+                heapAfterGcKb = if (info != null) {
+                    heapAfterGcKb(info.memoryUsageAfterGc, heapPools)
+                } else if (bean !is com.sun.management.GarbageCollectorMXBean) {
+                    customHeap(bean, heapPools)
+                } else null,
+                lastGcId = info?.id,
+                lastGcStartMs = info?.startTime,
+                lastGcDurationMs = info?.duration,
+            )
+        }
     }
 
-    /** 反射读取 lastGcInfo.memoryUsageAfterGc 首个池的 used；任何失败（类不支持/无信息）返回 null。 */
-    private fun heapAfterGcKb(bean: GarbageCollectorMXBean): Long? = runCatching {
+    /** 首个池可能是元空间。只汇总堆池，池缺失时避免把部分值当作总量。 */
+    internal fun heapAfterGcKb(usage: Map<String, MemoryUsage>, heapPools: Set<String>): Long? {
+        if (heapPools.isEmpty() || !usage.keys.containsAll(heapPools)) return null
+        return heapPools.sumOf { usage.getValue(it).used } / 1024L
+    }
+
+    /** 兼容非 HotSpot 的扩展收集器。没有可识别的堆池时只接受明确标注为 Heap 的汇总。 */
+    private fun customHeap(bean: GarbageCollectorMXBean, pools: Set<String>): Long? = runCatching {
         val info = bean.javaClass.getMethod("getLastGcInfo").invoke(bean) ?: return null
         val after = info.javaClass.getMethod("getMemoryUsageAfterGc").invoke(info) as Map<*, *>
-        val first = after.values.firstOrNull() as? java.lang.management.MemoryUsage ?: return null
-        first.used / 1024
+        val usages = pools.mapNotNull { key -> (after[key] as? MemoryUsage)?.let { key to it } }.toMap()
+        heapAfterGcKb(usages, pools) ?: (after["Heap"] as? MemoryUsage)?.used?.div(1024L)
     }.getOrNull()
 
     /** 计算差分事件；previous 为 null（首采）时 delta 全零。计数/耗时回退（并发采样）时该收集器整体钳制归零。 */

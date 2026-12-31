@@ -43,7 +43,7 @@
 | 编号 | 需求 | 优先级 | 状态 |
 |---|---|---|---|
 | FR-01 | 启动性能剖析：端到端总时长、逐插件/逐世界/生命周期分段耗时、启动画像落盘与上次对比、慢启动告警；可选 premain agent 补加载前盲区（精确耗时/栈采样/火焰图/外呼监控） | P1 | 已交付@v0.2.0 |
-| FR-02 | 运维指标采集：JVM、服务器 TPS/MSPT、世界、网络 ping 分布、代理端子服健康。插件 CPU 归因默认不周期抓栈，支持调试模式和控制台单次采样 | P1 | 已交付@v0.2.0 |
+| FR-02 | 运维指标采集：JVM、服务器 TPS/MSPT、世界、网络 ping 分布、代理端子服健康。默认关闭周期性线程抓栈和死锁检测，支持调试模式、热重载和控制台单次检查 | P1 | 已交付@v0.2.0 |
 | FR-03 | 存储与聚合：内存环形缓冲、本地文件异步落盘（JSON/JSONL）、TPS 滑窗 / MSPT 分位 / GC 差分聚合 | P1 | 已交付@v0.2.0 |
 | FR-04 | 数据呈现四通道：游戏内命令 `/probe`、Prometheus `/metrics`、Web 面板、历史文件对比 | P1 | 已交付@v0.2.0 |
 | FR-05 | 告警：阈值 + 防抖 + 日志 / 游戏内 / Webhook 三通道 | P2 | 已交付@v0.2.0 |
@@ -63,7 +63,7 @@
 | FR-19 | MCP 补丁前自动备份：`redefine`/`retransform` 前自动备份原始字节码，可回滚/对比 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机，含非法名拒绝） |
 | FR-20 | MCP 在线玩家诊断明细：按玩家名查询在线玩家的位置/血量/背包摘要/所在区块与事件链路聚合；默认开启（随 MCP 开关），鉴权+审计+不落库 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机，离线降级） |
 | FR-21 | MCP 运行期 CPU 火焰图：直接利用 `arthas_profiler` 产出（start/stop + 产物查看），不自研采样器（不推翻 ADR-8） | P2 | 已交付@v0.4.0（**Linux 真机产出火焰图 HTML**；Windows 因 async-profiler 平台限制降级） |
-| FR-22 | MCP GC/JFR 详诊：GC 事件明细与 JFR 采集入口（低优先，可经 Arthas vmoption/jfr 兜底） | P3 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机，G1 收集器明细） |
+| FR-22 | MCP GC/JFR 详诊：按需读取 GC 快照、白名单 VM 参数、内存和线程分配，支持 JFR 录制清单、定时录制与导出 | P3 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机，G1 收集器明细） |
 | FR-23 | MCP 工具描述增强：`tools/list` 为每个工具下发完整中文使用说明（参数含义、使用示例、异步工作流提示、输出字段说明），供外部 agent 正确调用；不改变工具名与参数键 | P2 | 已交付@v0.4.0（Paper 1.20.1 Windows/Linux 真机，42 工具零重复） |
 | FR-24 | MCP 控制面运行期两级开关：控制台 `/probe mcp on\|off\|status` 起停端点（原生工具立即可用）、`/probe mcp arthas on\|off` 单独加载/卸载 Arthas 运行时；仅控制台可执行，不写回配置 | P2 | 已交付@v0.5.0（Paper 1.20.1 Windows 真机，8 项验收 + 5 轮开关零泄漏） |
 | FR-25 | 启动画像指标进 Prometheus：`startup_total_seconds` 与逐插件/逐世界耗时序列（内存画像直出，不读盘；代理端无此概念不输出） | P2 | 已交付@v0.6.0 |
@@ -137,7 +137,7 @@
 |---|---|---|---|
 | 启动剖析（FR-01） | `/probe startup` 输出总时长、慢插件 Top-N、各世界耗时、与上次对比；挂 `-javaagent` 后精确耗时升级、`/probe flamegraph` 导出自包含 HTML，debug 模式启用外呼监控后可用 `/probe http` 回看 | 真机 | ✅ 已确认（v0.2.0） |
 | 指标采集（FR-02） | `/probe health/tps/gc/world/ping/proxy` 输出真实数据，`/probe cpu` 展示手动或 debug 采样结果；TPS/MSPT 在 Paper/低版本/Folia 各路径降级正确；Folia 全局字段使用 `FOLIA_GLOBAL_REGION` 的 global region tick 健康度（不含各 region 的计算负载），链路失败才按 null/N/A 降级 | 真机 | ✅ 已确认（v0.2.0） |
-| 运行模式（FR-02、FR-04、FR-43、FR-44） | prod 缺省不周期抓栈，手动请求仅抓一次。调试启停、文件重载与托管下发可更新采集任务，重复应用不叠加，失败时恢复已有配置 | 单测与隔离服 | 见[运行模式](wiki/Configuration.md) |
+| 运行模式（FR-02、FR-04、FR-43、FR-44） | prod 不周期抓栈或扫描死锁。手动诊断只执行一次，关闭扫描不发出恢复告警。调试启停、文件重载与托管下发可更新采集任务，重复应用不叠加，失败时恢复已有配置 | 单测与隔离服 | 见[运行模式](wiki/Configuration.md) |
 | 存储聚合（FR-03） | 启动画像 JSON + 指标历史 JSONL 落盘、滚动与清理正确；TPS 滑窗 / MSPT 分位 / GC 差分聚合正确 | 单测 + 真机 | ✅ 已确认（v0.2.0） |
 | 数据呈现（FR-04） | 四通道可用；Prometheus token + IP 鉴权、端口占用优雅降级；Web 面板三页鉴权 + 绑定地址 | 真机 | ✅ 已确认（v0.2.0） |
 | 告警（FR-05） | 阈值触发、防抖（持续 N 周期）、恢复状态机、三通道输出 | 单测 + 真机 | ✅ 已确认（v0.2.0） |

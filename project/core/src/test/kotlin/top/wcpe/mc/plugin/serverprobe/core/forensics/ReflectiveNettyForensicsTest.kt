@@ -333,6 +333,48 @@ class ReflectiveNettyForensicsTest {
         assertEquals(0, emitted)
     }
 
+    @Test
+    fun `关闭调试不构造管线消息且热切换生效`() {
+        var active = false
+        var builds = 0
+        val log = mutableListOf<String>()
+        val logger = NettyForensicsDebugLogger({ active }) { log.add(it) }
+        fun emit() = logger.log { builds++; "pipeline" }
+        emit()
+        assertEquals(0, builds)
+        active = true
+        emit()
+        active = false
+        emit()
+        assertEquals(1, builds)
+        assertEquals(listOf("pipeline"), log)
+    }
+
+    @Test
+    fun `代理转服复用原连接身份且重新挂载会重新读取`() {
+        val channel = embeddedChannel()
+        val connection = BungeeConnectionWithGetter(BungeeChannelWrapper(channel))
+        val registry = ReflectiveNettyForensicsRegistry(
+            platformId = "bungee",
+            channelGetterPath = listOf("getCh", "getHandle"),
+            decoderHandlerName = "packet-decoder",
+            encoderHandlerName = "packet-encoder",
+            recorder = recorder(),
+        )
+        var lookups = 0
+        val identity = {
+            lookups++
+            NettyPacketIdentity(null, "Example", "203.0.113.10")
+        }
+        repeat(5) { assertTrue(registry.attach(connection, identity)) }
+        assertEquals(1, lookups)
+        registry.detach(connection)
+        assertTrue(registry.attach(connection, identity))
+        assertEquals(2, lookups)
+        registry.detachAll()
+        assertEquals(0, channel.pipeline().names().count { it.startsWith("serverprobe-forensics-") })
+    }
+
     /** 仅在显式 DEBUG 时输出接入与断连前的处理器存活状态，便于定位代理重建管线。 */
     @Test
     fun `代理取证调试输出处理器状态`() {
