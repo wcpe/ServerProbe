@@ -36,7 +36,7 @@
 
 ## 运行模式
 
-默认 `debug: false` 使用 prod，不做周期性 CPU 抓栈。控制台执行 `/probe cpu sample` 采一次，或用 `/probe debug on` 临时连续采集，完成后执行 `/probe debug off`。修改本机 `config.yml` 后用 `/probe reload` 热重载。详见[模式覆盖与重载范围](docs/wiki/Configuration.md)。
+默认 `debug: false` 使用 prod，不做周期性 CPU 抓栈和死锁扫描。控制台执行 `/probe cpu sample` 采一次线程栈，执行 `/probe debug deadlocks` 单次检查死锁，或用 `/probe debug on` 临时连续采集，完成后执行 `/probe debug off`。修改本机 `config.yml` 后用 `/probe reload` 热重载。详见[模式覆盖与重载范围](docs/wiki/Configuration.md)。
 
 ## 常用命令
 

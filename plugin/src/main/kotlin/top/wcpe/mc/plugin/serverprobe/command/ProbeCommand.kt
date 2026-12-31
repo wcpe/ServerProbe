@@ -299,7 +299,7 @@ object ProbeCommand {
     @CommandBody(permission = "serverprobe.command.debug")
     val debug = subCommand {
         execute<ProxyCommandSender> { sender, _, _ -> RuntimeConfigCommand.run(sender, "status", cpuSampler) }
-        listOf("on", "off", "status").forEach { action ->
+        listOf("on", "off", "status", "deadlocks").forEach { action ->
             literal(action) {
                 execute<ProxyCommandSender> { sender, _, _ -> RuntimeConfigCommand.run(sender, action, cpuSampler) }
             }

@@ -164,6 +164,7 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 
 - **采集器(api 接口,platform 实现)**:`MetricCollector#collect(): MetricSnapshot`,按平台/版本提供实现。
 - **采集编排(core)**:用 `submit(period)` 定时驱动各采集器;主线程只取轻量值,聚合/遍历异步或限频。
+- 周期性 JVM 采集只在 debug 且 `deadlock.enabled` 允许时请求死锁检测。管理面读取最近一轮的结果。关闭检测或 JVM 不支持时，快照记录 -1，告警引擎跳过这一项。控制台单次检查使用后台任务，与重载互斥，结果不回填周期快照。
 - **存储**:高频指标进定容环形缓冲;启动画像与聚合后指标**异步落本地文件**(JSON/JSONL,原子写入,可配滚动与保留)。FR-11 是唯一例外：数据包取证经单写线程落本地 SQLite，驱动加载失败只降级取证；其余数据仍经 `MetricStore` SPI。`SwitchingMetricStore` 是唯一注入实现，默认委派本地文件，运行期最多安装一个第三方 `MetricStore`，关闭注册后原子回退本地文件。
 - **聚合**:TPS 滑窗、MSPT 分位直方图(p50/p95/p99)、GC 累计值差分。
 - **呈现**:命令/Prometheus/Web 三出口共享同一聚合结果;告警引擎按阈值判定。各 HTTP 监听器独立限制工作线程和队列，停止监听时回收执行器。MCP 工具执行前预留审计容量；诊断任务设置排队、结果保留和输出预算，详见 [MCP 资源限制](MCP.md#资源限制与调用结果)。

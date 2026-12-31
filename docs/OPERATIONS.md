@@ -37,6 +37,7 @@
 | `history-file.enabled` | `true` | 历史指标 JSONL 落盘开关 |
 | `history-file.retention-days` | `7` | 历史文件保留天数 |
 | `history-file.max-total-mb` | `200` | 单实例历史文件总体积上限(MB) |
+| `deadlock.enabled` | `true`（仅 debug 生效） | prod 不做周期扫描。控制台可用 `/probe debug deadlocks` 立即检查一次 |
 | `world.sample-period-ticks` | `600`(约 30 秒) | 世界/实体采样周期 |
 | `metrics.enabled` | `false` | Prometheus `/metrics` 端点开关(默认关闭、仅本机) |
 | `network-forensics.enabled` | `false` | 逐包取证开关。默认关闭，用 `/probe forensics on` 临时开启排查 |
@@ -197,7 +198,7 @@ incision:
 **导入告警规则(可选,对接 Alertmanager)**
 
 1. 将 `grafana/alerts.yml` 放入 Prometheus 规则目录(`rule_files` 加载),重载 Prometheus。
-2. 5 条规则与探针内置告警(FR-05)口径一致:TPS < 18(WARN)/ < 15(CRITICAL)、MSPT p95 > 50ms、堆 > 90%、死锁 ≥ 1(CRITICAL,立即)。
+2. 5 条规则与探针内置告警(FR-05)口径一致:TPS < 18(WARN)/ < 15(CRITICAL)、MSPT p95 > 50ms、堆 > 90%、死锁 ≥ 1(CRITICAL,立即)。只有周期检测提供有效样本时才能判断死锁。监控端应保留缺失状态，避免把未检测折算为零。
 3. 阈值与 `for` 时长请按服调整:探针防抖为 `sustain-cycles × 采集周期`(默认 3 × 5s = 15s),模板取 2m 更稳。
 4. 与探针内置告警**相互独立**:内置告警走日志 / 游戏内 / Webhook 三通道(见 config `alert` 段),本模板走 Prometheus → Alertmanager 链路;按需二选一或并用。
 

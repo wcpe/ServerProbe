@@ -11,6 +11,10 @@
 
 ## [未发布]
 
+### 性能与诊断
+
+- prod 关闭周期性死锁检测。debug 下由 `deadlock.enabled` 控制，可热重载。控制台可用 `/probe debug deadlocks` 单次检查。快照中的 -1 表示未检测或不可用，Prometheus 不再将其导出为零。
+
 ### 修复
 
 - 默认 prod 不再周期抓取全线程栈。新增控制台单次 CPU 采样、临时调试模式和配置热重载，支持本地 prod/debug 覆盖与托管配置生效后重配。

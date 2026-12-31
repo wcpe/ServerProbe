@@ -11,12 +11,15 @@
 | 功能 | prod | debug |
 |---|---|---|
 | 运行期插件 CPU 归因 | 不自动抓栈 | `cpu.enabled` 默认允许。每线程最多 40 帧，间隔至少 20 ticks，窗口 1 至 3600 轮 |
+| 周期死锁检测 | 关闭 | `deadlock.enabled` 默认允许，设为 `false` 并重载可单独关闭 |
 | 调试日志 | 关闭 | 开启 |
 | HTTP/TCP 外呼监控 | 关闭 | 受 `http-monitor.enabled` 控制，需已挂载启动 agent。请求头记录需单独授权 |
 | 按实体类型统计 | 关闭 | 按 `world.entity-types` 采集。Folia 仍只读区域汇总 |
 | Web、Prometheus、MCP、逐包取证、运维写权限 | 由各自开关控制 | 不随 debug 自动开启 |
 
-`cpu.enabled: true` 是 debug 下的许可。旧文件保留该值也不会让 prod 周期抓栈。显式执行线程诊断、Arthas 命令或添加 `-javaagent` 启动参数仍会执行相应的人工诊断。定时检测死锁和进程 CPU 不需要抓取全部线程栈。
+`cpu.enabled: true` 是 debug 下的许可。旧文件保留该值也不会让 prod 周期抓栈。显式执行线程诊断、Arthas 命令或添加 `-javaagent` 启动参数仍会执行相应的人工诊断。进程 CPU 采集独立于死锁检测。
+
+控制台可执行 `/probe debug deadlocks` 在后台检查一次，或通过已授权的 MCP 调用 `thread_deadlocks`。这些操作不改变调试模式。死锁检查可能触发 JVM 安全点，请按需使用。关闭周期检测时，快照中 -1 表示没有检测结果，Prometheus 省略该指标，已有告警不会据此判定恢复。
 
 ## 持久配置
 
@@ -45,7 +48,7 @@ profiles:
 |---|---|
 | 周期与历史 | `collect-period-ticks`、`history-capacity`、`history-file.enabled`、`aggregation.window` |
 | 世界与区域 | `world.sample-period-ticks`、`world.entity-types`、`folia.observed-region-expire-seconds` |
-| CPU | `cpu.enabled`、`cpu.sample-period-ticks`、`cpu.window-rounds` |
+| CPU 与死锁检测 | `cpu.enabled`、`cpu.sample-period-ticks`、`cpu.window-rounds`、`deadlock.enabled` |
 | 监控外呼 | `http-monitor.enabled`、`http-monitor.drain-period-ticks`、`http-monitor.log-to-console`、`http-monitor.file-enabled` |
 
 ## 热重载边界

@@ -1,5 +1,7 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read
 
+import top.wcpe.mc.plugin.serverprobe.api.ServerProbeAPI
+import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import java.lang.management.ManagementFactory
 import java.lang.management.MemoryPoolMXBean
 
@@ -12,7 +14,12 @@ internal object ServerOpsJvmReader {
         val threads = ManagementFactory.getThreadMXBean()
         val classes = ManagementFactory.getClassLoadingMXBean()
         val os = ManagementFactory.getOperatingSystemMXBean()
-        val deadlocks = runCatching { threads.findDeadlockedThreads()?.size ?: 0 }.getOrDefault(0)
+        // 面板可频繁读取，沿用异步采集结果，避免从游戏线程另外请求安全点。
+        val deadlocks = if (ProbeConfig.deadlockEnabled()) {
+            ServerProbeAPI.read().latestSnapshot()?.jvm?.deadlockedThreadCount ?: -1
+        } else {
+            -1
+        }
         return JvmSnapshot(
             javaVersion = System.getProperty("java.version").orEmpty(),
             javaVendor = System.getProperty("java.vendor").orEmpty(),

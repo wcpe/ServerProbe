@@ -65,6 +65,8 @@
 | `nameContains` | 线程名子串过滤，大小写不敏感 |
 | `state` | 线程状态精确过滤（`RUNNABLE`/`TIMED_WAITING`/`WAITING`/`BLOCKED` 等 JVM `Thread.State` 名，大小写不敏感） |
 
+`thread_deadlocks` 仅在请求时扫描，不要求开启 debug。不要将该工具加入常规状态轮询。普通 JVM 快照在无检测结果时用 -1 表示未知。
+
 `thread_top` 成功时返回 `available=true` 和 `threads`（`id`/`name`/`state`/`cpuTimeNanos`），按累计 CPU 时间倒序，最多 128 条；JVM 不支持或未启用线程 CPU 时间时返回 `available=false` 和 `reason`。`thread_dump` 返回 `threads`（含 `stack`/`lockName`/`lockOwnerId`/`lockOwnerName`，最多 128 个线程、每线程 64 帧）和 `truncated`（按 JVM 线程总数是否超过上限判断）。`thread_deadlocks` 无参数。
 
 ## 4. log_tail / log_search（日志检索）
