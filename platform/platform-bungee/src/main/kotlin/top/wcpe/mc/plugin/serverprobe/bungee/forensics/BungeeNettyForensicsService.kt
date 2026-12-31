@@ -55,7 +55,7 @@ class BungeeNettyForensicsService : PacketTrafficSource, BungeeNettyForensicsLif
 
     /** 连接完成登录后接入；反射路径不可用时仅跳过这一条连接。 */
     override fun attach(player: Any) {
-        val attached = channels?.attach(player, identityOf(player)) ?: return
+        val attached = channels?.attach(player) { identityOf(player) } ?: return
         if (!attached) ProbeLogger.warn("无法接入一条 BungeeCord 玩家网络连接，已跳过该连接的数据包取证")
     }
 

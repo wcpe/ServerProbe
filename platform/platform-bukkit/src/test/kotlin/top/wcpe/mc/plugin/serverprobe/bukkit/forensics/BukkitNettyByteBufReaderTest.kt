@@ -40,7 +40,20 @@ class BukkitNettyByteBufReaderTest {
             val light = checkNotNull(BukkitNettyByteBufReader.readLightweight(buffer, PacketDirection.INGRESS))
             assertEquals(capture.fallbackPacketType, light.fallbackPacketType)
             assertEquals("", light.sha256)
-            assertEquals(listOf(16_384, 5), buffer.lengths)
+            // 当前包号为零，轻量读取只访问绝对下标 1，不应复制其后的四个字节。
+            assertEquals(listOf(1), buffer.firstByteIndices)
+            assertEquals(listOf(16_384), buffer.lengths)
+            assertEquals(1, buffer.readerIndex())
+            assertSame(capture.candidatePayload, buffer.targets.single())
+
+            // 多字节包号从第二字节起补齐前缀，整个读取仍以五个字节为上限。
+            buffer.setByte(1, 0xAC).setByte(2, 2)
+            val multi = checkNotNull(BukkitNettyByteBufReader.readLightweight(buffer, PacketDirection.INGRESS))
+            assertEquals("bukkit.raw.ingress.300", multi.fallbackPacketType)
+            assertEquals(listOf(1, 1), buffer.firstByteIndices)
+            assertEquals(listOf(16_384, 4), buffer.lengths)
+            assertEquals(1, buffer.readerIndex())
+            assertEquals(1, buffer.refCnt())
         } finally {
             buffer.release()
         }
@@ -86,6 +99,12 @@ class BukkitNettyByteBufReaderTest {
     private class TrackingBuffer : UnpooledHeapByteBuf(UnpooledByteBufAllocator.DEFAULT, 32_768, 32_768) {
         val targets = mutableSetOf<ByteArray>()
         val lengths = mutableListOf<Int>()
+        val firstByteIndices = mutableListOf<Int>()
+
+        override fun getUnsignedByte(index: Int): Short {
+            firstByteIndices += index
+            return super.getUnsignedByte(index)
+        }
 
         override fun getBytes(index: Int, dst: ByteArray, dstIndex: Int, length: Int): ByteBuf {
             targets += dst

@@ -5,7 +5,6 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.security.MessageDigest
-import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -36,6 +35,11 @@ class NettyForensicsDebugLogger(
     fun log(message: String) {
         if (enabled()) output(message)
     }
+
+    /** 先读热开关，再枚举管线。关闭调试时不为日志查询 Netty 处理器。 */
+    internal inline fun log(message: () -> String) {
+        if (enabled()) output(message())
+    }
 }
 
 /** Netty EventLoop 侧仅完成聚合和入队的取证写入器。 */
@@ -62,9 +66,9 @@ class NettyPacketForensicsRecorder(
     /** 只允许明细开启时读取当前实例的频道。 */
     internal fun canCaptureDetails(): Boolean = detailCaptureActive()
 
-    /** 只更新聚合；用于已在关闭状态解码、之后才拿到原始字节的出站包。 */
-    internal fun recordTraffic(identity: NettyPacketIdentity, direction: PacketDirection, packetType: String, raw: NettyRawPacketCapture) {
-        aggregator.recordMasked(direction, packetType, raw.originalLength, identity.maskedIp)
+    /** 轻量统计只需要长度，无需构造一次性的原始包。 */
+    internal fun recordTraffic(identity: NettyPacketIdentity, direction: PacketDirection, packetType: String, length: Int) {
+        aggregator.recordMasked(direction, packetType, length, identity.maskedIp)
     }
 
     /** 写入已完成类型关联的原始包，不执行磁盘 IO。 */
@@ -75,7 +79,7 @@ class NettyPacketForensicsRecorder(
         channel: String?,
         raw: NettyRawPacketCapture,
     ) {
-        recordTraffic(identity, direction, packetType, raw)
+        recordTraffic(identity, direction, packetType, raw.originalLength)
         // 轻量读取可能在关闭期间发生，即便到配对、溢出或卸载时已重新开启，也不能补录空摘要。
         if (raw.sha256.isEmpty() || !detailCaptureActive()) return
         enqueue(
@@ -99,73 +103,6 @@ class NettyPacketForensicsRecorder(
     }
 }
 
-/** 解码包与原始字节按 EventLoop 顺序配对，溢出或卸载时降级为原始类型。 */
-open class NettyPacketPairing @JvmOverloads constructor(
-    private val identity: NettyPacketIdentity,
-    private val platformId: String,
-    private val recorder: NettyPacketForensicsRecorder,
-    private val payloadCaptureActive: () -> Boolean = { true },
-    private val resolveChannel: (Any) -> String? = ReflectivePluginMessageChannel::resolve,
-) {
-
-    private val inboundRaw = ArrayDeque<NettyRawPacketCapture>()
-    private val outboundPackets = ArrayDeque<NettyPacketMetadata>()
-
-    /** 解码处理器是否已成功安装，失败时原始数据立即以回退类型记录。 */
-    var decodedHandlerAvailable: Boolean = false
-
-    /** 入站原始数据先于解码包出现。 */
-    fun onInboundRaw(raw: NettyRawPacketCapture) {
-        if (!decodedHandlerAvailable) return recordFallback(PacketDirection.INGRESS, raw)
-        if (inboundRaw.size >= MAX_PENDING_PACKETS) recordFallback(PacketDirection.INGRESS, inboundRaw.removeFirst())
-        inboundRaw.addLast(raw)
-    }
-
-    /** 入站解码包与最早待配对原始数据关联。 */
-    fun onInboundPacket(packet: Any) {
-        val raw = inboundRaw.pollFirst() ?: return
-        val details = raw.sha256.isNotEmpty() && recorder.canCaptureDetails()
-        record(PacketDirection.INGRESS, NettyPacketMetadata.from(platformId, packet, details, resolveChannel), raw)
-    }
-
-    /** 出站解码包先于编码后的原始数据出现，必须保留此时是否读取了明细，不能事后补取频道。 */
-    fun onOutboundPacket(packet: Any) {
-        if (!decodedHandlerAvailable) return
-        if (outboundPackets.size >= MAX_PENDING_PACKETS) outboundPackets.removeFirst()
-        val details = payloadCaptureActive() && recorder.canCaptureDetails()
-        outboundPackets.addLast(NettyPacketMetadata.from(platformId, packet, details, resolveChannel))
-    }
-
-    /** 出站原始数据与最早待配对解码包关联。 */
-    fun onOutboundRaw(raw: NettyRawPacketCapture) {
-        val metadata = outboundPackets.pollFirst()
-        if (metadata == null) recordFallback(PacketDirection.EGRESS, raw) else record(PacketDirection.EGRESS, metadata, raw)
-    }
-
-    /** 卸载时保留尚未解码的入站证据，并释放待配对元数据。 */
-    fun flush() {
-        while (inboundRaw.isNotEmpty()) recordFallback(PacketDirection.INGRESS, inboundRaw.removeFirst())
-        outboundPackets.clear()
-    }
-
-    private fun record(direction: PacketDirection, metadata: NettyPacketMetadata, raw: NettyRawPacketCapture) {
-        if (metadata.detailReady) {
-            recorder.record(identity, direction, metadata.packetType, metadata.channel, raw)
-        } else {
-            recorder.recordTraffic(identity, direction, metadata.packetType, raw)
-        }
-    }
-
-    private fun recordFallback(direction: PacketDirection, raw: NettyRawPacketCapture) {
-        recorder.record(identity, direction, raw.fallbackPacketType, null, raw)
-    }
-
-    private companion object {
-        private const val MAX_PENDING_PACKETS = 32
-    }
-}
-
-/** 以受限 getter 链接入代理内部 Channel，失败时仅跳过该连接。 */
 /**
  * 取证处理器工厂：把「创建 Channel 处理器」这一步从反射里解耦出来。
  *
@@ -220,11 +157,14 @@ class ReflectiveNettyForensicsRegistry(
     private val sequence = AtomicLong()
 
     /** 将当前连接的双向处理器接入代理 Channel；重复调用保持幂等。 */
-    fun attach(connection: Any, identity: NettyPacketIdentity): Boolean {
+    fun attach(connection: Any, identity: NettyPacketIdentity): Boolean = attach(connection) { identity }
+
+    /** 转服时优先检查已有管线，仅在初次安装或管线被替换后重新解析连接身份。 */
+    fun attach(connection: Any, identity: () -> NettyPacketIdentity): Boolean {
         val channel = ReflectiveNettyChannelLocator.find(connection, channelGetterPath) ?: return false
         attached[channel]?.takeIf { it.isInstalled() }?.let { return true }
         attached.remove(channel)?.remove()
-        return createAttachment(channel, identity)?.let { attachment ->
+        return createAttachment(channel, identity())?.let { attachment ->
             attached.putIfAbsent(channel, attachment)?.let { attachment.remove(); true } ?: run {
                 attachment.logStatus("接入后")
                 true
@@ -264,7 +204,7 @@ class ReflectiveNettyForensicsRegistry(
         val inboundRaw = make(
             { message ->
                 connectionDebug.inbound(message, pipeline, names)
-                read(message, PacketDirection.INGRESS)?.let(pairing::onInboundRaw)
+                capture(message, PacketDirection.INGRESS, pairing)
             },
             {},
             pairing::flush,
@@ -273,7 +213,7 @@ class ReflectiveNettyForensicsRegistry(
             {},
             { message ->
                 connectionDebug.outbound(message, pipeline, names)
-                read(message, PacketDirection.EGRESS)?.let(pairing::onOutboundRaw)
+                capture(message, PacketDirection.EGRESS, pairing)
             },
             null,
         ) ?: return null
@@ -285,26 +225,25 @@ class ReflectiveNettyForensicsRegistry(
             pipeline.remove(names.all())
             return null
         }
-        return AttachedChannel(pipeline, names, pairing, debug)
+        return AttachedChannel(pipeline, names, debug)
     }
 
-    private fun read(message: Any, direction: PacketDirection): NettyRawPacketCapture? =
-        runCatching {
+    private fun capture(message: Any, direction: PacketDirection, pairing: NettyPacketPairing) {
+        val raw = runCatching {
             val reader = byteBufReader
-            if (payloadCaptureActive()) {
-                val limit = minOf(maxPayloadBytes, recorder.maxPayloadBytes)
-                // 平台模块注入直连读取器时零反射；未注入时退回 core 内的反射实现（已优化缓存）
-                if (reader != null) {
-                    reader.read(message, platformId, direction, limit)
-                } else {
-                    ReflectiveNettyByteBufReader.read(message, platformId, direction, limit)
+            when {
+                payloadCaptureActive() -> {
+                    val limit = minOf(maxPayloadBytes, recorder.maxPayloadBytes)
+                    if (reader != null) reader.read(message, platformId, direction, limit)
+                    else ReflectiveNettyByteBufReader.read(message, platformId, direction, limit)
                 }
-            } else if (reader != null) {
-                reader.readLightweight(message, platformId, direction)
-            } else {
-                ReflectiveNettyByteBufReader.readLightweight(message, platformId, direction)
+                reader is DirectNettyByteBufReader -> return reader.recordLightweight(message, direction, pairing)
+                reader == null -> return ReflectiveNettyByteBufReader.recordLightweight(message, direction, pairing)
+                else -> reader.readLightweight(message, platformId, direction)
             }
-        }.getOrNull()
+        }.getOrNull() ?: return
+        if (direction == PacketDirection.INGRESS) pairing.onInboundRaw(raw) else pairing.onOutboundRaw(raw)
+    }
 
     /** 每条连接使用唯一名称，避免与旧实例或其他插件发生冲突。 */
     private data class HandlerNames(private val id: Long) {
@@ -321,25 +260,27 @@ class ReflectiveNettyForensicsRegistry(
         private var outboundLogged = false
 
         fun pipeline(pipeline: ReflectiveNettyPipeline) {
-            debug?.log("代理连接 Netty 管线处理器顺序：${pipeline.names().joinToString(",")}")
+            debug?.log { "代理连接 Netty 管线处理器顺序：${pipeline.names().joinToString(",")}" }
         }
 
         fun inbound(message: Any, pipeline: ReflectiveNettyPipeline, names: HandlerNames) {
             if (!inboundLogged) logStatus(pipeline, names, "首个入站消息前")
-            if (!inboundLogged) debug?.log("代理连接入站消息类型：${message.javaClass.name}")
+            if (!inboundLogged) debug?.log { "代理连接入站消息类型：${message.javaClass.name}" }
             inboundLogged = true
         }
 
         fun outbound(message: Any, pipeline: ReflectiveNettyPipeline, names: HandlerNames) {
             if (!outboundLogged) logStatus(pipeline, names, "首个出站消息前")
-            if (!outboundLogged) debug?.log("代理连接出站消息类型：${message.javaClass.name}")
+            if (!outboundLogged) debug?.log { "代理连接出站消息类型：${message.javaClass.name}" }
             outboundLogged = true
         }
 
         private fun logStatus(pipeline: ReflectiveNettyPipeline, names: HandlerNames, stage: String) {
-            val installed = pipeline.contains(names.inboundRaw) || pipeline.contains(names.outboundRaw)
-            val state = if (installed) "处理器仍存在" else "处理器已移除"
-            debug?.log("代理连接${stage}取证$state，当前 Netty 管线：${pipeline.names().joinToString(",")}")
+            debug?.log {
+                val installed = pipeline.contains(names.inboundRaw) || pipeline.contains(names.outboundRaw)
+                val state = if (installed) "处理器仍存在" else "处理器已移除"
+                "代理连接${stage}取证$state，当前 Netty 管线：${pipeline.names().joinToString(",")}"
+            }
         }
     }
 
@@ -347,19 +288,20 @@ class ReflectiveNettyForensicsRegistry(
     private class AttachedChannel(
         private val pipeline: ReflectiveNettyPipeline,
         private val names: HandlerNames,
-        private val pairing: NettyPacketPairing,
         private val debug: NettyForensicsDebugLogger?,
     ) {
 
         fun isInstalled(): Boolean = pipeline.contains(names.inboundRaw) || pipeline.contains(names.outboundRaw)
 
         fun logStatus(stage: String) {
-            val state = if (isInstalled()) "处理器仍存在" else "处理器已移除"
-            debug?.log("代理连接${stage}取证$state，当前 Netty 管线：${pipeline.names().joinToString(",")}")
+            debug?.log {
+                val state = if (isInstalled()) "处理器仍存在" else "处理器已移除"
+                "代理连接${stage}取证$state，当前 Netty 管线：${pipeline.names().joinToString(",")}"
+            }
         }
 
         fun remove() {
-            pairing.flush()
+            // 由入站处理器的 handlerRemoved 在 EventLoop 内结算，避免断连线程和解码线程同时弹出队列。
             pipeline.remove(names.all())
         }
     }
@@ -430,6 +372,27 @@ private object ReflectiveNettyChannelLocator {
 /** 不直接依赖特定 Netty 版本的最小 ChannelPipeline 反射门面。 */
 private class ReflectiveNettyPipeline private constructor(private val pipeline: Any, private val loader: ClassLoader) {
 
+    // 获取、转服验证和断线移除共用方法表。ClassValue 不把已卸载的代理类加载器挂在静态 Map 上。
+    private val access = methods.get(pipeline.javaClass)
+
+    private class Access(type: Class<*>) {
+        private val all = type.methods
+        val get = lookup(GET, String::class.java)
+        val remove = lookup(REMOVE, String::class.java)
+        val names = lookup(NAMES)
+        val before = insertion(ADD_BEFORE)
+        val after = insertion(ADD_AFTER)
+
+        private fun lookup(name: String, vararg args: Class<*>): Method? =
+            all.firstOrNull { it.name == name && it.parameterTypes.contentEquals(args) }
+
+        private fun insertion(name: String): Method? = all.firstOrNull {
+            it.name == name && it.parameterCount == 3 &&
+                it.parameterTypes[0] == String::class.java && it.parameterTypes[1] == String::class.java
+        }
+    }
+
+
     fun createHandler(inbound: (Any) -> Unit, outbound: (Any) -> Unit, onRemoved: (() -> Unit)?): Any? = runCatching {
         val inboundHandler = Class.forName(INBOUND_HANDLER_CLASS, false, loader)
         val outboundHandler = Class.forName(OUTBOUND_HANDLER_CLASS, false, loader)
@@ -440,34 +403,35 @@ private class ReflectiveNettyPipeline private constructor(private val pipeline: 
 
     fun addAfter(baseName: String, name: String, handler: Any): Boolean = add(ADD_AFTER, baseName, name, handler)
 
-    fun contains(name: String): Boolean = runCatching { stringMethod(GET).invoke(pipeline, name) != null }.getOrDefault(false)
+    fun contains(name: String): Boolean = runCatching { access.get?.invoke(pipeline, name) != null }.getOrDefault(false)
 
     fun remove(names: List<String>) {
-        names.filter(::contains).forEach { name -> runCatching { stringMethod(REMOVE).invoke(pipeline, name) } }
+        names.filter(::contains).forEach { name -> runCatching { access.remove?.invoke(pipeline, name) } }
     }
 
     fun names(): List<String> = runCatching {
-        val names = pipeline.javaClass.methods
-            .firstOrNull { candidate -> candidate.name == NAMES && candidate.parameterTypes.isEmpty() }
-            ?.invoke(pipeline) as? Collection<*>
+        val names = access.names?.invoke(pipeline) as? Collection<*>
         names?.mapNotNull { it as? String } ?: emptyList()
     }.getOrDefault(emptyList())
 
     private fun add(methodName: String, baseName: String, name: String, handler: Any): Boolean = runCatching {
         if (contains(name)) return true
-        method(methodName, 3).invoke(pipeline, baseName, name, handler)
+        val method = if (methodName == ADD_BEFORE) access.before else access.after
+        if (method == null) return false
+        method.invoke(pipeline, baseName, name, handler)
         contains(name)
     }.getOrDefault(false)
 
-    private fun method(name: String, parameterCount: Int): Method = pipeline.javaClass.methods
-        .first { candidate -> candidate.name == name && candidate.parameterTypes.size == parameterCount }
-
-    private fun stringMethod(name: String): Method = pipeline.javaClass.methods
-        .first { candidate -> candidate.name == name && candidate.parameterTypes.contentEquals(arrayOf(String::class.java)) }
-
     companion object {
+        private val methods = object : ClassValue<Access>() {
+            override fun computeValue(type: Class<*>): Access = Access(type)
+        }
+        private val pipelineGetters = object : ClassValue<Method>() {
+            override fun computeValue(type: Class<*>): Method = type.getMethod(PIPELINE)
+        }
+
         fun create(channel: Any): ReflectiveNettyPipeline? = runCatching {
-            val pipeline = channel.javaClass.methods.first { it.name == PIPELINE && it.parameterTypes.isEmpty() }.invoke(channel)
+            val pipeline = pipelineGetters.get(channel.javaClass).invoke(channel)
             ReflectiveNettyPipeline(pipeline, channel.javaClass.classLoader)
         }.getOrNull()
 
@@ -613,18 +577,14 @@ private object ReflectiveNettyByteBufReader {
     }
 
     /** 取证存储关闭期间的轻量读取：只读长度与 VarInt 头部判别的数个前缀字节。 */
-    fun readLightweight(message: Any, platformId: String, direction: PacketDirection): NettyRawPacketCapture? {
-        val access = ByteBufAccess.create(message) ?: return null
+    fun recordLightweight(message: Any, direction: PacketDirection, pairing: NettyPacketPairing) {
+        val access = ByteBufAccess.create(message) ?: return
         val length = access.readableBytes().coerceAtLeast(0)
+        if (direction == PacketDirection.EGRESS && pairing.recordDecodedOutbound(length)) return
         val prefix = PREFIX_BUFFER.get()
         val prefixLen = length.coerceAtMost(MAX_VAR_INT_BYTES)
         if (prefixLen > 0) access.getBytes(access.readerIndex(), prefix, 0, prefixLen)
-        return NettyRawPacketCapture(
-            length,
-            "",
-            EMPTY_PAYLOAD,
-            NettyFallbackPacketTypes.of(platformId, direction, readVarInt(prefix, prefixLen)),
-        )
+        pairing.recordLightweight(direction, length, readVarInt(prefix, prefixLen))
     }
 
     private fun readVarInt(bytes: ByteArray, length: Int): Int? {
@@ -662,7 +622,6 @@ private object ReflectiveNettyByteBufReader {
     private val PREFIX_BUFFER: ThreadLocal<ByteArray> = ThreadLocal.withInitial { ByteArray(MAX_VAR_INT_BYTES) }
     private const val SHA256_HEX_CHARS = 64
     private val HEX_DIGITS = "0123456789abcdef".toCharArray()
-    private val EMPTY_PAYLOAD = ByteArray(0)
 
     private class ByteBufAccess private constructor(
         private val value: Any,
@@ -740,69 +699,19 @@ private object ReflectiveNettyByteBufReader {
     private const val BYTE_BUF_CLASS = "io.netty.buffer.ByteBuf"
 }
 
-/** 已解码包的稳定展示名称及 Plugin Message 频道。 */
-private data class NettyPacketMetadata(val packetType: String, val channel: String?, val detailReady: Boolean) {
-
-    /** 同一类的类型名与轻量元数据可复用；频道始终从当前实例读取，绝不按类记忆。 */
-    private class PacketClass(platformId: String, simpleName: String) {
-        val trafficOnly = NettyPacketMetadata("$platformId.$simpleName", null, false)
-        val plain = if (isPluginMessageName(simpleName)) null else trafficOnly.copy(detailReady = true)
-    }
-
-    companion object {
-        private val metadataCache = ConcurrentHashMap<String, ConcurrentHashMap<Class<*>, PacketClass>>()
-
-        private fun simpleNameOf(type: Class<*>): String = simpleNameOfType(type)
-
-        fun from(
-            platformId: String,
-            packet: Any,
-            captureDetails: Boolean,
-            resolveChannel: (Any) -> String?,
-        ): NettyPacketMetadata {
-            // 即使关闭明细，也要识别包装内的插件消息以保持类型计数一致。
-            val decoded = unwrapBungeePluginMessage(platformId, packet)
-            val byType = metadataCache.getOrPut(platformId) { ConcurrentHashMap() }
-            val type = byType.getOrPut(decoded.javaClass) { PacketClass(platformId, simpleNameOf(decoded.javaClass)) }
-            if (!captureDetails) return type.trafficOnly
-            return type.plain ?: NettyPacketMetadata(type.trafficOnly.packetType, resolveChannel(decoded), true)
-        }
-
-        /** BungeeCord 仅解开 PacketWrapper 中明确的 PluginMessage，其他内部包保持包装类型。 */
-        private fun unwrapBungeePluginMessage(platformId: String, packet: Any): Any {
-            if (platformId != BUNGEE_PLATFORM || simpleNameOf(packet.javaClass) != PACKET_WRAPPER) return packet
-            val type = packet.javaClass
-            val field = packetFieldOf(type).orElse(null) ?: return packet
-            val nested = runCatching { field.get(packet) }.getOrNull() ?: return packet
-            return nested.takeIf { simpleNameOf(it.javaClass) == PLUGIN_MESSAGE } ?: packet
-        }
-
-        /** PacketWrapper.packet 字段查找按类缓存（含缺失负缓存）：Bungee 每包必经，缺失时逐包抛 NoSuchFieldException 是热路径浪费。 */
-        private val PACKET_FIELD_CACHE = java.util.concurrent.ConcurrentHashMap<Class<*>, java.util.Optional<java.lang.reflect.Field>>()
-
-        private fun packetFieldOf(type: Class<*>): java.util.Optional<java.lang.reflect.Field> =
-            PACKET_FIELD_CACHE.computeIfAbsent(type) {
-                java.util.Optional.ofNullable(runCatching { it.getField(PACKET_FIELD) }.getOrNull())
-            }
-
-        private const val BUNGEE_PLATFORM = "bungee"
-        private const val PACKET_WRAPPER = "PacketWrapper"
-        private const val PACKET_FIELD = "packet"
-        private const val PLUGIN_MESSAGE = "PluginMessage"
-    }
+/** 不在平台级静态映射中保留已经卸载的包类。 */
+private val SIMPLE_NAMES = object : ClassValue<String>() {
+    override fun computeValue(type: Class<*>): String = type.simpleName.ifEmpty { type.name.substringAfterLast('.') }
 }
 
-/** 以跨版本反射提取代理 Plugin Message 频道；无法提取时不可命中白名单。 */
-private val SIMPLE_NAME_CACHE_SHARED = java.util.concurrent.ConcurrentHashMap<Class<*>, String>()
-
-private fun simpleNameOfType(type: Class<*>): String =
-    SIMPLE_NAME_CACHE_SHARED.getOrPut(type) { type.simpleName.ifEmpty { type.name.substringAfterLast('.') } }
+internal fun simpleNameOfType(type: Class<*>): String = SIMPLE_NAMES.get(type)
 
 /** 类名是否疑似插件消息包；只依赖类名，可安全用于按类缓存分流。 */
-private fun isPluginMessageName(simpleName: String): Boolean =
+internal fun isPluginMessageName(simpleName: String): Boolean =
     simpleName.contains("PluginMessage", ignoreCase = true) || simpleName.contains("CustomPayload", ignoreCase = true)
 
-private object ReflectivePluginMessageChannel {
+/** 以跨版本反射提取代理 Plugin Message 频道；无法提取时不可命中白名单。 */
+internal object ReflectivePluginMessageChannel {
 
     fun resolve(packet: Any): String? {
         if (!isPluginMessage(simpleNameOfType(packet.javaClass))) return null

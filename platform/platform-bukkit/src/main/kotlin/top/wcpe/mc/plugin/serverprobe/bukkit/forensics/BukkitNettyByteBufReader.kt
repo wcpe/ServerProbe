@@ -19,6 +19,8 @@ internal object BukkitNettyByteBufReader : DirectNettyByteBufReader() {
 
     override fun readerIndexOf(buffer: Any): Int = (buffer as ByteBuf).readerIndex()
 
+    override fun firstByteOf(buffer: Any, index: Int): Int = (buffer as ByteBuf).getUnsignedByte(index).toInt()
+
     override fun getBytesOf(buffer: Any, index: Int, dst: ByteArray, dstIndex: Int, length: Int) {
         (buffer as ByteBuf).getBytes(index, dst, dstIndex, length)
     }

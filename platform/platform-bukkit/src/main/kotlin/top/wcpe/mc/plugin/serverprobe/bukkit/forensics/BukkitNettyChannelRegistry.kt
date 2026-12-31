@@ -87,27 +87,24 @@ internal class BukkitNettyChannelRegistry(
         val pairing = BukkitPacketPairing(identity, recorder, payloadCaptureActive)
         val decoded = NetworkForensicsHandler(pairing::onInboundPacket, pairing::onOutboundPacket, null)
         val inboundRaw = NetworkForensicsHandler(
-            inbound = { message -> capture(message, PacketDirection.INGRESS)?.let(pairing::onInboundRaw) },
+            inbound = { message -> capture(message, PacketDirection.INGRESS, pairing) },
             outbound = {},
             onRemoved = pairing::flush,
         )
         val outboundRaw = NetworkForensicsHandler(
             inbound = {},
-            outbound = { message -> capture(message, PacketDirection.EGRESS)?.let(pairing::onOutboundRaw) },
+            outbound = { message -> capture(message, PacketDirection.EGRESS, pairing) },
             onRemoved = null,
         )
     }
 
-    private fun capture(message: Any, direction: PacketDirection): RawPacketCapture? =
-        runCatching {
-            // 取证存储关闭时明细不会入队，逐包 SHA-256/hex/载荷拷贝全是丢弃的计算；
-            // 降级为长度+回退类型判别所需的轻量读取，流量聚合语义不变。
-            if (payloadCaptureActive()) {
-                BukkitNettyByteBufReader.read(message, direction, recorder.maxPayloadBytes)
-            } else {
-                BukkitNettyByteBufReader.readLightweight(message, direction)
-            }
-        }.getOrNull()
+    private fun capture(message: Any, direction: PacketDirection, pairing: BukkitPacketPairing) {
+        val raw = runCatching {
+            if (!payloadCaptureActive()) return BukkitNettyByteBufReader.recordLightweight(message, direction, pairing)
+            BukkitNettyByteBufReader.read(message, direction, recorder.maxPayloadBytes)
+        }.getOrNull() ?: return
+        if (direction == PacketDirection.INGRESS) pairing.onInboundRaw(raw) else pairing.onOutboundRaw(raw)
+    }
 
     private fun identityOf(player: Player): BukkitPacketIdentity = BukkitPacketIdentity(
         playerUuid = player.uniqueId.toString(),
