@@ -65,6 +65,9 @@ dependencies {
     testImplementation("ink.ptms.core:v12004:12004:universal")
     // Bukkit 接口动态代理的静态类型初始化与 platform-bukkit 测试使用同一 Guava 版本。
     testImplementation("com.google.guava:guava:33.8.0-jre")
+    // 真实 regionizer 的声明字段包含 fastutil 集合与日志接口。仅供测试运行期解析。
+    testRuntimeOnly("it.unimi.dsi:fastutil:8.5.12")
+    testRuntimeOnly("org.slf4j:slf4j-api:2.0.17")
 }
 
 tasks.test {

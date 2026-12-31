@@ -7,6 +7,7 @@ import io.papermc.paper.threadedregions.ThreadedRegionizer
 import org.bukkit.World
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaRegionReader
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaRegionReader.RegionSnapshot
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
 private typealias FoliaRegion = ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData>
@@ -15,21 +16,26 @@ private typealias FoliaRegion = ThreadedRegionizer.ThreadedRegion<TickRegions.Ti
 internal inline fun readActiveCenter(players: Int, read: () -> Pair<Int, Int>?): Pair<Int, Int>? =
     if (players > 0) read() else null
 
-/**
- * 枚举时只固定本轮的计数及调度句柄。getCenterChunk 会通过 getOwnedChunks 再获取同一把
- * StampedLock 的读锁，必须等枚举返回再调用，以免与排队的写线程互相等待。
- * 区域引用仅在本轮使用，若此时区域已销毁，保留原计数并将中心留空。
- */
-internal inline fun <R> forEachRegionSnapshot(
+private class PendingRegion<R>(val region: R, val snapshot: RegionSnapshot, val center: FoliaCenterChunks.Center?)
+
+/** 只在枚举锁内收集本轮数据。兼容路径会再次申请同一把读锁，必须和排序、外部回调一样放到锁外。 */
+internal fun <R> forEachRegionSnapshot(
     enumerate: (Consumer<R>) -> Unit,
-    crossinline capture: (R) -> RegionSnapshot,
+    capture: (R) -> RegionSnapshot,
     centerOf: (R) -> Pair<Int, Int>?,
     consumer: (RegionSnapshot) -> Unit,
+    captureCenter: (R) -> FoliaCenterChunks.Center? = { null },
 ) {
-    val pending = ArrayList<Pair<R, RegionSnapshot>>()
-    enumerate { region -> pending.add(region to capture(region)) }
-    for ((region, snapshot) in pending) {
-        val center = readActiveCenter(snapshot.playerCount) { centerOf(region) }
+    val pending = ArrayList<PendingRegion<R>>()
+    enumerate { region ->
+        val snapshot = capture(region)
+        pending.add(PendingRegion(region, snapshot, if (snapshot.playerCount > 0) captureCenter(region) else null))
+    }
+    for (entry in pending) {
+        val snapshot = entry.snapshot
+        val center = readActiveCenter(snapshot.playerCount) {
+            if (entry.center != null) entry.center.coordinates() else centerOf(entry.region)
+        }
         consumer(if (center == null) snapshot else snapshot.copy(centerChunkX = center.first, centerChunkZ = center.second))
     }
 }
@@ -61,15 +67,26 @@ internal inline fun <R> forEachRegionSnapshot(
  */
 class FoliaRegionReaderImpl : FoliaRegionReader {
 
+    // 每次枚举独占缓冲。重入或并行采样各用独立实例，结束后最多保留一份。
+    private val spare = AtomicReference<FoliaCenterChunks?>()
+
     override fun forEachRegion(world: World, consumer: (RegionSnapshot) -> Unit) {
         val regioniser = FoliaRegionBridge.regioniserOf(world)
         val name = world.name
-        forEachRegionSnapshot<FoliaRegion>(
-            enumerate = regioniser::computeForAllRegions,
-            capture = { region -> snapshotOf(region, name) },
-            centerOf = FoliaRegionBridge::centerChunkOf,
-            consumer = consumer,
-        )
+        val chunks = spare.getAndSet(null) ?: FoliaCenterChunks()
+        val shift = chunks.shiftOf(regioniser)
+        try {
+            forEachRegionSnapshot<FoliaRegion>(
+                enumerate = regioniser::computeForAllRegions,
+                capture = { region -> snapshotOf(region, name) },
+                centerOf = FoliaRegionBridge::centerChunkOf,
+                consumer = consumer,
+                captureCenter = { region -> chunks.snapshot(region, shift) },
+            )
+        } finally {
+            chunks.reset()
+            if (chunks.reusable()) spare.compareAndSet(null, chunks)
+        }
     }
 
     override fun tickReport1m(handle: Any, nowNanos: Long): FoliaRegionReader.TickReport? {

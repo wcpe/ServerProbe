@@ -38,7 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
  * 1. 世界 → 内部世界句柄：CraftWorld 的无参 `getHandle()`（CraftBukkit 跨版本稳定方法）；
  * 2. 内部世界 → regionizer：先找 Folia 补丁字段名 `regioniser`，缺失时按字段类型
  *    `ThreadedRegionizer` 扫描兜底；
- * 3. region → 中心区块：无参 `getCenterChunk()`；
+ * 3. [FoliaCenterChunks] 无法识别内核位图布局时，锁外通过无参 `getCenterChunk()` 读取中心；
  * 4. 中心区块 → 坐标：依次尝试 record 访问器 `x()/z()`、Bean 访问器 `getX()/getZ()`、
  *    字段 `x/z`、字段 `e/f`，都没有时退化为「实例 int 字段恰好两个」按声明顺序读取。
  *
@@ -111,7 +111,7 @@ internal object FoliaRegionBridge {
     }
 
     /**
-     * 取 region 中心区块坐标（x, z）；region 被销毁 / 无 owned chunks 时返回 null。
+     * 兼容未知位图布局，取 region 中心区块坐标（x, z）；region 被销毁 / 无 owned chunks 时返回 null。
      *
      * `ThreadedRegion#getCenterChunk()` 的返回类型在 Mojang 映射是 `ChunkPos`、在 Spigot
      * 映射是 `ChunkCoordIntPair`——连类名都不同，故方法必须反射调用（不能把返回类型写进

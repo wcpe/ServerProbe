@@ -26,7 +26,7 @@ Folia 没有全局主线程；非区域化工作由 global region 承担，区�
 - 全局采样器调用 `RegionizedServer.getGlobalTickData()`，读取 1m/5m/15m 原生报告；TPS 取 `tpsData().segmentAll()`，MSPT avg/p95/p99 分别取 `timePerTickData()` 的全部/最差 5%/最差 1% 段均值，source 固定为 `FOLIA_GLOBAL_REGION`。该行只描述 global region，不包含普通 region 计算负载。
 - `ThreadedRegionizer.computeForAllRegions` 枚举所有 region 并采集 `RegionStats` 计数。无玩家区域仍参与世界计数与存活判断，但不计算中心区块或生成 1m `TickData` 报告；有玩家区域在枚举结束后读取报告。首次观测须有玩家且中心坐标可用；已有序列可在坐标短暂缺失时沿用旧坐标。普通 region 的 TPS/MSPT 与全局 MSPT 均按 `SegmentData.count()` 识别最差 5%/1% 段，样本数相等时保留访问器顺序，不改变全局 TPS 的三个时间窗口。
 - 全局 1、5、15 分钟窗口及活跃区域的 1 分钟窗口均由 `FoliaTickReports` 读取。它在调度句柄锁内复制不可变的 `TickTime` 引用并读取当前 tick，随后在独立的 `TickData` 上调用原生 `generateTickReport`。合并样本、排序和计算分位段在锁外执行。若内核的窗口字段或当前 tick 读取方法不兼容，沿用采样链路的告警和熔断策略。
-- 枚举读锁内固定区域标识、统计和调度句柄。释放枚举读锁后再读取原生中心并执行外部回调，避免 `getOwnedChunks()` 重入同一把 `StampedLock`。有玩家的区域每轮读取原生中心。即使 id 和区块数量相同，区域覆盖的区块也可能变化。若区域在此期间销毁，保留本轮统计，中心坐标返回空值。
+- 枚举读锁内固定区域标识、统计和调度句柄。有玩家的区域每轮复制非空 section 位图字及其原点，释放读锁后再展开坐标，按有符号 Z、X 的顺序选出下标为 `size / 2` 的区块。位图按本轮实际内容读取，同 id、同区块数量的移动也会更新中心。每次枚举独占缓冲，单个读取器最多保留一组共 512 KiB 的原始数组，不保存内核对象或跨轮坐标。未知字段布局在锁外调用原生中心，避免 `getOwnedChunks()` 重入同一把 `StampedLock`。没有区块时保留本轮计数，中心为空。外部回调在锁外执行。
 - `FoliaRegionTickBuffer` 按运行期 region id 保存状态；首次观测或中心区块变化时分配递增的 `regionSequence`，同 id 的新序列替换旧状态。仍被枚举到但已无玩家的 region 停止刷新，距 `lastSeenMs` 超过 `folia.observed-region-expire-seconds` 后自然过期。合并、拆分或卸载后若 id 从本轮枚举消失，`retainAlive` 直接移除，不等保留期。枚举路径只做有界内存更新，不调度 IO、不遍历玩家。
 - 世界汇总只对当前已观测 region 的代表值计算，空样本不产生数值；不得把多个 region 的数据回填 `TickSample` 的 global 行。
 - `FoliaRegionBridge` 集中解析 Bukkit 世界句柄、`regioniser` 和中心区块坐标：优先已知成员名，未知映射按结构兜底并按类缓存；字节码不引用 `net/minecraft`。解析失败抛 `FoliaRegionAccessError`，采样循环一次熔断并输出中文 WARN。
