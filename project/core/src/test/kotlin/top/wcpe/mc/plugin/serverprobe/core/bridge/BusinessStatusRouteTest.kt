@@ -276,6 +276,11 @@ class BusinessStatusRouteTest {
         registry.attach("economy", FixedProvider("economy", ProviderHealth.available()))
         registry.start()
         awaitRefreshed(registry, "economy")
+        // 首轮发布后，调度线程仍会读取下一轮间隔。保留已发布的缓存并停止刷新，
+        // 使下面的计数只覆盖查询路径，不把调度线程的合法读数误算为查询开销。
+        registry.stop()
+        registries.remove(registry)
+        assertTrue(registry.viewOf("economy").refreshedAtMs > 0L)
         val encodeCalls = AtomicInteger(0)
         val route = BusinessStatusRoute(
             registry = registry,
