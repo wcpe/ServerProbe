@@ -98,11 +98,13 @@ public final class McpDiagnosticsE2eSupport {
             names.add(McpJson.stringField(tool, "name", "tools/list.tools[]"));
         }
         for (String name : new String[] {"server_status", "server_command", "thread_top", "thread_dump", "thread_deadlocks",
+            "gc_snapshot", "jvm_flags", "jvm_memory", "thread_allocations", "jfr_recordings", "jfr_start", "jfr_dump", "jfr_stop",
             "player_lookup", "diagnostic_bundle", "log_tail", "log_search", "network_forensics_query", "network_forensics_status"}) {
             require(names.contains(name), "tools/list 缺少工具 " + name);
         }
         resultObject(client.call("server_status", "{}"), "server_status");
         verifyNativeThreads(client);
+        verifyJvmMetrics(client);
         verifyPlayerLookup(client);
         Map<String, Object> bundle = resultObject(client.call("diagnostic_bundle", "{}"), "diagnostic_bundle");
         McpJson.objectField(bundle, "serverStatus", "diagnostic_bundle");
@@ -110,6 +112,47 @@ public final class McpDiagnosticsE2eSupport {
         verifyForensics(client);
         String response = client.call("server_command", "{\"command\":\"" + json(command) + "\"}");
         McpJson.booleanField(resultObject(response, "server_command"), "success", "server_command");
+    }
+
+    /** 走真实的 MCP 注册表和 JSON 序列化。仅查询已有计数和录制，未启用的能力必须显式降级。 */
+    private static void verifyJvmMetrics(Client client) throws Exception {
+        Map<String, Object> gc = resultObject(client.call("gc_snapshot", "{}"), "gc_snapshot");
+        require(McpJson.numberField(gc, "startTimeMs", "gc_snapshot").longValue() > 0, "GC 快照缺少 JVM 启动时间");
+        McpJson.arrayField(gc, "collectors", "gc_snapshot");
+
+        Map<String, Object> flags = resultObject(client.call("jvm_flags", "{}"), "jvm_flags");
+        if (McpJson.booleanField(flags, "available", "jvm_flags")) {
+            require(!McpJson.arrayField(flags, "options", "jvm_flags").isEmpty(), "JVM 选项缺少白名单值");
+        } else {
+            McpJson.stringField(flags, "reason", "jvm_flags");
+        }
+        Map<String, Object> memory = resultObject(client.call("jvm_memory", "{}"), "jvm_memory");
+        McpJson.arrayField(memory, "buffers", "jvm_memory");
+        McpJson.arrayField(memory, "nonHeapPools", "jvm_memory");
+        if (!McpJson.booleanField(memory, "nmtAvailable", "jvm_memory")) {
+            McpJson.stringField(memory, "nmtReason", "jvm_memory");
+        }
+
+        Map<String, Object> allocated = resultObject(client.call("thread_allocations", "{\"limit\":2}"), "thread_allocations");
+        if (McpJson.booleanField(allocated, "available", "thread_allocations")) {
+            List<Object> top = McpJson.arrayField(allocated, "threads", "thread_allocations");
+            require(!top.isEmpty() && top.size() <= 2, "线程分配查询未按限制返回");
+            for (Object item : top) {
+                Map<String, Object> thread = McpJson.object(item, "thread_allocations.threads[]");
+                require(McpJson.numberField(thread, "allocatedBytes", "thread_allocations").longValue() >= 0, "分配字节为负");
+            }
+        } else {
+            McpJson.stringField(allocated, "reason", "thread_allocations");
+        }
+
+        Map<String, Object> jfr = resultObject(client.call("jfr_recordings", "{}"), "jfr_recordings");
+        if (McpJson.booleanField(jfr, "available", "jfr_recordings")) {
+            boolean initialized = McpJson.booleanField(jfr, "initialized", "jfr_recordings");
+            List<Object> recordings = McpJson.arrayField(jfr, "recordings", "jfr_recordings");
+            require(initialized || recordings.isEmpty(), "未初始化 JFR 不应返回录制");
+        } else {
+            McpJson.stringField(jfr, "reason", "jfr_recordings");
+        }
     }
 
     /**
@@ -404,7 +447,9 @@ public final class McpDiagnosticsE2eSupport {
 
         public String awaitSuccess(String taskId, String operation) throws Exception {
             String status = "";
-            for (int attempt = 0; attempt < 50; attempt++) {
+            // 首次启用 JFR 需初始化 JVM 录制模块，导出还要等待异步写盘。
+            int attempts = operation.startsWith("jfr_") ? 300 : 50;
+            for (int attempt = 0; attempt < attempts; attempt++) {
                 Thread.sleep(100L);
                 status = call("arthas_task_status", "{\"taskId\":\"" + json(taskId) + "\"}");
                 if (status.contains("SUCCEEDED")) return call("arthas_task_output", "{\"taskId\":\"" + json(taskId) + "\"}");

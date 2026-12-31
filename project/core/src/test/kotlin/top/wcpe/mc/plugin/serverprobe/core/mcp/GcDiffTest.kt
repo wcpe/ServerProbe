@@ -9,6 +9,15 @@ import javax.management.ObjectName
 /** GcDiff 纯函数单测：首采/无变化/增量差分/并发回退钳制/新收集器/堆信息透出。 */
 class GcDiffTest {
 
+    @Test
+    fun `回收后统计全堆并排除元空间和不完整样本`() {
+        fun memory(kb: Long) = java.lang.management.MemoryUsage(0, kb * 1024, kb * 1024, -1)
+        val after = linkedMapOf("Metaspace" to memory(777), "Eden" to memory(22), "Old" to memory(33))
+        assertEquals(55L, GcDiff.heapAfterGcKb(after, setOf("Eden", "Old")))
+        assertNull(GcDiff.heapAfterGcKb(after, setOf("Eden", "Old", "Survivor")))
+    }
+
+
     private fun bean(name: String, count: Long, timeMs: Long, lastGcUsed: Long? = null): java.lang.management.GarbageCollectorMXBean =
         ProxyBean(name, count, timeMs, lastGcUsed)
 

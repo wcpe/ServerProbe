@@ -16,6 +16,24 @@ import java.util.concurrent.TimeUnit
 class ArthasTaskManagerTest {
 
     @Test
+    fun `JFR 失败文本不能仅凭 Shell 正常返回判为成功`() {
+        val tasks = ArthasTaskManager(
+            ArthasCommandRunner { _, output -> output.append("Could not start recording, not able to read settings") },
+            executor = InlineExecutorService(),
+        )
+        try {
+            val rejected = tasks.submit(ArthasCommandRequest("jfr start -s broken", 0))
+            assertEquals(ArthasTaskState.FAILED, tasks.status(rejected.taskId).state)
+            assertTrue(tasks.output(rejected.taskId, 0).content.contains("read settings"))
+            val ordinary = tasks.submit(ArthasCommandRequest("help", 0))
+            assertEquals(ArthasTaskState.SUCCEEDED, tasks.status(ordinary.taskId).state)
+        } finally {
+            tasks.close()
+        }
+    }
+
+
+    @Test
     fun `任务输出受限且完成状态可查询`() {
         val tasks = ArthasTaskManager(
             ArthasCommandRunner { _, output -> output.append("x".repeat(32)) },
