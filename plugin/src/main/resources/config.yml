@@ -66,6 +66,9 @@ deadlock:
 world:
   # 世界指标采样周期(单位:tick;20 tick = 1 秒)。默认 600(约 30 秒)。
   sample-period-ticks: 600
+  # 普通 Bukkit/Paper 每 tick 最多检查的区块数，范围 1 至 1024。另有约 1 毫秒的软预算。
+  # 所有世界共用额度，整轮完成后才发布。Folia 只读区域统计，不使用此项。
+  chunks-per-tick: 64
   # debug 模式下是否统计实体类型。prod 仅取总量，Folia 始终使用已有的区域统计。
   entity-types: true
 

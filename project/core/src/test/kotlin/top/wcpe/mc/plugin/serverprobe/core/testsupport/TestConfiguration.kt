@@ -33,6 +33,8 @@ internal fun testConfiguration(values: Map<String, Any?> = emptyMap()): Configur
                 "getDouble" -> (value as? Number)?.toDouble() ?: fallback
                 "getString" -> value as? String
                 "getStringList" -> (value as? List<*>)?.map { it.toString() } ?: emptyList<String>()
+                "getKeys" -> values.keys
+                "isConfigurationSection" -> false
                 "contains" -> values.containsKey(key)
                 "get" -> value
                 else -> fallback

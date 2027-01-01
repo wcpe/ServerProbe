@@ -67,6 +67,7 @@ class BukkitWorldCollectorTest {
     @Test
     fun `普通平台仍直接读世界而不采用区域汇总`() {
         val collector = BukkitWorldCollector()
+        collector.clock = java.util.function.LongSupplier { 0L }
         collector.worldRegionStatsProvider = { error("普通平台无需读取区域统计") }
         collector.sampleWorlds(worlds, folia = false, withTypes = false)
         val cached = collector.collect()

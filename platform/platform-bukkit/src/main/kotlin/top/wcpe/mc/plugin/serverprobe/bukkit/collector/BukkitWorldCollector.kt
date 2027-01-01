@@ -4,10 +4,13 @@ import org.bukkit.Bukkit
 import org.bukkit.World
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
+import taboolib.common.platform.function.submit
+import taboolib.common.platform.service.PlatformExecutor
 import top.wcpe.mc.plugin.serverprobe.api.model.metrics.WorldMetrics
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.FoliaObservedRegionService
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.WorldRegionStats
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+import top.wcpe.mc.plugin.serverprobe.core.config.RuntimeConfigHooks
 import top.wcpe.mc.plugin.serverprobe.core.orchestrator.ReloadableCollectorTask
 import top.wcpe.mc.plugin.serverprobe.core.registry.ProbeRegistry
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
@@ -15,6 +18,8 @@ import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
+import java.util.concurrent.atomic.AtomicReference
+import java.util.function.LongSupplier
 import top.wcpe.mc.plugin.serverprobe.api.collector.WorldMetricsCollector as WorldMetricsCollectorApi
 
 /**
@@ -52,8 +57,21 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
         class FoliaNames(val names: List<String>) : WorldSample
     }
 
-    @Volatile
-    private var cache: WorldSample = WorldSample.BukkitMetrics(emptyList())
+    /** 只有当前轮持有发布资格，取消与发布竞争时不需要在游戏线程等锁。 */
+    private class State(val cache: WorldSample, val scan: BukkitWorldScan? = null, val closed: Boolean = false) {
+        val continuation = AtomicReference<PlatformExecutor.PlatformTask?>()
+
+        fun cancel() {
+            continuation.getAndSet(null)?.cancel()
+        }
+    }
+
+    private val state = AtomicReference(State(WorldSample.BukkitMetrics(emptyList())))
+    internal var currentWorlds: () -> List<World> = { Bukkit.getWorlds() }
+    internal var clock = LongSupplier { System.nanoTime() }
+    internal var schedule: (() -> Unit) -> PlatformExecutor.PlatformTask = { run ->
+        submit(delay = 1L, period = 1L, async = false) { run() }
+    }
 
     private val tileEntities = TileEntityCounter()
 
@@ -78,6 +96,9 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
         if (::foliaObservedRegionService.isInitialized) {
             worldRegionStatsProvider = foliaObservedRegionService::worldStatsSnapshot
         }
+        RuntimeConfigHooks.register(BATCH_KEY) {
+            refreshBudget(ProbeConfig.worldChunksPerTick(), ProbeConfig.worldEntityTypes())
+        }
         task.start()
         registry.register(this)
         ProbeLogger.info("世界采集器已注册,采样周期=${ProbeConfig.worldSamplePeriodTicks()} ticks")
@@ -88,11 +109,22 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
      */
     @PreDestroy
     fun shutdown() {
+        state.getAndUpdate { State(it.cache, closed = true) }.cancel()
+        RuntimeConfigHooks.unregister(BATCH_KEY)
         task.cancel()
     }
 
+    /** 配置变化只在有实际影响时撤下半成品，下一次周期回调采用新配置。 */
+    internal fun refreshBudget(chunksPerTick: Int, withTypes: Boolean) {
+        val active = state.get()
+        val scan = active.scan ?: return
+        if (scan.chunksPerTick != chunksPerTick || scan.withTypes != withTypes) {
+            finish(active, active.cache)
+        }
+    }
+
     /** 每次读取只使用一份世界名单和一轮区域汇总。 */
-    override fun collect(): List<WorldMetrics> = when (val sample = cache) {
+    override fun collect(): List<WorldMetrics> = when (val sample = state.get().cache) {
         is WorldSample.BukkitMetrics -> sample.metrics
         is WorldSample.FoliaNames -> {
             val stats = worldRegionStatsProvider?.invoke().orEmpty()
@@ -111,30 +143,56 @@ class BukkitWorldCollector : WorldMetricsCollectorApi {
 
     /** 仅在普通主线程或 Folia 全局线程刷新。 */
     private fun sampleWorlds() {
+        if (state.get().scan != null) return
         val folia = taboolib.platform.Folia.isFolia
-        sampleWorlds(Bukkit.getWorlds(), folia, !folia && ProbeConfig.worldEntityTypes())
+        sampleWorlds(currentWorlds(), folia, !folia && ProbeConfig.worldEntityTypes(), ProbeConfig.worldChunksPerTick())
     }
 
-    internal fun sampleWorlds(worlds: List<World>, folia: Boolean, withTypes: Boolean) {
+    internal fun sampleWorlds(
+        worlds: List<World>,
+        folia: Boolean,
+        withTypes: Boolean,
+        chunksPerTick: Int = ProbeConfig.DEFAULT_WORLD_CHUNKS_PER_TICK,
+    ) {
+        val last = state.get()
+        if (last.closed || last.scan != null) return
         if (folia) {
-            cache = WorldSample.FoliaNames(worlds.map { it.name })
+            state.compareAndSet(last, State(WorldSample.FoliaNames(worlds.map { it.name })))
             return
         }
-        val metrics = worlds.map { world ->
-            val loadedChunks = world.loadedChunks
-            val entities = world.entities
-            WorldMetrics.builder()
-                .name(world.name)
-                .loadedChunks(loadedChunks.size)
-                .entityCount(entities.size)
-                .tileEntityCount(tileEntities.count(loadedChunks))
-                .entitiesByType(if (withTypes) entities.groupingBy { it.type.name }.eachCount() else null)
-                .build()
+        val active = State(last.cache, BukkitWorldScan(worlds, withTypes, chunksPerTick, tileEntities, clock))
+        if (!state.compareAndSet(last, active)) return
+        val handle = runCatching {
+            advance(active, worlds)
+            if (state.get() !== active) return
+            // 大世界只创建一个临时续采任务，完成后立即取消，空闲时没有逐 tick 轮询。
+            schedule { resume(active) }
+        }.onFailure { finish(active, active.cache) }.getOrThrow()
+        active.continuation.set(handle)
+        // 配置线程可能在调度器返回句柄前取消了本轮。
+        if (state.get() !== active) active.cancel()
+    }
+
+    private fun resume(active: State) {
+        if (state.get() !== active) return
+        runCatching { advance(active, currentWorlds()) }.onFailure {
+            finish(active, active.cache)
+            ProbeLogger.error("世界分批采集失败", it)
         }
-        cache = WorldSample.BukkitMetrics(metrics)
+    }
+
+    private fun advance(active: State, worlds: List<World>) {
+        val result = checkNotNull(active.scan).advance(worlds) ?: return
+        finish(active, WorldSample.BukkitMetrics(result))
+    }
+
+    private fun finish(active: State, sample: WorldSample) {
+        if (state.compareAndSet(active, State(sample))) active.cancel()
     }
 
     private companion object {
+        const val BATCH_KEY = "world.batch"
+
         /** Folia 缺少对应统计时以 -1 表示不可用。 */
         private const val N_A = -1
     }

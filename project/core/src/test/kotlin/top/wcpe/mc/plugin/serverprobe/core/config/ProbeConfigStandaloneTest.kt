@@ -59,6 +59,13 @@ class ProbeConfigStandaloneTest {
         assertEquals(EXPECTED_READS.size, EXPECTED_READS.toSet().size, "基线表自身不得有重复项")
     }
 
+    /** 采集批量独立于原有固定键表，核对其本地键名、默认值和读取类型。 */
+    @Test
+    fun `区块批量从整数配置读取`() {
+        assertEquals(64, ProbeConfig.worldChunksPerTick())
+        assertTrue(recorder.reads.any { it.signature() == "getInt|world.chunks-per-tick|64" })
+    }
+
     /** 每个配置键都必须被真正读到(不允许"方法还在但键被改掉/漏读")。 */
     @Test
     fun `每个定档键都被实际读取`() {

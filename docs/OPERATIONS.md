@@ -38,6 +38,7 @@
 | `history-file.retention-days` | `7` | 历史文件保留天数 |
 | `history-file.max-total-mb` | `200` | 单实例历史文件总体积上限(MB) |
 | `deadlock.enabled` | `true`（仅 debug 生效） | prod 不做周期扫描。控制台可用 `/probe debug deadlocks` 立即检查一次 |
+| `world.chunks-per-tick` | `64` | Bukkit/Paper 每 tick 所有世界合计检查的区块上限，取值 1 至 1024 |
 | `world.sample-period-ticks` | `600`(约 30 秒) | 世界/实体采样周期 |
 | `metrics.enabled` | `false` | Prometheus `/metrics` 端点开关(默认关闭、仅本机) |
 | `network-forensics.enabled` | `false` | 逐包取证开关。默认关闭，用 `/probe forensics on` 临时开启排查 |
@@ -171,7 +172,7 @@ incision:
 
 - TPS / MSPT 全局栏位取 `FOLIA_GLOBAL_REGION` 的 global region `TickData` 健康度；它只反映非区域化工作的 tick，不含各普通 region 的计算负载。原生最差 5%/1% 段均值映射为 p95/p99，属于近似分位语义而非逐 tick 精确分位。
 - global region 桥接或采样链路失败时，全局字段按 null/N/A 降级并记录 WARN；不得用已观测 region 汇总回填全局栏位。
-- 世界采集走路线 1:仅区块数,实体 / 方块实体计数置 **N/A**。
+- 世界的区块数和实体数来自区域汇总。缺少汇总时显示 **N/A**。方块实体数恒为 **N/A**，不走普通 Bukkit 分批扫描。
 - 启动期 agent 主线程栈采样标 **N/A**(无单一主线程)。
 
 **关键日志 / 数据位置一览**

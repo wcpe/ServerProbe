@@ -1,11 +1,16 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.collector
 
 import org.bukkit.Chunk
+import org.bukkit.Material
+import org.bukkit.World
+import org.bukkit.block.Block
 import org.bukkit.block.BlockState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.BukkitServerStateCollector
+import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read.ServerOpsStatusReader
 import java.lang.reflect.Proxy
 
 class TileEntityCounterTest {
@@ -17,8 +22,67 @@ class TileEntityCounterTest {
     ) { _, method, _ ->
         check(method.name == "getTileEntities")
         snapshots++
+        if (size < 0) error("区块不可用")
         arrayOfNulls<BlockState>(size)
     } as Chunk
+
+    @Test
+    fun `类型统计遵守取样上限且过滤失败时不合入半块`() {
+        val block = Proxy.newProxyInstance(
+            Block::class.java.classLoader, arrayOf(Block::class.java),
+        ) { _, method, _ ->
+            check(method.name == "getType")
+            Material.CHEST
+        } as Block
+        val broken = chunk(3)
+        val reader = TileEntityCounter { current, predicate ->
+            assertFalse(predicate.test(block))
+            if (current === broken) error("模拟读取异常")
+            true
+        }
+        val types = reader.sampleTypes(arrayOf(chunk(2), broken, chunk(1), chunk(4)), 3)
+        assertEquals(mapOf("CHEST" to 2, "UNKNOWN" to 3), types)
+        assertEquals(1, snapshots)
+    }
+
+    @Test
+    fun `桥接计数只回退读取失败的区块且不会保留已统计的半块`() {
+        val broken = chunk(3)
+        val reader = TileEntityCounter { current, predicate ->
+            predicate.test(Any())
+            if (current === broken) error("过滤时区块发生变化")
+            true
+        }
+        assertEquals(5, reader.countAvailable(arrayOf(chunk(10), broken, chunk(12))))
+        assertEquals(1, snapshots)
+        assertThrows(IllegalStateException::class.java) { reader.count(arrayOf(broken)) }
+    }
+
+    @Test
+    fun `实时状态只枚举一次，查询失败保持各自的降级方式`() {
+        var calls = 0
+        val world = Proxy.newProxyInstance(
+            World::class.java.classLoader, arrayOf(World::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getName" -> "测试世界"
+                "getEnvironment" -> World.Environment.NORMAL
+                "getLoadedChunks" -> {
+                    calls++
+                    arrayOf(chunk(2), chunk(-1), chunk(4))
+                }
+                else -> error("模拟未提供的可选字段")
+            }
+        } as World
+        val summary = ServerOpsStatusReader.worldSummary(world)
+        assertEquals(1, calls)
+        assertEquals(3, summary.loadedChunks)
+        assertEquals(-1, summary.tileEntities)
+        val entry = BukkitServerStateCollector.worldEntry(world, false) { null } as BukkitServerStateCollector.WorldEntry.Bukkit
+        assertEquals(2, calls)
+        assertEquals(3, entry.loadedChunks)
+        assertEquals(6, entry.tileEntities)
+    }
 
     @Test
     fun `按已加载区块计数而不构造任何方块状态`() {

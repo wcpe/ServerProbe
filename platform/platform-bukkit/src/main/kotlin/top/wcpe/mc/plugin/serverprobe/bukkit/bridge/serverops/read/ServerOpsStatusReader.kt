@@ -1,14 +1,15 @@
 package top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.read
 
 import org.bukkit.Bukkit
-import top.wcpe.mc.plugin.serverprobe.bukkit.sampler.TickReflection
 import org.bukkit.GameMode
 import org.bukkit.Server
 import org.bukkit.World
-import java.lang.management.ManagementFactory
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsMainThread
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsReflect
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsRules
+import top.wcpe.mc.plugin.serverprobe.bukkit.collector.TileEntityCounter
+import top.wcpe.mc.plugin.serverprobe.bukkit.sampler.TickReflection
+import java.lang.management.ManagementFactory
 
 /**
  * `serverops` 的只读快照：服务器、世界、玩家、插件与白名单。
@@ -132,22 +133,26 @@ internal object ServerOpsStatusReader {
         )
     }
 
-    private fun worldSummary(world: World): WorldSummary = WorldSummary(
-        name = world.name,
-        environment = runCatching { world.environment.name }.getOrDefault(""),
-        difficulty = runCatching { world.difficulty.name }.getOrDefault(""),
-        pvp = runCatching { world.pvp }.getOrDefault(false),
-        players = runCatching { world.players.size }.getOrDefault(-1),
-        loadedChunks = runCatching { world.loadedChunks.size }.getOrDefault(-1),
-        entities = runCatching { world.entities.size }.getOrDefault(-1),
-        tileEntities = runCatching { world.loadedChunks.sumOf { chunk -> chunk.tileEntities.size } }.getOrDefault(-1),
-        time = runCatching { world.time }.getOrDefault(0L),
-        fullTime = runCatching { world.fullTime }.getOrDefault(0L),
-        storm = runCatching { world.hasStorm() }.getOrDefault(false),
-        thundering = runCatching { world.isThundering }.getOrDefault(false),
-        autoSave = runCatching { world.isAutoSave }.getOrDefault(false),
-        seed = runCatching { world.seed }.getOrDefault(0L),
-    )
+    /** 一次读取区块数组，区块数与方块实体数来自同一份列表。 */
+    internal fun worldSummary(world: World): WorldSummary {
+        val chunks = runCatching { world.loadedChunks }.getOrNull()
+        return WorldSummary(
+            name = world.name,
+            environment = runCatching { world.environment.name }.getOrDefault(""),
+            difficulty = runCatching { world.difficulty.name }.getOrDefault(""),
+            pvp = runCatching { world.pvp }.getOrDefault(false),
+            players = runCatching { world.players.size }.getOrDefault(-1),
+            loadedChunks = chunks?.size ?: -1,
+            entities = runCatching { world.entities.size }.getOrDefault(-1),
+            tileEntities = chunks?.let { runCatching { TileEntityCounter().count(it) }.getOrDefault(-1) } ?: -1,
+            time = runCatching { world.time }.getOrDefault(0L),
+            fullTime = runCatching { world.fullTime }.getOrDefault(0L),
+            storm = runCatching { world.hasStorm() }.getOrDefault(false),
+            thundering = runCatching { world.isThundering }.getOrDefault(false),
+            autoSave = runCatching { world.isAutoSave }.getOrDefault(false),
+            seed = runCatching { world.seed }.getOrDefault(0L),
+        )
+    }
 
     private fun pluginSection(): PluginSection {
         val plugins = Bukkit.getPluginManager().plugins.map { plugin ->

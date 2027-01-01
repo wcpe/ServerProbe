@@ -1,0 +1,3 @@
+# 测量时验证两个区域可并行，不沿用首次生成世界的单线程配置。
+threaded-regions:
+  threads: 2

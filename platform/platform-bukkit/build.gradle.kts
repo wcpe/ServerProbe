@@ -59,6 +59,8 @@ dependencies {
     testImplementation("com.google.code.gson:gson:2.15.0")
     // Folia region 与 Incision 单测直接使用 core 的纯逻辑辅助类。
     testImplementation(project(":project:core"))
+    // 实际发行包包含访问桥。测试也要加载同一实现以覆盖缺少 Paper 重载时的回退。
+    testRuntimeOnly(project(":platform:platform-bukkit-paper"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     // JUnit 5.12+ 要求测试运行期显式具备 Platform launcher，否则 Gradle 报
     // "Could not start Gradle Test Executor / Failed to load JUnit Platform"。

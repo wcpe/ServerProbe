@@ -78,3 +78,7 @@ export MC_TESTKIT_E2E_BUNGEECORD_JAR="$jar"
 - `bridge-fixture`：测试运行时生成随机回环地址与一次性凭据；本地 RFC 6455 Worker fixture 验证 hello/ping、manifest、命令回执、业务事件、失败/超时及超时后的恢复。
 
 FR9 不依赖或修改 JianManager，也不接入 MultiCurrencyEconomy 或 AllinInventorySync 的真实服务端。
+
+### CPU、地图与 GC
+
+[本机性能验收](performance/README.md)覆盖构建与压测互斥、离线地图准备、双区域线程复测和 JFR 暂停窗口统计。

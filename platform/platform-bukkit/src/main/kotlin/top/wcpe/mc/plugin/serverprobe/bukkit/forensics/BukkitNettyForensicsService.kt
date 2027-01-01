@@ -28,6 +28,7 @@ class BukkitNettyForensicsService : PacketTrafficSource, BukkitNettyForensicsLif
     lateinit var traffic: PacketTrafficService
 
     private val aggregator = PacketTrafficAggregator()
+    @Volatile
     private var channels: BukkitNettyChannelRegistry? = null
 
     /** 在取证存储启用后接入当前已在线玩家，后续连接由事件监听器接入。 */

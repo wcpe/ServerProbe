@@ -3,6 +3,7 @@ package top.wcpe.mc.plugin.serverprobe.core.config
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import top.wcpe.mc.plugin.serverprobe.core.collector.JvmMetricsCollector
 import top.wcpe.mc.plugin.serverprobe.core.collector.periodicDeadlockCount
+import top.wcpe.mc.plugin.serverprobe.core.control.ConfigTier
 import top.wcpe.mc.plugin.serverprobe.core.control.ControlPlaneRuntime
 import top.wcpe.mc.plugin.serverprobe.core.control.ProbeMode
 import top.wcpe.mc.plugin.serverprobe.core.testsupport.testConfiguration
@@ -30,6 +32,30 @@ class RuntimeConfigHooksTest {
         RuntimeConfigHooks.restartBridge = null
         prepare()
         RuntimeConfigHooks.setDebug(null)
+    }
+
+    @Test
+    fun `区块批量遵守模式覆盖和托管优先级，拒绝越界设置`() {
+        val key = "world.chunks-per-tick"
+        assertEquals(64, ProbeConfig.worldChunksPerTick())
+        RuntimeConfigHooks.change(testConfiguration(mapOf(key to 32, "profiles.debug.$key" to 7)), null)
+        assertEquals(32, ProbeConfig.worldChunksPerTick())
+        RuntimeConfigHooks.setDebug(true)
+        assertEquals(7, ProbeConfig.worldChunksPerTick())
+        ControlPlaneRuntime.publish(ProbeMode.MANAGED, null)
+        ManagedConfigStore.replace(mapOf(key to 16))
+        assertEquals(16, ProbeConfig.worldChunksPerTick())
+        assertEquals(ConfigTier.GUARDED, ConfigTier.tierOf(key))
+        for (invalid in listOf(0, 1025, 1.5, "错误")) {
+            assertTrue(ConfigTier.validate(key, invalid) != null)
+            assertThrows(IllegalArgumentException::class.java) {
+                RuntimeConfigHooks.validate(testConfiguration(mapOf("profiles.prod.$key" to invalid)))
+            }
+        }
+        for (valid in listOf(1, 1024)) {
+            assertNull(ConfigTier.validate(key, valid))
+            RuntimeConfigHooks.validate(testConfiguration(mapOf(key to valid)))
+        }
     }
 
     @Test

@@ -31,7 +31,7 @@ object ManagedConfigResolver {
 
     // 仅性能和采集参数允许按模式覆盖，开启 debug 不得改变凭据、监听、取证或写权限。
     internal val profileKeys = setOf(
-        "collect-period-ticks", "world.sample-period-ticks", "world.entity-types",
+        "collect-period-ticks", "world.sample-period-ticks", ProbeConfig.KEY_WORLD_CHUNKS_PER_TICK, "world.entity-types",
         "cpu.enabled", "cpu.sample-period-ticks", "cpu.window-rounds", "deadlock.enabled",
         "http-monitor.enabled", "http-monitor.drain-period-ticks", "http-monitor.log-to-console",
         "http-monitor.file-enabled", "history-file.enabled", "history-capacity", "aggregation.window",

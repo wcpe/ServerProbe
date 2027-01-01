@@ -7,6 +7,7 @@ import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsFail
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsMainThread
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsReflect
 import top.wcpe.mc.plugin.serverprobe.bukkit.bridge.serverops.core.ServerOpsRules
+import top.wcpe.mc.plugin.serverprobe.bukkit.collector.TileEntityCounter
 
 /**
  * `serverops` 的深度运行态快照：服务器、世界、玩家、插件、调度器、监听器、JVM。
@@ -33,12 +34,7 @@ internal object ServerOpsRuntimeReader {
     /** 监听器按插件汇总时最多列多少个插件。 */
     private const val TOP_PLUGINS = 20
 
-    /**
-     * 方块实体类型分布最多扫多少个区块。
-     *
-     * 120 = 约 1920×1920 方块的取样面，足够得出“哪类方块实体最多”的排序；
-     * 同时把每拍的主线程开销从 441×3 ≈ 1300 次降到 360 次。
-     */
+    /** 深度状态只采样已加载区块列表的前 120 项，保持原有的取样范围。 */
     private const val TILE_SCAN_LIMIT = 120
 
     /**
@@ -165,7 +161,7 @@ internal object ServerOpsRuntimeReader {
             residentChunks = residentChunkCount(world),
             entities = entities.size,
             /*
-             * 方块实体：优先用 Paper 的 O(1) 计数（`getTileEntityCount`），
+             * 方块实体：保留 Paper 提供的世界级计数（`getTileEntityCount`），
              * 拿不到时（非 Paper）才退到逐区块求和。
              *
              * 为什么这条重要：旧实现无条件遍历每个已加载区块的 `tileEntities`，
@@ -175,7 +171,7 @@ internal object ServerOpsRuntimeReader {
              * 已经标注了同一份开销判断，state 里却漏了。
              */
             tileEntities = (ServerOpsReflect.callOn(world, "getTileEntityCount") as? Number)?.toInt()
-                ?: chunks.sumOf { chunk -> runCatching { chunk.tileEntities.size }.getOrDefault(0) },
+                ?: TileEntityCounter().countAvailable(chunks),
             entityTypes = topCounts(entities.map { it.type.name }),
             tileEntityTypes = topTileTypes(chunks),
             gamerules = rules,
@@ -238,25 +234,10 @@ internal object ServerOpsRuntimeReader {
             .take(TOP_TYPES)
             .map { TypeCount(type = it.key, count = it.value) }
 
-    /**
-     * 方块实体类型分布。
-     *
-     * **只扫前 [TILE_SCAN_LIMIT] 个区块**，不是全部。这是一次显式的取舍，理由：
-     * 该统计需要逐个打开区块的 `tileEntities`，而开了出生点常驻之后区块数是
-     * `(2N+1)^2` 量级（N=10 → 441），三个世界就是 1323 次；驾驶舱每 3 秒拉一次 state，
-     * 这笔开销虽然不致命但完全没必要。分步统计对“哪类方块实体最多”这个问题的
-     * 结论几乎没影响（前 120 个区块里箱子/熔炉的排序不会因为少扫 300 个区块而变），
-     * 而“总数”另有 Paper 的 O(1) `getTileEntityCount` 负责。
-     */
+    /** 类型分布按区块抽样，总数由世界计数或全部已加载区块单独提供。 */
     private fun topTileTypes(chunks: Array<out org.bukkit.Chunk>): List<TypeCount> {
-        val counter = HashMap<String, Int>()
-        for (chunk in chunks.take(TILE_SCAN_LIMIT)) {
-            runCatching { chunk.tileEntities }.getOrNull()?.forEach { tile ->
-                val name = runCatching { tile.type.name }.getOrDefault("UNKNOWN")
-                counter[name] = (counter[name] ?: 0) + 1
-            }
-        }
-        return counter.entries.sortedByDescending { it.value }.take(TOP_TYPES)
+        return TileEntityCounter().sampleTypes(chunks, TILE_SCAN_LIMIT)
+            .entries.sortedByDescending { it.value }.take(TOP_TYPES)
             .map { TypeCount(type = it.key, count = it.value) }
     }
 

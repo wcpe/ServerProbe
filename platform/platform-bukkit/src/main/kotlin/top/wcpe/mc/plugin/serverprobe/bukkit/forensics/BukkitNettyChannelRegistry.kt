@@ -2,6 +2,8 @@ package top.wcpe.mc.plugin.serverprobe.bukkit.forensics
 
 import io.netty.channel.Channel
 import io.netty.channel.ChannelDuplexHandler
+import io.netty.channel.ChannelFuture
+import io.netty.channel.ChannelFutureListener
 import io.netty.channel.ChannelHandlerContext
 import io.netty.channel.ChannelHandler
 import io.netty.channel.ChannelPipeline
@@ -24,7 +26,9 @@ internal class BukkitNettyChannelRegistry(
     private val payloadCaptureActive: () -> Boolean = { true },
 ) {
 
-    private val attached = ConcurrentHashMap<Channel, AttachedChannel>()
+    private val attached = ConcurrentHashMap<Channel, Registration>()
+    @Volatile
+    private var closed = false
     private val sequence = AtomicLong()
 
     /** 后台预加载常见连接路径和处理器。这里不读取任何玩家，也不把处理器挂到连接上。 */
@@ -36,47 +40,88 @@ internal class BukkitNettyChannelRegistry(
         runCatching { Handlers(BukkitPacketIdentity(null, null, null)) }
     }
 
-    /** 将三个处理器接入登录后已可用的玩家连接；同一 Channel 重复调用不重复插入。 */
+    /** 只在玩家所属线程解析连接并复制身份。返回值表示请求已受理，不等待网络线程。 */
     fun attach(player: Player): Boolean {
-        val channel = BukkitPlayerChannelLocator.find(player) ?: run {
-            ProbeLogger.warn("无法定位玩家 ${player.name} 的 Netty Channel，已跳过本次数据包取证")
+        val channel = BukkitPlayerChannelLocator.find(player) ?: return false
+        val identity = runCatching { identityOf(player) }.getOrNull() ?: return false
+        return attach(channel, identity)
+    }
+
+    internal fun attach(channel: Channel, identity: BukkitPacketIdentity): Boolean {
+        if (closed || !channel.isOpen) return false
+        val registration = attached.getOrPut(channel) { Registration() }
+        if (closed) {
+            detach(channel)
             return false
         }
-        attached[channel]?.takeIf { it.isInstalled() }?.let { return true }
-        attached.remove(channel)?.remove()
-        return createAttachment(channel, player)?.let { attachment ->
-            attached.putIfAbsent(channel, attachment)?.let { attachment.remove(); true } ?: true
-        } ?: run {
-            ProbeLogger.warn("无法向玩家 ${player.name} 的 Netty Pipeline 插入取证处理器，已跳过本次数据包取证")
+        return runCatching {
+            channel.eventLoop().execute { registration.install(channel, identity) }
+            true
+        }.getOrElse {
+            attached.remove(channel, registration)
             false
         }
     }
 
-    /** 移除一个玩家连接的所有处理器；连接已关闭或已移除时同样安全。 */
     fun detach(player: Player) {
-        BukkitPlayerChannelLocator.find(player)?.let { channel -> attached.remove(channel)?.remove() }
+        BukkitPlayerChannelLocator.find(player)?.let { detach(it) }
     }
 
-    /** 插件卸载时释放所有可能仍存在的连接处理器。 */
+    /** 先撤销安装资格。已关闭的连接由 Netty 销毁管线，不在游戏线程尝试抢锁。 */
+    internal fun detach(channel: Channel) {
+        val registration = attached.remove(channel) ?: return
+        runCatching { channel.eventLoop().execute { registration.remove(channel) } }
+            .onFailure { ProbeLogger.warn("网络线程已停止，连接关闭时由 Netty 回收取证处理器") }
+    }
+
     fun detachAll() {
-        attached.entries.toList().forEach { (channel, attachment) ->
-            if (attached.remove(channel, attachment)) attachment.remove()
+        closed = true
+        attached.keys.forEach { detach(it) }
+    }
+
+    /** 管线与配对状态仅由该连接的 EventLoop 读写。过期任务不能覆盖同一连接的新注册。 */
+    private inner class Registration : ChannelFutureListener {
+        private var installed: AttachedChannel? = null
+
+        fun install(channel: Channel, identity: BukkitPacketIdentity) {
+            if (closed || attached[channel] !== this) return
+            if (!channel.isOpen) {
+                attached.remove(channel, this)
+                return
+            }
+            if (installed?.isInstalled() == true) return
+            remove(channel)
+            installed = createAttachment(channel, identity)
+            if (installed == null) {
+                attached.remove(channel, this)
+                ProbeLogger.warn("无法安装网络取证处理器，已跳过该连接")
+                return
+            }
+            channel.closeFuture().addListener(this)
+            if (closed || attached[channel] !== this) remove(channel)
+        }
+
+        fun remove(channel: Channel) {
+            val current = installed ?: return
+            installed = null
+            channel.closeFuture().removeListener(this)
+            current.remove()
+        }
+
+        override fun operationComplete(future: ChannelFuture) {
+            attached.remove(future.channel(), this)
         }
     }
 
-    private fun createAttachment(channel: Channel, player: Player): AttachedChannel? {
-        val pipeline = ChannelPipelineAccess.create(channel) ?: run {
-            ProbeLogger.warn("无法访问玩家 ${player.name} 的 Netty Pipeline")
-            return null
-        }
-        val handlers = runCatching { Handlers(identityOf(player)) }.getOrNull() ?: return null
+    private fun createAttachment(channel: Channel, identity: BukkitPacketIdentity): AttachedChannel? {
+        val pipeline = ChannelPipelineAccess.create(channel) ?: return null
+        val handlers = Handlers(identity)
         val names = HandlerNames(sequence.incrementAndGet())
         val decodedAdded = pipeline.addBefore(PACKET_HANDLER, names.decoded, handlers.decoded)
         handlers.pairing.decodedHandlerAvailable = decodedAdded
         val inboundAdded = pipeline.addBefore(DECODER_HANDLER, names.inboundRaw, handlers.inboundRaw)
         val outboundAdded = pipeline.addBefore(ENCODER_HANDLER, names.outboundRaw, handlers.outboundRaw)
         if (!inboundAdded && !outboundAdded) {
-            ProbeLogger.warn("玩家 ${player.name} 的 Netty Pipeline 未找到 decoder/encoder，现有处理器=${pipeline.names()}")
             pipeline.remove(names.all())
             return null
         }
