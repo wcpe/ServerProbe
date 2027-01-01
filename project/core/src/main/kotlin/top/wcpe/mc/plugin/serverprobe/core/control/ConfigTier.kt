@@ -1,5 +1,7 @@
 package top.wcpe.mc.plugin.serverprobe.core.control
 
+import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
+
 /**
  * 配置键三档分级(协议规格 `probe-managed-mode/spec.md` §3.3 与 §7.1)。
  *
@@ -154,9 +156,11 @@ enum class ConfigTier {
         /**
          * 预定档表但**不计入 66 键定档表**的键:出现时按 GUARDED 校验。
          *
-         * 指标推送间隔和调试时的死锁检查许可都会改变采集开销，保留原有固定键表的边界。
+         * 指标推送间隔、区块批量和死锁检查许可都会改变采集开销，保留原有固定键表的边界。
          */
-        private val RESERVED_GUARDED_KEYS: Set<String> = setOf(KEY_METRICS_PUSH_INTERVAL_MS, "deadlock.enabled")
+        private val RESERVED_GUARDED_KEYS: Set<String> = setOf(
+            KEY_METRICS_PUSH_INTERVAL_MS, "deadlock.enabled", ProbeConfig.KEY_WORLD_CHUNKS_PER_TICK,
+        )
 
         /**
          * 预定档表但**不计入 66 键定档表**的键:出现时按 SAFE 校验。
@@ -203,6 +207,10 @@ enum class ConfigTier {
             KEY_WORLD_SAMPLE_PERIOD_TICKS to Bound(
                 min = MIN_SAMPLE_PERIOD_TICKS,
                 hint = "世界采集需遍历所有世界与区块,过小会放大采集开销",
+            ),
+            ProbeConfig.KEY_WORLD_CHUNKS_PER_TICK to Bound(
+                min = 1L, max = ProbeConfig.MAX_WORLD_CHUNKS_PER_TICK.toLong(),
+                hint = "单 tick 批量必须为正且不能超过主线程扫描上限",
             ),
             KEY_CPU_SAMPLE_PERIOD_TICKS to Bound(
                 min = MIN_SAMPLE_PERIOD_TICKS,

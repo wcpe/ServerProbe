@@ -81,6 +81,8 @@ val snapshot = api.latestSnapshot() ?: return // 尚无任何采样
 
 **`TickSample`**:`tps1m`/`tps5m`/`tps15m`、`msptAvg`/`msptP95`/`msptP99`(均 `Double?`,**null 表示 N/A**,如读取熔断或采样器不可用)、`source: TickSampleSource`。Folia 全局样本的 `source` 固定为 `FOLIA_GLOBAL_REGION`，取 global region 原生 `TickData` 健康度，仅反映非区域化工作的 tick、**不含各普通 region 的计算负载**；其 `msptP95`/`msptP99`（以及 Folia region 明细同名字段）分别是最差 5%/1% 段均值的**近似分位语义**，不是逐样本精确 p95/p99。运行时若 `segment5PercentWorst()` 与 `segment1PercentWorst()` 的返回顺序发生映射差异，先按 `SegmentData.count()` 归位：样本数较大的分段作为最差 5%（p95），较小的分段作为最差 1%（p99）；计数相等时保持服务端返回顺序。
 
+普通 Bukkit/Paper 的世界统计可跨多个 tick。读取期间返回上一轮完整结果，首次完成前列表为空。每个世界开始时取得当前已加载的区块，后续批次跳过在访问前卸载的区块，新加载的区块下一轮再纳入。`loadedChunks` 与 `tileEntityCount` 统计同一批实际访问的区块。实体总数和可选类型分布在该世界的区块扫描结束时一起读取。不同世界的采集时刻可能不同。
+
 **`WorldMetrics`**：`name`、`loadedChunks`、`entityCount`、`tileEntityCount`、`entitiesByType: Map<String, Int>?`。Folia 的区块数和实体数来自全世界区域统计，统计不可用时为 `-1`（N/A），有效的零值仍返回 `0`；方块实体数为 `-1`。未开启分类统计或 Folia 受限时 `entitiesByType` 为 null。
 
 **`ObservedRegionMetrics`**(Folia 已观测 region 明细,FR-12/FR-49,字段命名冻结):`worldName`、`foliaRegionId`(仅当前进程内有效)、`regionSequence`(进程内单调递增,合并/拆分产生新序列)、`observed`(恒 true)、`centerChunkX`/`centerChunkZ`、`playerCount`、`entityCount`(最近采样周期实体总数,Folia RegionStats 口径,瞬时值非聚合)、`chunkCount`(最近采样周期已加载区块总数,同口径)、`sampleCount`、`tpsAvg`/`tpsP95`/`tpsP99`（`TickData` 的全部/最差 5%/最差 1% 段均值；字段名沿用 p95/p99，但属于近似分位语义,`Double?`）、`msptAvg`/`msptP95`/`msptP99`(毫秒,同一段均值口径)、`lastSeenMs`(epoch 毫秒)。最差分段按 `SegmentData.count()` 归位，较大计数对应 p95，较小计数对应 p99，计数相等时保留服务端返回顺序。过期语义：仍在枚举中但无玩家的区域停止刷新，超过 `folia.observed-region-expire-seconds`（默认 60 秒）后淘汰；枚举中消失的区域则立即移除，同 id 的中心变更时由新序列替换。审计驳回项:region 线程归属标识——region id 即稳定钻取键,线程映射随合并/拆分瞬时失效,无语义价值,不导出。

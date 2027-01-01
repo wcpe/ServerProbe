@@ -5,6 +5,7 @@ import org.bukkit.World
 import org.bukkit.event.HandlerList
 import org.bukkit.plugin.Plugin
 import org.bukkit.plugin.RegisteredListener
+import top.wcpe.mc.plugin.serverprobe.bukkit.collector.TileEntityCounter
 import top.wcpe.mc.plugin.serverprobe.bukkit.folia.WorldRegionStats
 import top.wcpe.mc.plugin.serverprobe.core.bridge.ServerStateSupport
 import top.wcpe.mc.plugin.serverprobe.core.json.Json
@@ -139,7 +140,7 @@ object BukkitServerStateCollector {
             name, environment, difficulty,
             loadedChunks = loadedChunks?.size ?: -1,
             entities = runCatching { w.entities.size }.getOrDefault(-1),
-            tileEntities = loadedChunks?.sumOf { runCatching { it.tileEntities.size }.getOrDefault(0) } ?: -1,
+            tileEntities = loadedChunks?.let { TileEntityCounter().countAvailable(it) } ?: -1,
             players = runCatching { w.players.size }.getOrDefault(-1),
             seed = runCatching { w.seed }.getOrDefault(0L),
         )

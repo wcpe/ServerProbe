@@ -151,7 +151,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             E2eScenario.MATRIX_SMOKE,
             -> writeFastCollectionConfiguration()
             // 双区模板已包含快速采集配置，不得覆盖准备任务注入的回环端口和临时凭据。
-            E2eScenario.FOLIA_OBSERVED_REGIONS -> Unit
+            E2eScenario.FOLIA_OBSERVED_REGIONS, E2eScenario.TERRAIN_PREPARATION -> Unit
             // 本场景的 config.yml 由 prepareIncisionStartupConfiguration 在服启动前写入模板，
             // 这里再写就太晚了：TabooLib 在 LOAD 阶段已读完并缓存了配置。
             E2eScenario.INCISION_STARTUP -> Unit
@@ -166,6 +166,15 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
     override fun onEnable() {
         if (scenario == E2eScenario.DEDICATED_HARNESS) return
         resultWriter = ScenarioResultWriter(resolveResultFile())
+        if (scenario == E2eScenario.TERRAIN_PREPARATION) {
+            val expectFolia = System.getenv(SCENARIO_ENV) == "terrain-folia"
+            if (expectFolia != isFoliaServer) return fail("地图准备平台不匹配")
+            val preparation = TerrainPreparation(
+                this, isFoliaServer, ::runLater, checkNotNull(resultWriter), { text, details -> pass(text, details) }, ::fail,
+            )
+            runLater(160L, preparation::start)
+            return
+        }
         registerStartupListenerIfNeeded()
         server.pluginManager.registerEvents(this, this)
         if (scenario == E2eScenario.READ_API || scenario == E2eScenario.MATRIX_SMOKE) {
@@ -209,6 +218,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
             E2eScenario.MANAGED_CONFIG_PAPER1211 -> startManagedScenario()
             E2eScenario.MANAGED_AUTH_REJECT -> startManagedScenario()
             E2eScenario.SERVEROPS_REALTIME -> startServerOpsRealtimeScenario()
+            E2eScenario.TERRAIN_PREPARATION -> Unit
             E2eScenario.READ_API,
             E2eScenario.INCISION_STARTUP,
             E2eScenario.NETWORK_FORENSICS_BUNGEE,
@@ -1849,6 +1859,7 @@ class ServerProbeE2eHarnessPlugin : JavaPlugin(), Listener {
         NETWORK_FORENSICS_BUNGEE("network-forensics-bungee"),
         SERVEROPS_REALTIME("serverops-realtime"),
         FOLIA_OBSERVED_REGIONS("folia-observed-regions"),
+        TERRAIN_PREPARATION("terrain-paper", "terrain-folia"),
         MCP_DIAGNOSTICS_PAPER("mcp-diagnostics-paper"),
         MATRIX_SMOKE("matrix-smoke"),
         ;

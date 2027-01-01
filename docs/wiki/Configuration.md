@@ -47,9 +47,15 @@ profiles:
 | `profiles.prod` 与 `profiles.debug` 可覆盖的设置 | 键名 |
 |---|---|
 | 周期与历史 | `collect-period-ticks`、`history-capacity`、`history-file.enabled`、`aggregation.window` |
-| 世界与区域 | `world.sample-period-ticks`、`world.entity-types`、`folia.observed-region-expire-seconds` |
+| 世界与区域 | `world.sample-period-ticks`、`world.chunks-per-tick`、`world.entity-types`、`folia.observed-region-expire-seconds` |
 | CPU 与死锁检测 | `cpu.enabled`、`cpu.sample-period-ticks`、`cpu.window-rounds`、`deadlock.enabled` |
 | 监控外呼 | `http-monitor.enabled`、`http-monitor.drain-period-ticks`、`http-monitor.log-to-console`、`http-monitor.file-enabled` |
+
+## 大型世界的采集预算
+
+普通 Bukkit/Paper 的 `world.chunks-per-tick` 默认 64，允许 1 至 1024，支持 prod、debug 和托管覆盖。修改本机配置后用 `/probe reload` 生效。调小额度可以分散每拍工作，代价是新快照发布较晚。采集途中改变额度或实体类型开关会撤下未完成的轮次，保留完整缓存，下一轮按新配置采集。
+
+所有世界共享同一额度。单次扫描还会检查约 1 ms 的软预算，已经进入的服务端调用无法中断。枚举已加载区块、获取实体列表或读取单个复杂区块仍可能超过预算。采集没有完成时，下一次周期触发会直接跳过。Folia 继续读取区域汇总，不使用此额度。额度只限制周期采集。桥接与运维状态的按需查询仍会实时枚举区块，应避免高频轮询。
 
 ## 热重载边界
 

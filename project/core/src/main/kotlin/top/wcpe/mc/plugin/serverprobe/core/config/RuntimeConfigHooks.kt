@@ -57,6 +57,7 @@ object RuntimeConfigHooks {
         when {
             key.endsWith(".enabled") || key.endsWith("-enabled") || key in booleanKeys -> require(value is Boolean)
             key == "history-capacity" -> require(asInt(value) in 1..ProbeConfig.MAX_HISTORY_CAPACITY)
+            key == ProbeConfig.KEY_WORLD_CHUNKS_PER_TICK -> require(asInt(value) in 1..ProbeConfig.MAX_WORLD_CHUNKS_PER_TICK)
             key.endsWith("-period-ticks") || key == "cpu.window-rounds" ->
                 require(value != null && (ConfigValueCoercion.asLong(value) ?: 0L) > 0L)
             key in portKeys -> require(asInt(value) in 0..MAX_PORT)

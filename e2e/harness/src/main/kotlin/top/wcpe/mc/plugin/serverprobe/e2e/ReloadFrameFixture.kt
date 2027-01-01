@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * **`output` 仍是完整回执 JSON**。把一条成功路径和一条失败路径放进同一次请求，
  * 才能同时验证"失败不吞掉成功项"与"失败仍带结构化回执"这两件事。
  */
-class ReloadFrameFixture private constructor(
+class ReloadFrameFixture internal constructor(
     endpoint: FixtureEndpoint,
     /** 监听器侧的观测点：与 harness 注册的三个监听器共享同一实例。 */
     private val state: ReloadFixtureState,
@@ -65,7 +65,7 @@ class ReloadFrameFixture private constructor(
         when (jsonString(text, "type")) {
             "hello" -> handleHello(text)
             "event" -> handleEvent(text)
-            else -> throw IllegalStateException("收到未知桥帧:${text.take(PREVIEW_CHARS)}")
+            else -> error("收到未知重载桥帧")
         }
     }
 
@@ -80,9 +80,10 @@ class ReloadFrameFixture private constructor(
     private fun handleEvent(text: String) {
         when (jsonString(text, "event")) {
             EVENT_COMMAND_RESULT -> receipts.add(text)
-            "connected" -> Unit
+            // 桥配置会自动迁移到托管模式。迁移通知和状态推送都不能当作重载回执。
+            "connected", "identity_migrated", "metric_snapshot", "config_state", "config_applied" -> Unit
             "player_join", "player_quit", "chat", "cross_server" -> Unit
-            else -> throw IllegalStateException("收到未知业务事件:${text.take(PREVIEW_CHARS)}")
+            else -> error("收到未知重载事件")
         }
     }
 

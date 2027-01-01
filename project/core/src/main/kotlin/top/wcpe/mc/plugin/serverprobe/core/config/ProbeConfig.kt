@@ -207,6 +207,10 @@ object ProbeConfig {
     fun worldSamplePeriodTicks(): Long = ManagedConfigResolver.getLong(KEY_WORLD_SAMPLE_PERIOD_TICKS, DEFAULT_WORLD_SAMPLE_PERIOD_TICKS)
         .coerceAtLeast(MIN_SAMPLE_TICKS)
 
+    /** 普通 Bukkit 每个 tick 共享的区块扫描上限。Folia 只使用已有区域汇总。 */
+    fun worldChunksPerTick(): Int = ManagedConfigResolver.getInt(KEY_WORLD_CHUNKS_PER_TICK, DEFAULT_WORLD_CHUNKS_PER_TICK)
+        .coerceIn(1, MAX_WORLD_CHUNKS_PER_TICK)
+
     /**
      * 调试模式下是否统计各世界按类型的实体分布。
      *
@@ -938,6 +942,11 @@ object ProbeConfig {
 
     /** 配置键名:世界采样周期(ticks)。 */
     private const val KEY_WORLD_SAMPLE_PERIOD_TICKS = "world.sample-period-ticks"
+
+    /** 控制单次世界采集在主线程的工作量。 */
+    internal const val KEY_WORLD_CHUNKS_PER_TICK = "world.chunks-per-tick"
+    const val DEFAULT_WORLD_CHUNKS_PER_TICK = 64
+    internal const val MAX_WORLD_CHUNKS_PER_TICK = 1024
 
     /** 配置键名:世界按类型实体统计开关。 */
     private const val KEY_WORLD_ENTITY_TYPES = "world.entity-types"

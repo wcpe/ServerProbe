@@ -9,6 +9,7 @@
  *
  * 跨项目任务引用一律用路径字符串，避免 root 配置期跨项目 tasks.named 的时序坑。
  */
+import top.wcpe.mc.plugin.serverprobe.buildlogic.TerrainSetup
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -63,12 +64,30 @@ private fun managedIdentityJson(port: Int, token: String): String {
 // 产物路径不变（e2e/<dir>/build/libs/mc-testkit-*-harness-1.0.0-SNAPSHOT.jar），mcTestkit 路径引用不受影响。
 
 val mcTestkit = extensions.getByType(top.wcpe.mc.testkit.dsl.McTestkitExtension::class.java)
+// 未指定时保留原有冷启动场景。显式复测只消费已完整导出的模板。
+val preparedTerrain = providers.gradleProperty("usePreparedTerrain").orNull?.toBooleanStrict() ?: false
 mcTestkit.apply {
     backend("paper") {
         platform = paper
         version = "1.20.1"
         // 25575 与外部测试服端口冲突，改用 25620。
         port = 25620
+        if (preparedTerrain) templateDirectory(".tmp/performance/maps/paper-1.20.1")
+    }
+    // 准备专用运行目录不复用正式测量目录，mc-testkit 清理场景时不会删除已验收的模板。
+    backend("terrain-paper") {
+        platform = paper
+        version = "1.20.1"
+        port = 25635
+        templateDirectory("e2e/templates/terrain-paper")
+        jvmArg("-Xmx1300m")
+    }
+    backend("terrain-folia") {
+        platform = folia
+        version = "1.21.4"
+        port = 25636
+        templateDirectory("e2e/templates/terrain-folia")
+        jvmArg("-Xmx1300m")
     }
     backend("paper-incision") {
         platform = paper
@@ -115,6 +134,7 @@ mcTestkit.apply {
         platform = folia
         version = "1.21.4"
         port = 25576
+        if (preparedTerrain) templateDirectory(".tmp/performance/maps/folia-1.21.4")
     }
     backend("spigot-network") {
         platform = spigot
@@ -339,6 +359,15 @@ mcTestkit.apply {
         plugin("plugin/build/libs/$pluginJarName")
         plugin("e2e/harness-managed-velocity/build/libs/mc-testkit-managed-velocity-harness-1.0.0-SNAPSHOT.jar")
     }
+    scenario("terrain-paper") {
+        backend = "terrain-paper"
+        resultTimeoutSeconds = 1800
+        beforeScenario(TerrainSetup())
+    }
+    scenario("terrain-folia") {
+        backend = "terrain-folia"
+        resultTimeoutSeconds = 1800
+    }
     scenario("read-api") { backend = "paper" }
     // Incision 织入的场景：必须开 `incision.enabled`，且要等首个启动画像落盘。
     // 单独一个 backend 是为了不把“开织入”这个变量泄到其他场景上。
@@ -514,6 +543,12 @@ mcTestkit.apply {
         pluginUnderTest = "plugin/build/libs/$pluginJarName"
         plugin("e2e/harness/build/libs/mc-testkit-e2e-harness-1.0.0-SNAPSHOT.jar")
         plugin("e2e/harness-network-bukkit/build/libs/mc-testkit-network-bukkit-harness-1.0.0-SNAPSHOT.jar")
+    }
+}
+
+if (preparedTerrain) {
+    mcTestkit.declaredScenarios.filter { it.backend == "paper" || it.backend == "folia" }.forEach {
+        it.beforeScenario(TerrainSetup())
     }
 }
 

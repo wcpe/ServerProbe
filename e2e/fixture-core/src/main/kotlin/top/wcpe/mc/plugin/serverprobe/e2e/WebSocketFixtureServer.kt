@@ -111,7 +111,9 @@ abstract class WebSocketFixtureServer(
                     while (!accepted.isClosed && !evidence.isCompletedExceptionally) {
                         handleFrame(readFrame(input))
                     }
-                }.also { runCatching { accepted.close() } }
+                }.onFailure(::failEvidence)
+                // 先保留协议错误，避免驱动线程只看到后续的连接关闭。
+                runCatching { accepted.close() }
                 return
             }
         }.onFailure { failEvidence(it) }
