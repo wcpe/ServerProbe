@@ -38,6 +38,16 @@ class SwitchingMetricStore : MetricStore {
 
     override fun appendHistory(snapshot: MetricSnapshot) = current().appendHistory(snapshot)
 
+    /** 后端选择在采集时完成。第三方实现仍同步接收单条快照，已入队的本地记录不会转交给新后端。 */
+    internal fun appendSample(snapshot: MetricSnapshot, writer: HistoryBatchWriter) {
+        val target = current()
+        if (target === defaultStore && target is LocalFileMetricStore) {
+            target.prepareHistory(snapshot)?.let { writer.enqueue(it) }
+        } else {
+            target.appendHistory(snapshot)
+        }
+    }
+
     override fun readStartupProfiles(limit: Int): List<StartupProfile> = current().readStartupProfiles(limit)
 
     override fun readHistory(sinceMs: Long, untilMs: Long, limit: Int): List<MetricSnapshot> =

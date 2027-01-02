@@ -77,9 +77,27 @@ class SwitchingMetricStoreTest {
         assertEquals(0, defaultStore.readHistoryCalls, "单侧读取不得退化为切换层 readHistory 再转发")
     }
 
+    @Test
+    fun `自定义存储仍同步写入且不会延迟到卸载后才调用`() {
+        val original = RecordingStore()
+        val replacement = RecordingStore()
+        val store = SwitchingMetricStore(original)
+        val snapshot = MetricSnapshot.builder().timestampMs(1L).build()
+        HistoryBatchWriter(onFailure = { throw it }) { error("非文件存储不可入队") }.use { writer ->
+            val registration = store.install(replacement)
+            store.appendSample(snapshot, writer)
+            assertEquals(1, replacement.appended)
+            registration.close()
+            store.appendSample(snapshot, writer)
+            assertEquals(1, original.appended)
+            assertEquals(1, replacement.appended)
+        }
+    }
+
     /** 仅记录委派次数的存储桩，避免依赖运行期 JSON 实现。 */
     private class RecordingStore : MetricStore {
 
+        var appended = 0
         var readProfileCalls = 0
         var readHistoryCalls = 0
         var readHistorySinceCalls = 0
@@ -89,7 +107,7 @@ class SwitchingMetricStoreTest {
 
         override fun lastStartupProfile(): StartupProfile? = null
 
-        override fun appendHistory(snapshot: MetricSnapshot) = Unit
+        override fun appendHistory(snapshot: MetricSnapshot) { appended++ }
 
         override fun readStartupProfiles(limit: Int): List<StartupProfile> {
             readProfileCalls++
