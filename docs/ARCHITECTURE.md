@@ -255,6 +255,12 @@ TabooLib **完全不封装** TPS/MSPT。ServerProbe 抽象 `ServerTickSampler` �
 - **不额外 shadowJar relocate**:TabooLib 插件已接管 relocate/IOC-takeover。
 - **构建命令**:`./gradlew build`(发行,不含 TabooLib 本体)、`./gradlew taboolibBuildApi -PDeleteCode`(开发,含本体)。
 
+#### IoC 构建期索引与发行校验
+
+根工程的插件声明和 `build-logic` 的实现依赖都固定使用 IoC Gradle 插件 0.2.2，运行库保持 1.3.1。分析任务生成主模块的 `META-INF/taboolib-ioc/index-v1.txt`。各模块存在同名资源，最终多平台包必须包含主模块聚合结果。
+
+`:plugin:verifyIocIndex` 接入 `:plugin:check`。TabooLib 完成重定位后，校验任务检查最终 JAR 内索引唯一、非空且与本次生成的文件一致，按实际类注解核对组件、注入字段和生命周期声明，再使用成品自己的读取器逐类验证组件是否可见。检查不依赖固定组件数，不初始化业务类。更换索引格式或新增构造器注入时，应先确认写入器完整支持对应语义并更新校验。平台筛选和实际实例化仍需各端实机验证。
+
 ### 12.1 版本解析与发布产物
 
 版本解析遵循 [ADR-0034](adr/0034-tag-derived-version-and-master-snapshot.md)：显式 `-Pversion` 优先，其次读取当前提交的正式 `vX.Y.Z` 标签；无精确标签时生成 `0.0.0-dev.<short_sha>` 滚动开发版本，不绑定下一正式版本；无法读取 Git 提交时使用 `0.0.0-dev.local` 开发兜底。根 `gradle.properties` 保留历史构建兼容所需的其他属性，不再作为可变版本真源。
