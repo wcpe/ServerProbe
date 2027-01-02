@@ -116,14 +116,15 @@ jobs:
 
           version = os.environ['ORG_GRADLE_PROJECT_version']
           tag = f'v{version}'
-          source = Path(f'plugin/build/libs/ServerProbe-{version}.jar')
-          with zipfile.ZipFile(source) as jar:
-              if json.loads(jar.read('velocity-plugin.json'))['version'] != version:
-                  raise SystemExit('Velocity 描述符版本与候选版本不符')
-              for name in ('plugin.yml', 'bungee.yml'):
-                  versions = re.findall(r'^version:[ \t]+(\S+)', jar.read(name).decode(), re.MULTILINE)
-                  if versions != [version]:
-                      raise SystemExit(f'{name} 描述符版本与候选版本不符')
+          sources = {mode: Path(f'plugin/build/libs/ServerProbe-{version}-{mode}.jar') for mode in ('shared', 'embedded')}
+          for source in sources.values():
+              with zipfile.ZipFile(source) as jar:
+                  if json.loads(jar.read('velocity-plugin.json'))['version'] != version:
+                      raise SystemExit('Velocity 描述符版本与候选版本不符')
+                  for name in ('plugin.yml', 'bungee.yml'):
+                      versions = re.findall(r'^version:[ \t]+(\S+)', jar.read(name).decode(), re.MULTILINE)
+                      if versions != [version]:
+                          raise SystemExit(f'{name} 描述符版本与候选版本不符')
 
           sections = re.split(r'^## ', Path('CHANGELOG.md').read_text(encoding='utf-8'), flags=re.MULTILINE)
           changes = [section.partition('\n')[2].strip() for section in sections[1:]
@@ -133,11 +134,15 @@ jobs:
 
           output = Path('build/release')
           output.mkdir(parents=True, exist_ok=True)
-          target = output / f'ServerProbe-{tag}.jar'
-          shutil.copyfile(source, target)
-          with target.open('rb') as stream:
-              digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-          checksum = f'{digest}  {target.name}\n'
+          checksum = ''
+          for mode, source in sources.items():
+              target = output / f'ServerProbe-{tag}-{mode}.jar'
+              shutil.copyfile(source, target)
+              with target.open('rb') as stream:
+                  file_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+              checksum += f'{file_digest}  {target.name}\n'
+              if mode == 'embedded':
+                  digest = file_digest
           (output / 'SHA256SUMS.txt').write_text(checksum, encoding='utf-8')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as result:
               print(f'jar_sha256={digest}', file=result)
@@ -147,7 +152,7 @@ jobs:
 
           ## 安装与校验
 
-          1. 下载 `{target.name}`，放入服务端 `plugins/` 目录。Bukkit / Paper / Folia、BungeeCord、Velocity 共用同一份 jar。
+          1. 已安装 TabooLib 6.5.1 时选共享包，独立部署选 `{target.name}`。只放一份到服务端 `plugins/` 目录。Bukkit / Paper / Folia、BungeeCord、Velocity 共用同一份 jar。
           2. 重启服务端。首次启用会生成 `plugins/ServerProbe/config.yml`。
           3. 校验下载文件：`sha256sum -c SHA256SUMS.txt`。
 
@@ -234,7 +239,7 @@ jobs:
           JAR_SHA256: ${{ needs.check.outputs.jar_sha256 }}
         run: |
           set -euo pipefail
-          printf '%s  ServerProbe-%s.jar\n' "$JAR_SHA256" "$GITHUB_REF_NAME" | sha256sum -c -
+          printf '%s  ServerProbe-%s-embedded.jar\n' "$JAR_SHA256" "$GITHUB_REF_NAME" | sha256sum -c -
           sha256sum -c SHA256SUMS.txt
 
       - name: 写入前核对同一主干提交的 CI 和远端标签
@@ -271,5 +276,6 @@ jobs:
           prerelease: false
           fail_on_unmatched_files: true
           files: |
-            build/release/ServerProbe-${{ github.ref_name }}.jar
+            build/release/ServerProbe-${{ github.ref_name }}-shared.jar
+            build/release/ServerProbe-${{ github.ref_name }}-embedded.jar
             build/release/SHA256SUMS.txt

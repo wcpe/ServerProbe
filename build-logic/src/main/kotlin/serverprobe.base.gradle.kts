@@ -24,12 +24,12 @@ import top.wcpe.mc.plugin.serverprobe.buildlogic.registerDetekt
 
 apply(plugin = "java")
 apply(plugin = "org.jetbrains.kotlin.jvm")
-apply(plugin = "io.izzel.taboolib")
+apply(plugin = "top.wcpe.taboolib")
 apply(plugin = "top.wcpe.taboolib.ioc")
 registerDetekt("1.8")
 
 configure<TabooLibExtension> {
-    subproject = true
+    role = ProjectRole.LIBRARY
     env {
         // 仅装公共 Basic;平台/功能 install 由各子模块在自身 build.gradle.kts 按需追加,避免平台污染
         install(Basic)
@@ -41,7 +41,8 @@ configure<TabooLibExtension> {
     // （Incision 的 Bootstrap/SurgeonScanner 等）不被扫描实例化，整块功能静默失效。
     // 版本取自根 gradle.properties 的 taboolib.version：platform-bukkit-folia 子模块不套本约定
     // （它需 Java 17 编译），只能引用同一变量，避免两份硬编码漂移。
-    version { taboolib = providers.gradleProperty("taboolib.version").get() }
+    frameworkVersion(providers.gradleProperty("taboolib.version"))
+    coroutinesVersion(providers.gradleProperty("taboolibCoroutines"))
 }
 
 // IoC 静态分析只把"本项目模块"作为依赖输入,排除第三方库。
@@ -89,7 +90,7 @@ tasks.withType<top.wcpe.taboolib.ioc.gradle.analysis.AnalyzeTaboolibIocBeansTask
 // 此处不再各工程声明 repositories(声明也会被 PREFER_SETTINGS 忽略)。
 
 dependencies {
-    add("compileOnly", "org.jetbrains.kotlin:kotlin-stdlib:2.1.0")
+    add("compileOnly", "org.jetbrains.kotlin:kotlin-stdlib:2.3.21")
     // NMS(ink.ptms.core)下沉到需要 Bukkit/NMS API 的模块(platform-bukkit、plugin)按需引入
 }
 

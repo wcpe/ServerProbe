@@ -21,7 +21,7 @@ apply(plugin = "top.wcpe.mc-testkit")
 
 // ── 被测发行 jar 与运行目录（本插件唯一真源，供拓扑与 prepare 任务共用）──
 // 文件名由 archiveBaseName(rootProject.name) + "-" + version(gradle.properties) 组成，禁止硬编码版本号。
-val pluginJarName = "${project.name}-${version}.jar"
+val pluginJarName = "${project.name}-${version}-embedded.jar"
 val pluginJarPath = "plugin/build/libs/$pluginJarName"
 val pluginJarFileProvider = project.layout.projectDirectory.file(pluginJarPath)
 val pluginJarFile: File = pluginJarFileProvider.asFile

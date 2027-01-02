@@ -115,8 +115,10 @@ jobs:
         run: |
           set -euo pipefail
           (cd build/release && sha256sum -c SHA256SUMS.txt)
-          install -Dm444 "build/release/ServerProbe-v${ORG_GRADLE_PROJECT_version}.jar" \
-            "plugin/build/libs/ServerProbe-${ORG_GRADLE_PROJECT_version}.jar"
+          for mode in shared embedded; do
+            install -Dm444 "build/release/ServerProbe-v${ORG_GRADLE_PROJECT_version}-$mode.jar" \
+              "plugin/build/libs/ServerProbe-${ORG_GRADLE_PROJECT_version}-$mode.jar"
+          done
 
       # 三个 JDK 各司其职，缺一不可：
       # - 8：核心模块编译 toolchain（发行面向旧服务器，Java 8 字节码）
@@ -195,7 +197,7 @@ jobs:
       - name: 构建手动验收的发行 jar
         if: github.event_name == 'workflow_dispatch'
         run: >-
-          ./gradlew :plugin:jar --no-daemon --console=plain
+          ./gradlew :plugin:assemble --no-daemon --console=plain
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64
 
       # 夹具编译依赖 :plugin:jar，后者又会触发 TabooLib 重打包。后续调用全部排除这两个任务，
@@ -365,8 +367,9 @@ jobs:
           sha="$(git rev-parse HEAD)"
           [[ "$sha" == "$GITHUB_SHA" ]]
           version="$ORG_GRADLE_PROJECT_version"
-          jar="plugin/build/libs/ServerProbe-${version}.jar"
-          cmp "$jar" "build/release/ServerProbe-v${version}.jar"
+          jar="plugin/build/libs/ServerProbe-${version}-embedded.jar"
+          cmp "$jar" "build/release/ServerProbe-v${version}-embedded.jar"
+          cmp "plugin/build/libs/ServerProbe-${version}-shared.jar" "build/release/ServerProbe-v${version}-shared.jar"
           digest="$(sha256sum "$jar")"
           printf 'tested_sha=%s\ntested_version=%s\ntested_jar_sha256=%s\n' \
             "$sha" "$version" "${digest%% *}" >> "$GITHUB_OUTPUT"
