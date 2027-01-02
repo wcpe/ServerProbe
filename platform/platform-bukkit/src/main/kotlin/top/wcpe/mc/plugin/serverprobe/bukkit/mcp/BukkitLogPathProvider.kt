@@ -4,6 +4,9 @@ import org.bukkit.Bukkit
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import top.wcpe.mc.plugin.serverprobe.core.mcp.LogPathProvider
+import top.wcpe.mc.plugin.serverprobe.core.mcp.LogTailToolProvider
+import top.wcpe.taboolib.ioc.annotation.Inject
+import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.Service
 import java.nio.charset.Charset
 import java.nio.file.Path
@@ -20,12 +23,17 @@ import java.nio.file.Paths
  * 每次调用实时解析（不 lazy 固化）：Bukkit 未就绪时回退工作目录，就绪后优先世界容器父目录。
  * 字符集取 `file.encoding`，与 JVM 默认一致，低版本 Windows 服务器日志常为 GBK，禁止硬编码 UTF-8。
  *
- * 本实现不直接注册进工具注册表——core 的 [top.wcpe.mc.plugin.serverprobe.core.mcp.LogTailToolProvider]
- * 经 IOC 按接口注入本 Bean，再由其注册进 `McpToolProviderRegistry`。
+ * 通过平台筛选后绑定到唯一的日志工具，避免由聚合包中多个接口实现竞争注入。
  */
 @Service
 @PlatformSide(Platform.BUKKIT)
 class BukkitLogPathProvider : LogPathProvider {
+
+    @Inject
+    lateinit var logTools: LogTailToolProvider
+
+    @PostConstruct
+    fun register() = logTools.register(this)
 
     /** 每次实时解析（不 lazy 固化）：世界容器父目录优先，取不到回退进程工作目录绝对路径。 */
     override fun serverRoot(): Path? = resolveServerRoot()
