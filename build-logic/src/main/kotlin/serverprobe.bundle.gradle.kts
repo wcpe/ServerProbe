@@ -2,11 +2,12 @@
  * ServerProbe 主插件（plugin 模块）的打包与校验约定：
  * - 二合一 jar：agent manifest（Premain/Agent）、全部子模块输出合流、Arthas 双运行时闭包注入
  * - Java 8 Paper 验收专用瘦 Agent（mcpJava8Agent）及其结构校验
- * - 发行 Jar 的四项校验挂入 check（CI 链）：Arthas 闭包/禁止内置业务集成/Velocity 描述符/SQLite 内置
+ * - 发行 Jar 的五项校验挂入 check（CI 链）：IoC 索引/Arthas 闭包/禁止内置业务集成/Velocity 描述符/SQLite 内置
  *
  * convention 应用顺序：plugins 块声明序（base 先于 bundle），脚本体直配（早于 TabooLib 的 afterEvaluate 读取 archiveBaseName）。
  */
 
+import top.wcpe.mc.plugin.serverprobe.buildlogic.IocIndexVerifier
 import top.wcpe.mc.plugin.serverprobe.buildlogic.PrepareArthasRuntime
 import top.wcpe.mc.plugin.serverprobe.buildlogic.VelocityDescriptor
 import java.util.jar.Manifest
@@ -154,7 +155,23 @@ val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse
         }
     }
 
-    // ── 发行 Jar 四项校验（挂 check，CI 链） ──
+    // ── 发行 Jar 五项校验（挂 check，CI 链） ──
+
+    val verifyIocIndex = tasks.register("verifyIocIndex") {
+        group = "verification"
+        description = "验证最终发行 Jar 的 IoC 索引、组件和注入元数据"
+        // TabooLib 最后会原位重写 jar。只验最终成品，不能把子模块的同名资源当作主索引。
+        dependsOn("taboolibMainTask")
+        val artifact = tasks.named<Jar>("jar").flatMap { it.archiveFile }
+        val generated = tasks.named<top.wcpe.taboolib.ioc.gradle.analysis.AnalyzeTaboolibIocBeansTask>(
+            "analyzeTaboolibIocBeans",
+        ).flatMap { it.indexFile }
+        inputs.files(artifact, generated)
+        doLast {
+            val count = IocIndexVerifier.verify(artifact.get().asFile, generated.get().asFile)
+            logger.lifecycle("发行 Jar 的 IoC 索引通过校验，共 $count 个组件")
+        }
+    }
 
     val verifyArthasRuntimeClosure = tasks.register("verifyArthasRuntimeClosure") {
         group = "verification"
@@ -262,6 +279,7 @@ val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse
     }
 
     tasks.named("check") {
+        dependsOn(verifyIocIndex)
         dependsOn(verifyNoBuiltInBusinessIntegration)
         dependsOn(verifyArthasRuntimeClosure)
         dependsOn(verifySqliteJdbcPackaging)

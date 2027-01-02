@@ -8,8 +8,8 @@ pluginManagement {
     }
 
     plugins {
-        // 0.2.1：需与运行时 taboolib-ioc 1.3.0 配套（旧 0.0.6 已不再对应仓库里的实际产物）
-        id("top.wcpe.taboolib.ioc") version "0.2.1"
+        // 与 build-logic 的实现依赖对齐，确保发行 JAR 带上运行期索引。
+        id("top.wcpe.taboolib.ioc") version "0.2.2"
     }
 }
 
