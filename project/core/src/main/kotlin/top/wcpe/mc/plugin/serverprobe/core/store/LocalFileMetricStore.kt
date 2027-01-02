@@ -11,7 +11,6 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardOpenOption
 
 /**
  * 本地文件存储后端([MetricStore] 的默认且唯一内置实现)。
@@ -40,14 +39,7 @@ import java.nio.file.StandardOpenOption
  */
 class LocalFileMetricStore : MetricStore {
 
-    /**
-     * 上次执行历史文件清理时所属的自然日(`yyyyMMdd`);尚未清理过为 null。
-     *
-     * 用于把清理限制为**每天至多一次**:仅当当前自然日与之不同(即跨天)时才触发 [MetricHistoryFile.prune],
-     * 从而避免在高频采集路径上每周期扫描目录。由异步采集线程读写,故用 `@Volatile` 保证可见性。
-     */
-    @Volatile
-    private var lastPruneDay: String? = null
+    private val directAppender = HistoryFileAppender()
 
     override fun saveStartupProfile(profile: StartupProfile) {
         val json = serializeProfile(profile)
@@ -69,42 +61,26 @@ class LocalFileMetricStore : MetricStore {
         }
     }
 
-    /**
-     * 追加一条历史指标到"按实例分目录 + 按自然日滚动"的 JSON Lines 文件。
-     *
-     * 流程:① 配置开关 [ProbeConfig.historyFileEnabled] 关闭则直接返回;② 解析当天目标文件
-     * `data/metrics/<serverId>/metrics-<yyyyMMdd>.jsonl` 并建目录;③ 行式追加单行 JSON;
-     * ④ **跨天清理**——当本次所属自然日与 [lastPruneDay] 不同时,触发一次 [MetricHistoryFile.prune]
-     * (按保留天数 + 总体积上限清理旧文件,绝不删当天),并更新 [lastPruneDay];清理每天至多一次,不在高频路径扫目录。
-     * 任何失败仅 [ProbeLogger.warn],不向外抛、不影响采集主流程。
-     *
-     * 本方法须由**已在异步上下文**的调用方驱动(编排采集任务为异步),以满足主线程零阻塞(规范 R7)。
-     *
-     * 与以下既有概念相互独立:启动画像归档保留份数([ProbeConfig.historyRetention],针对 `data/startup/`)、
-     * 内存近期历史缓冲容量([ProbeConfig.historyCapacity],不落盘);三者配置与语义各不相干。
-     *
-     * @param snapshot 待追加的指标快照。
-     */
+    /** SPI 直接调用仍在返回前写完。定时采集通过独立的有界写队列落盘。 */
     override fun appendHistory(snapshot: MetricSnapshot) {
-        if (!ProbeConfig.historyFileEnabled()) {
-            return
-        }
         runCatching {
-            val root = dataRoot()
-            val serverId = snapshot.serverId
-            val path = MetricHistoryFile.resolvePath(root, serverId, snapshot.timestampMs)
-            Files.createDirectories(path.parent)
-            // 行式追加(JSON Lines):文件不存在则创建,存在则在末尾追加一行
-            Files.write(
-                path,
-                serializeSnapshotLine(snapshot).toByteArray(StandardCharsets.UTF_8),
-                StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND
-            )
-            pruneIfDayChanged(root, serverId, snapshot.timestampMs)
-        }.onFailure {
-            ProbeLogger.warn("追加指标历史失败:${it.message}")
-        }
+            prepareHistory(snapshot)?.let { directAppender.append(listOf(it)) }
+        }.onFailure { ProbeLogger.warn("追加指标历史失败:${it.message}") }
+    }
+
+    internal fun prepareHistory(snapshot: MetricSnapshot): HistoryLine? {
+        if (!ProbeConfig.historyFileEnabled()) return null
+        return HistoryLine(
+            root = dataRoot(),
+            serverId = snapshot.serverId,
+            timestampMs = snapshot.timestampMs,
+            policy = HistoryPrunePolicy(
+                retentionDays = ProbeConfig.historyFileRetentionDays(),
+                maxTotalMb = ProbeConfig.historyFileMaxTotalMb(),
+                archiveDays = ProbeConfig.historyFileArchiveDays(),
+            ),
+            jsonLine = serializeSnapshotLine(snapshot),
+        )
     }
 
     /**
@@ -325,34 +301,6 @@ class LocalFileMetricStore : MetricStore {
             ProbeLogger.warn("解析历史指标行失败,已跳过:${it.message}")
             null
         }
-
-    /**
-     * 跨天才清理:仅当本次快照所属自然日与上次清理日 [lastPruneDay] 不同时,触发一次按实例的历史文件清理并更新标记。
-     *
-     * 把清理收敛到每天至多一次,避免每个采集周期扫描目录(性能,规范第 17 条)。清理本身的容错由
-     * [MetricHistoryFile.prune] 内部 `runCatching` 保证,异常仅经回调告警。
-     *
-     * @param root 数据根目录。
-     * @param serverId 实例标识。
-     * @param epochMs 本次快照时刻 epoch 毫秒。
-     */
-    private fun pruneIfDayChanged(root: Path, serverId: String, epochMs: Long) {
-        val today = MetricHistoryFile.dayOf(epochMs)
-        if (today == lastPruneDay) {
-            return
-        }
-        MetricHistoryFile.prune(
-            dataRoot = root,
-            serverId = serverId,
-            policy = HistoryPrunePolicy(
-                retentionDays = ProbeConfig.historyFileRetentionDays(),
-                maxTotalMb = ProbeConfig.historyFileMaxTotalMb(),
-                archiveDays = ProbeConfig.historyFileArchiveDays(),
-            ),
-            onError = { ProbeLogger.warn("清理历史指标文件失败:${it.message}") }
-        )
-        lastPruneDay = today
-    }
 
     /**
      * 将启动画像序列化为缩进 JSON 文本。

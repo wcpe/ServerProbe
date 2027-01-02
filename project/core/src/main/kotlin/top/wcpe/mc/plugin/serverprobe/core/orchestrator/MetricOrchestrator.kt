@@ -8,7 +8,10 @@ import top.wcpe.mc.plugin.serverprobe.core.alert.AlertEngine
 import top.wcpe.mc.plugin.serverprobe.core.buffer.MetricSnapshotBuffer
 import top.wcpe.mc.plugin.serverprobe.core.config.ProbeConfig
 import top.wcpe.mc.plugin.serverprobe.core.registry.ProbeRegistry
+import top.wcpe.mc.plugin.serverprobe.core.store.HistoryBatchWriter
+import top.wcpe.mc.plugin.serverprobe.core.store.HistoryFileAppender
 import top.wcpe.mc.plugin.serverprobe.core.store.InstanceId
+import top.wcpe.mc.plugin.serverprobe.core.store.SwitchingMetricStore
 import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
 import top.wcpe.taboolib.ioc.annotation.PostEnable
@@ -40,7 +43,7 @@ class MetricOrchestrator {
     @Inject
     lateinit var metricStore: MetricStore
 
-    /** 告警引擎;每次采集末尾据最新快照判定并广播告警事件。 */
+    /** 告警引擎，在历史记录入队前判断并广播本轮告警。 */
     @Inject
     lateinit var alertEngine: AlertEngine
 
@@ -51,6 +54,11 @@ class MetricOrchestrator {
      */
     @Volatile
     private var latest: MetricSnapshot? = null
+
+    private val history = HistoryBatchWriter(
+        onFailure = { ProbeLogger.warn("追加指标历史失败:${it.javaClass.simpleName}") },
+        write = HistoryFileAppender()::append,
+    )
 
     private val task = ReloadableCollectorTask("metrics.collect", ProbeConfig::collectPeriodTicks) {
         runCatching { collect() }.onFailure { ProbeLogger.error("指标采集失败", it) }
@@ -90,6 +98,7 @@ class MetricOrchestrator {
     @PreDestroy
     fun stop() {
         task.cancel()
+        history.close()
         ProbeLogger.info("已停止定时采集")
     }
 
@@ -98,7 +107,7 @@ class MetricOrchestrator {
      *
      * 流程:无 JVM 采集器(P4 前)则整体跳过;有则采集 JVM 指标,再尝试采集服务器指标
      * (代理端或未注册时为 null)与代理端指标(服务端或未注册时为 null),聚合后写入 [latest]、
-     * 追加到近期历史缓冲,追加落盘为历史指标,最后交告警引擎判定。
+     * 追加到近期历史缓冲,判定告警后再投递历史。
      * 服务端快照含 server 不含 proxy,代理端反之,JVM 两端皆有。
      * 服务端额外并入世界指标:server 非空时经 copy 注入 worlds(未注册采集器时为 null)。
      *
@@ -128,10 +137,17 @@ class MetricOrchestrator {
         latest = snapshot
         // 追加到近期历史,供 ProbeReadApi.recentSnapshots 回看
         snapshotBuffer.record(snapshot)
-        // 追加落盘为历史指标;本任务已在异步线程,落盘不阻塞主线程(R7)
-        metricStore.appendHistory(snapshot)
-        // 告警判定:在本异步采集线程串行调用,引擎据规则集判定越线并广播触发/恢复事件
-        alertEngine.evaluate(snapshot)
+        // 告警时效不依赖存储延迟。告警失败也不能漏掉本轮历史。
+        try {
+            alertEngine.evaluate(snapshot)
+        } finally {
+            val store = metricStore
+            if (store is SwitchingMetricStore) {
+                store.appendSample(snapshot, history)
+            } else {
+                store.appendHistory(snapshot)
+            }
+        }
     }
 
     /**
