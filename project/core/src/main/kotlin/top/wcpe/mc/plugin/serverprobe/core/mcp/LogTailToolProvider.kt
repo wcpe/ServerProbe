@@ -1,9 +1,8 @@
 package top.wcpe.mc.plugin.serverprobe.core.mcp
 
 import top.wcpe.mc.plugin.serverprobe.core.json.JsonObject
-import top.wcpe.mc.plugin.serverprobe.core.util.ProbeLogger
 import top.wcpe.taboolib.ioc.annotation.Inject
-import top.wcpe.taboolib.ioc.annotation.PostConstruct
+import top.wcpe.taboolib.ioc.annotation.PreDestroy
 import top.wcpe.taboolib.ioc.annotation.Service
 import java.io.RandomAccessFile
 import java.nio.charset.Charset
@@ -20,27 +19,35 @@ import java.nio.file.Path
  * - 超长行按 8KiB 截断并跳过至下一个换行符，保证字节游标总能前进；
  *   大文件从头扫描限定单次上限（默认 64 MiB 或 10 万行），超出截断并标记。
  *
- * 无共享可变状态：每次调用独立打开/关闭文件，MCP 请求线程安全。
+ * 平台只在生命周期边界绑定或撤销提供者。每次调用独立打开和关闭文件。
  */
 @Service
 class LogTailToolProvider(
     private val logPath: LogPathProvider? = null,
 ) : McpToolProvider {
 
-    @Inject(required = false)
+    @Volatile
     var logPathRegistry: LogPathProvider? = null
+        private set
 
     @Inject
     lateinit var mcpToolProviderRegistry: McpToolProviderRegistry
 
-    /** 启动期注册进扩展工具注册表，由控制面聚合进 dispatcher。 */
-    @PostConstruct
-    fun register() {
-        if (logPath == null && logPathRegistry == null) {
-            ProbeLogger.warn("未装配日志路径提供者，log_tail / log_search 不可用")
-            return
-        }
+    /** 平台门控通过的适配器绑定自身。重复回调幂等，拒绝不同实例覆盖已选提供者。 */
+    @Synchronized
+    fun register(source: LogPathProvider) {
+        val previous = logPathRegistry
+        check(previous == null || previous === source) { "重复装配日志路径提供者" }
+        logPathRegistry = source
         mcpToolProviderRegistry.register(this)
+    }
+
+    /** 只撤销自己的注册，重复停用或没有可用提供者时同样安全。 */
+    @PreDestroy
+    @Synchronized
+    fun unregister() {
+        if (::mcpToolProviderRegistry.isInitialized) mcpToolProviderRegistry.unregister(this)
+        logPathRegistry = null
     }
 
     override fun tools(): List<McpTool> = TOOLS
@@ -89,16 +96,16 @@ class LogTailToolProvider(
     /** 统一降级出口：所有失败一律返回结构化不可用，不向 MCP 调用方抛异常。 */
     private fun readFile(block: (LogScanner) -> Map<String, Any?>): Map<String, Any?> {
         val source = logPathRegistry ?: logPath ?: return unavailable("当前平台未提供日志文件")
-        val path = source.latestLog() ?: return unavailable("当前平台未提供日志文件")
         return runCatching {
+            val path = source.latestLog() ?: return unavailable("当前平台未提供日志文件")
             val normalized = path.toAbsolutePath().normalize()
             val root = source.serverRoot()?.toAbsolutePath()?.normalize()
-            check(LogPathGuard.withinRoot(normalized, root)) { "日志路径超出服务端根目录范围" }
-            check(Files.isRegularFile(normalized)) { "日志文件不存在" }
-            check(Files.isReadable(normalized)) { "日志文件不可读" }
+            if (!LogPathGuard.withinRoot(normalized, root)) return unavailable("日志路径超出服务端根目录范围")
+            if (!Files.isRegularFile(normalized)) return unavailable("日志文件不存在")
+            if (!Files.isReadable(normalized)) return unavailable("日志文件不可读")
             LogScanner(normalized, source.charset()).use { scanner -> block(scanner) }
-        }.getOrElse { error ->
-            unavailable(error.message ?: "读取日志失败")
+        }.getOrElse {
+            unavailable("日志文件不可用或读取失败")
         }
     }
 

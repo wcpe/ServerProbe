@@ -3,6 +3,9 @@ package top.wcpe.mc.plugin.serverprobe.bungee.mcp
 import taboolib.common.platform.Platform
 import taboolib.common.platform.PlatformSide
 import top.wcpe.mc.plugin.serverprobe.core.mcp.LogPathProvider
+import top.wcpe.mc.plugin.serverprobe.core.mcp.LogTailToolProvider
+import top.wcpe.taboolib.ioc.annotation.Inject
+import top.wcpe.taboolib.ioc.annotation.PostConstruct
 import top.wcpe.taboolib.ioc.annotation.Service
 import java.nio.charset.Charset
 import java.nio.file.Files
@@ -22,12 +25,17 @@ import java.nio.file.Paths
  * 每次调用实时解析（不 lazy 固化）,与 [top.wcpe.mc.plugin.serverprobe.bukkit.mcp.BukkitLogPathProvider] 的回退路径同源。
  * 字符集取 `file.encoding`（低版本 Windows 常为 GBK）,禁止硬编码 UTF-8。
  *
- * 本实现不直接注册进工具注册表——core 的 [top.wcpe.mc.plugin.serverprobe.core.mcp.LogTailToolProvider]
- * 经 IOC 按接口注入本 Bean,再由其注册进 `McpToolProviderRegistry`。
+ * 通过平台筛选后绑定到唯一的日志工具，避免由聚合包中多个接口实现竞争注入。
  */
 @Service
 @PlatformSide(Platform.BUNGEE)
 class BungeeLogPathProvider : LogPathProvider {
+
+    @Inject
+    lateinit var logTools: LogTailToolProvider
+
+    @PostConstruct
+    fun register() = logTools.register(this)
 
     /** BungeeCord 根目录即进程工作目录绝对路径（服务器以 chdir 方式启动）。 */
     override fun serverRoot(): Path? = Paths.get("").toAbsolutePath().normalize()

@@ -3,6 +3,7 @@ package top.wcpe.mc.plugin.serverprobe.core.mcp
 import com.google.gson.JsonParser
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -43,6 +44,52 @@ class LogTailToolProviderTest {
     private fun append(line: String) {
         val log = tempDir.resolve("logs/latest.log")
         Files.write(log, (line + "\n").toByteArray(charset), StandardOpenOption.APPEND)
+    }
+
+    @Test
+    fun `已注入提供者优先且停用不移除替代工具`() {
+        val registry = McpToolProviderRegistry()
+        val target = tempDir.resolve("valid.log")
+        Files.write(target, listOf("one"), charset)
+        val first = LogTailToolProvider()
+        first.mcpToolProviderRegistry = registry
+        val active = object : LogPathProvider {
+            override fun serverRoot() = tempDir
+            override fun latestLog() = target
+            override fun charset() = charset
+        }
+        first.register(active)
+        first.register(active)
+        val duplicate = object : LogPathProvider by active {}
+        assertThrows(IllegalStateException::class.java) { first.register(duplicate) }
+        assertEquals(listOf(first), registry.providers())
+        assertEquals(1, (first.call("log_tail", null)["lines"] as List<*>).size)
+        first.unregister()
+        assertEquals(null, first.logPathRegistry)
+        assertEquals(false, first.call("log_tail", null)["available"])
+        assertTrue(registry.providers().isEmpty())
+        val other = provider()
+        other.mcpToolProviderRegistry = registry
+        other.register(active)
+        first.unregister()
+        assertEquals(listOf(other), registry.providers())
+        other.unregister()
+        LogTailToolProvider().unregister()
+    }
+
+    @Test
+    fun `可选提供者缺失或路径解析抛错都安全降级`() {
+        val unavailable = LogTailToolProvider()
+        assertEquals(false, unavailable.call("log_tail", null)["available"])
+        unavailable.mcpToolProviderRegistry = McpToolProviderRegistry()
+        unavailable.register(object : LogPathProvider {
+            override fun serverRoot() = tempDir
+            override fun latestLog(): Path = error("private-log-path")
+            override fun charset() = charset
+        })
+        val failed = unavailable.call("log_tail", null)
+        assertEquals(false, failed["available"])
+        assertFalse(failed.toString().contains("private-log-path"))
     }
 
     /** 尾部定位返回末尾指定行数与相对文件头的行号（从 1 开始）。 */

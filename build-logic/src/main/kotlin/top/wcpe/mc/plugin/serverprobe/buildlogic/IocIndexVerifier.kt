@@ -42,6 +42,7 @@ object IocIndexVerifier {
                 checkNotNull(entry.javaClass.getMethod("getComponent").invoke(entry)) { "索引只有成员，没有组件 $name" }
             }
         }
+        LogProviderVerifier.verify(artifact, names)
         return names.size
     }
 

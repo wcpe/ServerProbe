@@ -10,7 +10,7 @@ FR-16 的 MCP 日志检索在代理端恒返回"平台不支持"——而 MCP �
 
 - BungeeCord：`LogPathProvider` 实现指向服务端根目录 `proxy.log`（BungeeCord 默认日志名，`logger.log` 兼容性实现时实测确认）。
 - Velocity：`LogPathProvider` 实现指向 Velocity 工作目录 `logs/` 下最新日志（Velocity 日志轮转命名实现时实测确认，如 `latest.log`/带日期轮转）。
-- core 侧零改动或最小改动：两端 provider 按 `@Service + @PlatformSide` 常规注册；`LogTailToolProvider` 已按 `logPathRegistry` 可空注入发现实现，无需改 core。
+- 两端实现按 `@Service` 和 `@PlatformSide` 过滤，各自注入唯一的 `LogTailToolProvider` 并绑定当前实例。没有可见实现时不发布日志工具。
 - 范围内：两个平台模块各一个 provider 类 + 单测（路径解析逻辑）+ spec/CHANGELOG 同步。
 - 不做（范围外）：
   - 不改检索/分页/编码逻辑（core 已有，Windows GBK 兼容已由平台 `charset()` 处理，两端沿用同机制）。
@@ -21,7 +21,7 @@ FR-16 的 MCP 日志检索在代理端恒返回"平台不支持"——而 MCP �
 
 - 参照 `BukkitLogPathProvider`：`latestLog()` 返回日志文件 Path（不存在返回 null → 工具结构化降级），`charset()` 返回平台字符集。
 - 服务端根目录解析：代理端按各自平台的工作目录约定（BungeeCord 为启动目录、Velocity 为工作目录），实现时以真机实际落点为准并在类 KDoc 记录。
-- 注册路径复用 FR-16 既有链路（`@Inject(required=false) logPathRegistry`），无新增配置键。
+- 平台实现通过 `@PostConstruct` 绑定，重复回调幂等，不同实例不能覆盖已有选择。日志工具在 `@PreDestroy` 撤销自身注册并清空平台引用。无新增配置键。
 
 ## 4. 任务拆分
 
