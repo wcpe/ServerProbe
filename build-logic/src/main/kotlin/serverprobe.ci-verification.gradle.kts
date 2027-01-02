@@ -40,14 +40,10 @@ private fun Project.resolveRepoPath(value: String): File {
 // ── Java 8 字节码门禁 ──
 // 受检目录从各模块 main 源集输出接线：既只含 main（test 源集允许更高 JDK），
 // 又由 Gradle 自动推导出构建依赖——因此任务单独跑就会先编译好被测产物，不必先执行 build。
-// 发行 jar 的产物任务（TabooLib 打包）不是标准 ArchiveTask，无法取 archiveFile provider，
-// 故用固定路径 + 显式 dependsOn：路径由发布命名约定给出，依赖由打包任务保证。
 tasks.register<VerifyBytecodeGateTask>("verifyBytecodeGate") {
     group = "verification"
     description = "校验核心模块产物与发行 jar 的 class major version <= 52（Java 8）"
     rootDirectory.set(layout.projectDirectory)
-    // 发行 jar 的产物任务（TabooLib 打包）不是标准 ArchiveTask，取不到 archiveFile provider；
-    // 故用该子项目的 buildDirectory 拼产物路径，并以任务提供者（而非字符串路径）声明依赖。
     val pluginProject = project(":plugin")
     requiredModules.set(BytecodeGate.MODULES)
     classDirectories.from(
@@ -59,8 +55,8 @@ tasks.register<VerifyBytecodeGateTask>("verifyBytecodeGate") {
                 .classesDirs
         },
     )
-    releaseJar.set(pluginProject.layout.buildDirectory.file("libs/${project.name}-${project.version}.jar"))
-    dependsOn(pluginProject.tasks.named("taboolibMainTask"))
+    releaseJar.set(pluginProject.tasks.named<Jar>("jar").flatMap { it.archiveFile })
+    standaloneJar.set(pluginProject.tasks.named<Zip>("taboolibEmbeddedJar").flatMap { it.archiveFile })
 }
 
 // ── 依赖树 → OSV-Scanner 清单 ──

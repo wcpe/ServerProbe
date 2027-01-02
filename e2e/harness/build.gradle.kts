@@ -19,7 +19,7 @@ dependencies {
     // 夹具核心（WS 服务端 / 断言 / 结果文件）：平台无关，随 harness jar 一起打进去。
     implementation(project(":e2e:fixture-core"))
     // 字节码回归消费者必须直接以发行 Jar 为唯一契约编译，不能退回工程源码或 API 子项目。
-    testCompileOnly(files("../../plugin/build/libs/${rootProject.name}-${rootProject.version}.jar"))
+    testCompileOnly(files("../../plugin/build/libs/${rootProject.name}-${rootProject.version}-shared.jar"))
     // Folia 内部 region id 直编访问器（Java 17）：类打进同一 harness jar，
     // 调用指令只在 Folia region 任务线程执行（JVM 延迟链接保证非 Folia 不触碰）。
     implementation(project(":e2e:harness-folia"))
@@ -65,9 +65,10 @@ tasks.jar {
 val verifyNoProbeApiInHarness = tasks.register("verifyNoProbeApiInHarness") {
     description = "校验 harness jar 未打包 ServerProbe 对外契约（否则门面静态状态会分裂）"
     group = "verification"
-    dependsOn(tasks.named("jar"))
+    val jarFile = tasks.named<Jar>("jar").flatMap { it.archiveFile }
+    inputs.file(jarFile)
     doLast {
-        val artifact = tasks.named<Jar>("jar").get().archiveFile.get().asFile
+        val artifact = jarFile.get().asFile
         val forbidden = ZipFile(artifact).use { archive ->
             archive.entries().asSequence().map { entry -> entry.name }
                 .filter { name -> name.startsWith("top/wcpe/mc/plugin/serverprobe/api/") }
@@ -85,12 +86,14 @@ tasks.named("check") { dependsOn(verifyNoProbeApiInHarness) }
 val verifyStorageSpiConsumerBytecode = tasks.register("verifyStorageSpiConsumerBytecode") {
     description = "校验第三方 Kotlin 消费者对存储门面的调用指令"
     group = "verification"
-    dependsOn(tasks.named("compileTestKotlin"))
+    val testClasses = tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileTestKotlin")
+        .flatMap { it.destinationDirectory }
+    inputs.dir(testClasses)
+    val factory = providers
     doLast {
-        val classesDirectory = tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileTestKotlin")
-            .get().destinationDirectory.get().asFile
+        val classesDirectory = testClasses.get().asFile
         val consumerClass = "top.wcpe.mc.plugin.serverprobe.e2e.StorageSpiConsumer"
-        val bytecode = providers.exec {
+        val bytecode = factory.exec {
             commandLine("javap", "-classpath", classesDirectory.absolutePath, "-p", "-c", consumerClass)
         }.standardOutput.asText.get()
         val staticCall = Regex(

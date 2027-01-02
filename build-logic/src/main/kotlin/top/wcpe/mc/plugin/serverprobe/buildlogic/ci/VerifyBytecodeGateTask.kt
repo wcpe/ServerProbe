@@ -45,6 +45,11 @@ abstract class VerifyBytecodeGateTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val releaseJar: RegularFileProperty
 
+    /** 两个交付变体均须通过同一套字节码校验。 */
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val standaloneJar: RegularFileProperty
+
     /** 仓库根目录：仅用于把报告路径转成相对路径，不参与输入指纹。 */
     @get:Internal
     abstract val rootDirectory: DirectoryProperty
@@ -58,7 +63,7 @@ abstract class VerifyBytecodeGateTask : DefaultTask() {
         val root = rootDirectory.get().asFile
         val outcome = BytecodeGate.evaluate(
             classRoots = classDirectories.files,
-            jars = listOf(releaseJar.get().asFile),
+            jars = listOf(releaseJar.get().asFile, standaloneJar.get().asFile),
             requiredModules = requiredModules.get(),
             root = root,
         )

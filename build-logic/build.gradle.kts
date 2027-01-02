@@ -16,9 +16,10 @@ dependencies {
     // 导致动态下载的依赖永远匹配不上的问题（RelocateRemapper.skipRuntimeModulePrefixes）。
     // 未升到它之前，@Surgeon/@Lead/@Trail 会被改写到插件命名空间而运行期不存在，
     // Incision 全程静默失效（incisionEnabled 永远 false）。
-    implementation("io.izzel.taboolib:io.izzel.taboolib.gradle.plugin:2.0.39-wcpe.6")
+    implementation("top.wcpe.taboolib:top.wcpe.taboolib.gradle.plugin:3.2.0")
     // 发行包校验直接检查最终字节码，不加载平台相关的业务类型。
     implementation("org.ow2.asm:asm:9.11.1")
+    implementation("org.ow2.asm:asm-commons:9.11.1")
     // 0.2.2 将运行期索引生成任务接到 jar，运行库版本仍由根工程属性控制。
     // 注意：根 settings.gradle.kts 的 pluginManagement.plugins 只约束根构建的 plugins {}；
     // 本 included build 通过 implementation 自带 IoC 插件类路径，实际生效的版本由这一行决定。

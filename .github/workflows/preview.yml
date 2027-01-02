@@ -89,25 +89,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/release
-          # 发行 jar 是唯一面向使用者的交付物；文件名里的版本号随 gradle.properties 变化，故用通配符。
-          jar_count=0
-          for jar in plugin/build/libs/ServerProbe-*.jar; do
-            [ -f "$jar" ] || continue
-            # 去掉 -sources / -javadoc 之类的旁车，只留可运行的发行 jar
-            case "$jar" in
-              *-sources.jar|*-javadoc.jar) continue ;;
-            esac
-            cp "$jar" "build/release/ServerProbe-${{ steps.meta.outputs.tag }}.jar"
-            jar_count=$((jar_count + 1))
+          shopt -s nullglob
+          for mode in shared embedded; do
+            jars=(plugin/build/libs/ServerProbe-*-"$mode".jar)
+            [[ ${#jars[@]} == 1 ]]
+            cp "${jars[0]}" "build/release/ServerProbe-${{ steps.meta.outputs.tag }}-$mode.jar"
           done
-          if [ "$jar_count" -eq 0 ]; then
-            echo "::error::未找到发行 jar（plugin/build/libs/ServerProbe-*.jar），构建是否成功？"
-            exit 1
-          fi
-          if [ "$jar_count" -gt 1 ]; then
-            echo "::error::发行 jar 多于一个（$jar_count），产物命名可能已变更，需同步本步骤"
-            exit 1
-          fi
           rm -f build/release/SHA256SUMS.txt
           (cd build/release && sha256sum ./* > SHA256SUMS.txt)
           echo "----- SHA256SUMS.txt -----"
@@ -139,7 +126,7 @@ jobs:
             echo
             echo "## 本页产物"
             echo
-            echo "- \`ServerProbe-${{ steps.meta.outputs.tag }}.jar\`：服务端插件发行 jar（Bukkit / Paper / Folia、BungeeCord、Velocity 同一份）"
+            echo "- \`ServerProbe-${{ steps.meta.outputs.tag }}-{shared,embedded}.jar\`：服务端插件发行 jar（Bukkit / Paper / Folia、BungeeCord、Velocity 同一份）"
             echo
             echo "## 产物校验"
             echo

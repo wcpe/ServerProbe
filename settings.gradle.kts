@@ -1,6 +1,7 @@
 
 pluginManagement {
     repositories {
+        maven("https://maven.wcpe.top/repository/maven-public/") { content { includeGroupByRegex("top[.]wcpe[.]taboolib([.].*)?") } }
         mavenLocal()
         mavenCentral()
         gradlePluginPortal()
@@ -24,6 +25,7 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
     val velocityApi4RepositoryFallback = providers.gradleProperty("velocityApi4RepositoryFallback").isPresent
     repositories {
+        maven("https://maven.wcpe.top/repository/maven-public/") { content { includeGroupByRegex("top[.]wcpe[.]taboolib([.].*)?") } }
         mavenLocal()
         // Mojang 原始库完整托管 DataFixerUpper，聚合仓库缺少目标 jar 时优先从此处解析。
         maven("https://libraries.minecraft.net/") {

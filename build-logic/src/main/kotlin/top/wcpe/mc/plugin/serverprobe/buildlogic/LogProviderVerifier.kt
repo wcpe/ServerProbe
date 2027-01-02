@@ -23,7 +23,7 @@ internal object LogProviderVerifier {
         "com.velocitypowered.api.plugin.Plugin" to "velocity.mcp.VelocityLogPathProvider",
     )
 
-    fun verify(artifact: File, components: Set<String>) {
+    fun verify(artifact: File, components: Set<String>, runtime: ClassLoader) {
         val providers = ZipFile(artifact).use { jar ->
             val contract = (ROOT + SOURCE).replace('.', '/')
             components.filter { name ->
@@ -36,15 +36,15 @@ internal object LogProviderVerifier {
         }
         for ((marker, expected) in platforms) {
             for (mode in Mode.entries) {
-                Sandbox(artifact, marker, mode, ROOT + expected).use { it.checkBindings(providers) }
+                Sandbox(artifact, marker, mode, ROOT + expected, runtime).use { it.checkBindings(providers) }
             }
         }
     }
 
     private enum class Mode { INDEX, MISSING, PARTIAL, INVALID, HIDDEN }
 
-    private class Sandbox(artifact: File, val marker: String, val mode: Mode, val expected: String) :
-        URLClassLoader(arrayOf(artifact.toURI().toURL()), ClassLoader.getPlatformClassLoader()) {
+    private class Sandbox(artifact: File, val marker: String, val mode: Mode, val expected: String, runtime: ClassLoader) :
+        URLClassLoader(arrayOf(artifact.toURI().toURL()), runtime) {
         private fun type(name: String) = loadClass(ROOT + name)
         private fun singleton(name: String) = type(name).getField("INSTANCE").get(null)
 
@@ -62,8 +62,14 @@ internal object LogProviderVerifier {
 
         override fun findClass(name: String): Class<*> {
             if (mode == Mode.HIDDEN && name == expected) throw ClassNotFoundException(name)
-            if (name != marker && name != IO && name != VISITOR) return super.findClass(name)
-            val bytes = platformStub(name)
+            // 平台枚举以自身类加载器探测 Bukkit/Bungee/Velocity，必须跟随当前沙盒。
+            val bytes = when {
+                name == marker || name.removePrefix(ROOT) in setOf(IO, VISITOR) -> platformStub(name)
+                name.startsWith("taboolib.common.") ->
+                    parent.getResourceAsStream(name.replace('.', '/') + ".class")?.use { it.readBytes() }
+                        ?: return super.findClass(name)
+                else -> return super.findClass(name)
+            }
             return defineClass(name, bytes, 0, bytes.size)
         }
 
@@ -124,14 +130,14 @@ internal object LogProviderVerifier {
         }
     }
 
-    private const val IO = ROOT + "taboolib.common.platform.function.IOKt"
-    private const val VISITOR = ROOT + "taboolib.common.inject.ClassVisitor"
+    private const val IO = "taboolib.common.platform.function.IOKt"
+    private const val VISITOR = "taboolib.common.inject.ClassVisitor"
 
     // 只补齐平台探测标记和外置 TabooLib 的日志、扫描基类。合成类只存在于本次校验的内存中。
     private fun platformStub(name: String): ByteArray {
         val writer = ClassWriter(0)
         writer.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, name.replace('.', '/'), null, "java/lang/Object", null)
-        if (name == VISITOR) {
+        if (name.removePrefix(ROOT) == VISITOR) {
             writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "(B)V", null, null).apply {
                 visitCode()
                 visitVarInsn(Opcodes.ALOAD, 0)
@@ -141,7 +147,7 @@ internal object LogProviderVerifier {
                 visitEnd()
             }
         }
-        if (name == IO) {
+        if (name.removePrefix(ROOT) == IO) {
             for (method in listOf("debug", "info", "warning", "severe")) {
                 writer.visitMethod(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, method, "([Ljava/lang/Object;)V", null, null).apply {
                     visitCode()

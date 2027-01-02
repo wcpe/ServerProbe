@@ -20,7 +20,7 @@ version = "1.0.0-SNAPSHOT"
 
 // 被测发行 jar 的统一坐标：文件名由 root archiveBaseName(rootProject.name) + version 组成，禁止各 harness 硬编码版本号。
 // 引用保持相对路径字符串（跨项目任务引用避免配置期跨项目 tasks.named 的时序坑）。
-val serverProbeJarName = "${rootProject.name}-${rootProject.version}.jar"
+val serverProbeJarName = "${rootProject.name}-${rootProject.version}-shared.jar"
 val serverProbeJarPath = "../../plugin/build/libs/$serverProbeJarName"
 
 dependencies {

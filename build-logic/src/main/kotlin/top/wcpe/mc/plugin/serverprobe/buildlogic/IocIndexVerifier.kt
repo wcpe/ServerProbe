@@ -26,10 +26,13 @@ object IocIndexVerifier {
 
     private data class Record(val kind: String, val owner: String, val member: String = "", val signature: String = "")
 
-    fun verify(artifact: File, generated: File): Int {
+    fun verify(artifact: File, generated: File, runtime: Set<File>): Int =
+        ProviderRuntime(runtime).use { loader -> verifyWithRuntime(artifact, generated, loader) }
+
+    private fun verifyWithRuntime(artifact: File, generated: File, runtime: ClassLoader): Int {
         val names = verifyContent(artifact, generated.readBytes())
         // 与线上相同，使用读取器自己的加载器，隔离 Gradle 和其他插件提供的资源。
-        URLClassLoader(arrayOf(artifact.toURI().toURL()), ClassLoader.getPlatformClassLoader()).use { loader ->
+        URLClassLoader(arrayOf(artifact.toURI().toURL()), runtime).use { loader ->
             val reader = loader.loadClass("$IOC.metadata.IocIndexReader")
             val instance = reader.getField("INSTANCE").get(null)
             val index = checkNotNull(reader.getMethod("readFromClasspath", ClassLoader::class.java).invoke(instance, loader)) {
@@ -42,7 +45,7 @@ object IocIndexVerifier {
                 checkNotNull(entry.javaClass.getMethod("getComponent").invoke(entry)) { "索引只有成员，没有组件 $name" }
             }
         }
-        LogProviderVerifier.verify(artifact, names)
+        LogProviderVerifier.verify(artifact, names, runtime)
         return names.size
     }
 

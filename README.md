@@ -25,12 +25,14 @@
 
 ## 快速开始
 
-1. 从[最新正式版](https://github.com/wcpe/ServerProbe/releases/latest)下载 `ServerProbe-v<版本>.jar`，可用同页的 `SHA256SUMS.txt` 校验文件。
+1. 从[最新正式版](https://github.com/wcpe/ServerProbe/releases/latest)下载 `ServerProbe-v<版本>-embedded.jar` 或 `ServerProbe-v<版本>-shared.jar`，可用同页的 `SHA256SUMS.txt` 校验文件。
 2. 将 jar 放入服务端的 `plugins/` 目录（Velocity/BungeeCord 同样放入其插件目录）。
 3. 重启服务器。首次启动会生成 `plugins/ServerProbe/config.yml`。
 4. 在游戏内执行 `/probe health`，或按需启用 Prometheus 后访问 `/metrics`。
 
-从源码构建时运行 `./gradlew build`；产物位于 `plugin/build/libs/`。
+从源码构建时执行 `./gradlew build verifyBytecodeGate`。两个包均在 `plugin/build/libs/`，只安装一个。已有 [TabooLibProvider 6.5.1](https://github.com/wcpe/taboolib/releases/tag/v6.5.1) 时选择 shared，其余环境选择 embedded。两者都保留 Java Agent 清单，使用 `-javaagent` 时同步调整路径。升级前先备份原 Jar 和数据目录，完整停服后再替换。
+
+Latest 在合并到默认分支后更新。Snapshot 仅从 master 手动指定 `X.Y.Z-SNAPSHOT`，默认只做演练。正式版沿用稳定标签发布及完整真服验收，验收运行独立包。两个包均检查平台描述符、IoC、诊断依赖、归档校验和与字节码。
 
 同一个 jar 可直接用于 Bukkit/Spigot/Paper/Folia、BungeeCord 或 Velocity 3.1.1–4.x。代理端只采集网络与子服健康，不采集世界、TPS 或 MSPT。
 

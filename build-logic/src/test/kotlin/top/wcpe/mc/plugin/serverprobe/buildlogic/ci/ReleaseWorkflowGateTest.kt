@@ -225,15 +225,41 @@ class ReleaseWorkflowGateTest {
     fun `演练没有写权限且主干发布只更新滚动预发布`() {
         val snapshot = workflow("snapshot")
         assertEquals(mapOf("contents" to "read"), snapshot["permissions"])
-        assertEquals(listOf("master"), snapshot.node("on").node("push")["branches"])
+        assertEquals(setOf("workflow_dispatch"), snapshot.node("on").keys)
+        val inputs = snapshot.node("on").node("workflow_dispatch").node("inputs")
+        assertEquals(true, inputs.node("version")["required"])
+        assertEquals(true, inputs.node("dry_run")["default"])
         val publish = snapshot.node("jobs").node("publish")
         assertEquals("snapshot", publish["needs"])
-        assertEquals("github.event_name == 'push' && github.ref == 'refs/heads/master'", publish["if"])
+        assertEquals("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && !inputs.dry_run", publish["if"])
         assertEquals("\${{ needs.snapshot.outputs.previous }}", publish.step("sync_tag").node("env")["PREVIOUS"])
         val options = publish.step("prerelease").node("with")
         assertEquals("snapshot", options["tag_name"])
         assertEquals(true, options["prerelease"])
         assertEquals("\${{ needs.snapshot.outputs.commit }}", options["target_commitish"])
+    }
+
+    @Test
+    fun `只有主干与合法快照版本可以生成预发布`(@TempDir dir: File) {
+        val guard = workflow("snapshot").node("jobs").node("snapshot").step("version_guard")
+        val valid = mapOf("VERSION" to "1.2.3-SNAPSHOT", "GITHUB_REF" to "refs/heads/master")
+        assertEquals(0, execute(dir, guard, valid))
+        for (value in listOf("1.2.3", "v1.2.3-SNAPSHOT", "1.2-SNAPSHOT", "01.2.3-SNAPSHOT", "../1.2.3-SNAPSHOT")) {
+            assertNotEquals(0, execute(dir, guard, valid + ("VERSION" to value)), value)
+        }
+        assertNotEquals(0, execute(dir, guard, valid + ("GITHUB_REF" to "refs/heads/dev")))
+    }
+
+    @Test
+    fun `正式版同时发布已校验的共享包与独立包`() {
+        val action = jobs.node("release").step("publish").node("with")
+        val expected = setOf(
+            "build/release/ServerProbe-\${{ github.ref_name }}-shared.jar",
+            "build/release/ServerProbe-\${{ github.ref_name }}-embedded.jar",
+            "build/release/SHA256SUMS.txt",
+        )
+        assertEquals(expected, action.getValueAsText("files").lines().toSet())
+        assertEquals(true, action["fail_on_unmatched_files"])
     }
 
     private fun workflow(name: String): Map<*, *> {

@@ -115,12 +115,14 @@ val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse
         }
     }
 
+    val java8Artifact = mcpJava8Agent.flatMap { it.archiveFile }
     val verifyMcpJava8Agent = tasks.register("verifyMcpJava8Agent") {
         group = "verification"
         description = "校验 Java 8 瘦 Agent 的类边界与 Agent 清单"
-        dependsOn(mcpJava8Agent)
+        val agentFile = java8Artifact
+        inputs.file(agentFile)
         doLast {
-            val artifact = mcpJava8Agent.get().archiveFile.get().asFile
+            val artifact = agentFile.get().asFile
             ZipFile(artifact).use { archive ->
                 val entries = buildSet {
                     val iterator = archive.entries()
@@ -157,67 +159,92 @@ val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse
 
     // ── 发行 Jar 五项校验（挂 check，CI 链） ──
 
+    val bundledArtifacts = files(
+        tasks.named<Jar>("jar").flatMap { it.archiveFile },
+        tasks.named<Zip>("taboolibEmbeddedJar").flatMap { it.archiveFile },
+    )
+    val providerRuntime = configurations.create("probeProviderRuntime") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        isTransitive = false
+    }
+    dependencies {
+        providerRuntime("top.wcpe.taboolib:common:${providers.gradleProperty("taboolib.version").get()}")
+        providerRuntime("org.jetbrains.kotlin:kotlin-stdlib:2.3.21")
+        providerRuntime("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.1")
+    }
     val verifyIocIndex = tasks.register("verifyIocIndex") {
         group = "verification"
         description = "验证最终发行 Jar 的 IoC 索引、组件和注入元数据"
         // TabooLib 最后会原位重写 jar。只验最终成品，不能把子模块的同名资源当作主索引。
         dependsOn("taboolibMainTask")
-        val artifact = tasks.named<Jar>("jar").flatMap { it.archiveFile }
         val generated = tasks.named<top.wcpe.taboolib.ioc.gradle.analysis.AnalyzeTaboolibIocBeansTask>(
             "analyzeTaboolibIocBeans",
         ).flatMap { it.indexFile }
-        inputs.files(artifact, generated)
+        val shared = tasks.named<Jar>("jar").flatMap { it.archiveFile }
+        val variants = bundledArtifacts
+        val sharedRuntime = files(providerRuntime)
+        inputs.files(variants, generated, sharedRuntime)
         doLast {
-            val count = IocIndexVerifier.verify(artifact.get().asFile, generated.get().asFile)
-            logger.lifecycle("发行 Jar 的 IoC 索引通过校验，共 $count 个组件")
+            for (artifact in variants) {
+                val runtime = if (artifact == shared.get().asFile) sharedRuntime.files else emptySet()
+                val count = IocIndexVerifier.verify(artifact, generated.get().asFile, runtime)
+                logger.lifecycle("${artifact.name} 的 IoC 索引通过校验，共 $count 个组件")
+            }
         }
     }
 
     val verifyArthasRuntimeClosure = tasks.register("verifyArthasRuntimeClosure") {
         group = "verification"
         description = "校验发行 Jar 仅包含经许可的 Arthas 双运行时最小闭包"
-        dependsOn(tasks.named("jar"))
+        val legacy = arthasLegacyVersion.get()
+        val modern = arthasModernVersion.get()
+        inputs.property("legacy", legacy)
+        inputs.property("modern", modern)
+        val variants = bundledArtifacts
+        inputs.files(variants)
         doLast {
-            val artifact = tasks.named<Jar>("jar").get().archiveFile.get().asFile
-            ZipFile(artifact).use { archive ->
-                val iterator = archive.entries()
-                val entries = buildSet {
-                    while (iterator.hasMoreElements()) add(iterator.nextElement().name)
-                }
-                val prefixes = setOf(arthasLegacyVersion.get(), arthasModernVersion.get())
-                    .map { version -> "META-INF/serverprobe/arthas/$version/" }
-                val required = prefixes.flatMap { prefix ->
-                    listOf(
-                        "${prefix}arthas-core.jar",
-                        "${prefix}arthas-boot.jar",
-                        "${prefix}arthas-agent.jar",
-                        "${prefix}arthas-spy.jar",
-                        "${prefix}LICENSE",
-                        "${prefix}NOTICE",
-                        "${prefix}sha256.properties",
-                    )
-                }.toSet() + "META-INF/serverprobe/arthas/runtime.properties"
-                check(entries.containsAll(required)) { "发行 Jar 缺少 Arthas 运行闭包：${required - entries}" }
-                // 现代闭包必须带 vmtool 的 JNI 库（在 lib/ 子目录）——缺它 vmtool 恒报
-                // "no ArthasJniLibrary in java.library.path"，而运行期不会联网补下载。
-                val modernPrefix = "META-INF/serverprobe/arthas/${arthasModernVersion.get()}/"
-                check("${modernPrefix}lib/libArthasJniLibrary-x64.so" in entries) {
-                    "发行 Jar 缺少 vmtool JNI 库：${modernPrefix}lib/libArthasJniLibrary-x64.so"
-                }
-                // async-profiler 原生库：仅现代闭包（4.x）应含 Linux x64 库
-                check(entries.contains("${modernPrefix}libasyncProfiler-linux-x64.so")) {
-                    "发行 Jar 现代 Arthas 闭包缺少 libasyncProfiler-linux-x64.so"
-                }
-                val forbidden = entries.filter { entry ->
-                    prefixes.any(entry::startsWith) && (
-                        entry.contains("arthas-client", ignoreCase = true) ||
-                            entry.contains("arthas-demo", ignoreCase = true) ||
-                            entry.contains("math-game", ignoreCase = true) ||
-                            entry.endsWith(".bat") || entry.endsWith(".sh") ||
-                            entry.contains("/mcp/", ignoreCase = true)
+            for (artifact in variants) {
+                ZipFile(artifact).use { archive ->
+                    val iterator = archive.entries()
+                    val entries = buildSet {
+                        while (iterator.hasMoreElements()) add(iterator.nextElement().name)
+                    }
+                    val prefixes = setOf(legacy, modern)
+                        .map { version -> "META-INF/serverprobe/arthas/$version/" }
+                    val required = prefixes.flatMap { prefix ->
+                        listOf(
+                            "${prefix}arthas-core.jar",
+                            "${prefix}arthas-boot.jar",
+                            "${prefix}arthas-agent.jar",
+                            "${prefix}arthas-spy.jar",
+                            "${prefix}LICENSE",
+                            "${prefix}NOTICE",
+                            "${prefix}sha256.properties",
                         )
+                    }.toSet() + "META-INF/serverprobe/arthas/runtime.properties"
+                    check(entries.containsAll(required)) { "发行 Jar 缺少 Arthas 运行闭包：${required - entries}" }
+                    // 现代闭包必须带 vmtool 的 JNI 库（在 lib/ 子目录）——缺它 vmtool 恒报
+                    // "no ArthasJniLibrary in java.library.path"，而运行期不会联网补下载。
+                    val modernPrefix = "META-INF/serverprobe/arthas/${modern}/"
+                    check("${modernPrefix}lib/libArthasJniLibrary-x64.so" in entries) {
+                        "发行 Jar 缺少 vmtool JNI 库：${modernPrefix}lib/libArthasJniLibrary-x64.so"
+                    }
+                    // async-profiler 原生库：仅现代闭包（4.x）应含 Linux x64 库
+                    check(entries.contains("${modernPrefix}libasyncProfiler-linux-x64.so")) {
+                        "发行 Jar 现代 Arthas 闭包缺少 libasyncProfiler-linux-x64.so"
+                    }
+                    val forbidden = entries.filter { entry ->
+                        prefixes.any(entry::startsWith) && (
+                            entry.contains("arthas-client", ignoreCase = true) ||
+                                entry.contains("arthas-demo", ignoreCase = true) ||
+                                entry.contains("math-game", ignoreCase = true) ||
+                                entry.endsWith(".bat") || entry.endsWith(".sh") ||
+                                entry.contains("/mcp/", ignoreCase = true)
+                            )
+                    }
+                    check(forbidden.isEmpty()) { "发行 Jar 包含被禁止的 Arthas 上游组件：${forbidden.joinToString()}" }
                 }
-                check(forbidden.isEmpty()) { "发行 Jar 包含被禁止的 Arthas 上游组件：${forbidden.joinToString()}" }
             }
         }
     }
@@ -225,38 +252,42 @@ val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse
     val verifyNoBuiltInBusinessIntegration = tasks.register("verifyNoBuiltInBusinessIntegration") {
         group = "verification"
         description = "校验发行 Jar 不含内置业务集成实现，且未打包外部业务 API"
-        dependsOn(tasks.named("jar"))
+        val variants = bundledArtifacts
+        inputs.files(variants)
         doLast {
-            val artifact = tasks.named<Jar>("jar").get().archiveFile.get().asFile
-            val entries = ZipFile(artifact).use { archive ->
-                buildSet {
-                    val iterator = archive.entries()
-                    while (iterator.hasMoreElements()) add(iterator.nextElement().name)
+            for (artifact in variants) {
+                val entries = ZipFile(artifact).use { archive ->
+                    buildSet {
+                        val iterator = archive.entries()
+                        while (iterator.hasMoreElements()) add(iterator.nextElement().name)
+                    }
                 }
+                // 内置业务集成已随移除：发行 Jar 中不得再现其包路径，也不得保留旧 Bukkit 业务实现。
+                val builtIn = entries.filter {
+                    it.startsWith("top/wcpe/mc/plugin/serverprobe/integration/") ||
+                        it.startsWith("top/wcpe/mc/plugin/serverprobe/bukkit/business/")
+                }
+                check(builtIn.isEmpty()) { "发行 Jar 不得包含内置业务集成实现：${builtIn.joinToString()}" }
+                val forbidden = entries.filter {
+                    it.startsWith("top/wcpe/mc/plugin/multicurrencyeconomy/") ||
+                        it.startsWith("top/wcpe/mc/plugin/allininventorysync/")
+                }
+                check(forbidden.isEmpty()) { "发行 Jar 不得打包外部业务 API：${forbidden.joinToString()}" }
             }
-            // 内置业务集成已随移除：发行 Jar 中不得再现其包路径，也不得保留旧 Bukkit 业务实现。
-            val builtIn = entries.filter {
-                it.startsWith("top/wcpe/mc/plugin/serverprobe/integration/") ||
-                    it.startsWith("top/wcpe/mc/plugin/serverprobe/bukkit/business/")
-            }
-            check(builtIn.isEmpty()) { "发行 Jar 不得包含内置业务集成实现：${builtIn.joinToString()}" }
-            val forbidden = entries.filter {
-                it.startsWith("top/wcpe/mc/plugin/multicurrencyeconomy/") ||
-                    it.startsWith("top/wcpe/mc/plugin/allininventorysync/")
-            }
-            check(forbidden.isEmpty()) { "发行 Jar 不得打包外部业务 API：${forbidden.joinToString()}" }
         }
     }
 
     val verifyVelocityDescriptorDependencies = tasks.register("verifyVelocityDescriptorDependencies") {
         group = "verification"
         description = "校验 Velocity 描述符不声明 Bukkit 专属业务插件依赖"
-        dependsOn(tasks.named("jar"))
+        val variants = bundledArtifacts
+        inputs.files(variants)
         doLast {
-            val artifact = tasks.named<Jar>("jar").get().archiveFile.get().asFile
-            ZipFile(artifact).use { archive ->
-                val entry = archive.getEntry("velocity-plugin.json") ?: error("发行 Jar 缺少 velocity-plugin.json")
-                archive.getInputStream(entry).bufferedReader().use(VelocityDescriptor::verify)
+            for (artifact in variants) {
+                ZipFile(artifact).use { archive ->
+                    val entry = archive.getEntry("velocity-plugin.json") ?: error("发行 Jar 缺少 velocity-plugin.json")
+                    archive.getInputStream(entry).bufferedReader().use(VelocityDescriptor::verify)
+                }
             }
         }
     }
@@ -264,17 +295,19 @@ val arthasLegacyVersion = providers.gradleProperty("arthasLegacyVersion").orElse
     val verifySqliteJdbcPackaging = tasks.register("verifySqliteJdbcPackaging") {
         group = "verification"
         description = "校验发行 Jar 内置 SQLite JDBC 驱动及其原生库，避免运行期联网下载"
-        dependsOn(tasks.named("jar"))
+        val variants = bundledArtifacts
+        inputs.files(variants)
         doLast {
-            val artifact = tasks.named<Jar>("jar").get().archiveFile.get().asFile
-            val entries = ZipFile(artifact).use { archive ->
-                buildSet {
-                    val iterator = archive.entries()
-                    while (iterator.hasMoreElements()) add(iterator.nextElement().name)
+            for (artifact in variants) {
+                val entries = ZipFile(artifact).use { archive ->
+                    buildSet {
+                        val iterator = archive.entries()
+                        while (iterator.hasMoreElements()) add(iterator.nextElement().name)
+                    }
                 }
+                check("org/sqlite/JDBC.class" in entries) { "发行 Jar 缺少 SQLite JDBC 驱动" }
+                check(entries.any { it.startsWith("org/sqlite/native/") }) { "发行 Jar 缺少 SQLite 原生库" }
             }
-            check("org/sqlite/JDBC.class" in entries) { "发行 Jar 缺少 SQLite JDBC 驱动" }
-            check(entries.any { it.startsWith("org/sqlite/native/") }) { "发行 Jar 缺少 SQLite 原生库" }
         }
     }
 
